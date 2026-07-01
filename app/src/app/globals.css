@@ -1,0 +1,105 @@
+@import "tailwindcss";
+@source "../";
+
+:root {
+  --tf-page: #0f1318;
+  --tf-shell: rgba(12, 16, 22, 0.94);
+  --tf-shell-top: rgba(18, 24, 33, 0.96);
+  --tf-panel: rgba(22, 27, 35, 0.92);
+  --tf-surface: rgba(255, 255, 255, 0.04);
+  --tf-surface-strong: rgba(21, 26, 33, 0.96);
+  --tf-preview: #d7dbe3;
+  --tf-accent: #e7913a;
+  --tf-accent-ink: #21160a;
+  --tf-text: #f4f1eb;
+  --tf-text-soft: #b7bdc8;
+  --tf-text-muted: #7d8693;
+  --tf-border: rgba(255, 255, 255, 0.09);
+  --tf-border-strong: rgba(231, 145, 58, 0.32);
+  --tf-divider: rgba(255, 255, 255, 0.12);
+}
+
+html,
+body {
+  margin: 0;
+  min-height: 100%;
+  background: var(--tf-page);
+  color: var(--tf-text);
+  font-family: "Avenir Next", "Segoe UI", sans-serif;
+}
+
+body {
+  background-image:
+    linear-gradient(rgba(255, 255, 255, 0.03) 1px, transparent 1px),
+    linear-gradient(90deg, rgba(255, 255, 255, 0.03) 1px, transparent 1px);
+  background-position: center;
+  background-size: 32px 32px;
+}
+
+* {
+  box-sizing: border-box;
+}
+
+button {
+  appearance: none;
+  cursor: pointer;
+  font: inherit;
+}
+
+.font-serif {
+  font-family: "Iowan Old Style", "Palatino Linotype", "Book Antiqua", serif;
+}
+
+.tf-resize-handle {
+  position: relative;
+  overflow: hidden;
+  border: 1px solid rgba(255, 255, 255, 0.04);
+  background:
+    linear-gradient(180deg, rgba(255, 255, 255, 0.02), rgba(255, 255, 255, 0.01)),
+    rgba(255, 255, 255, 0.01);
+  box-shadow:
+    inset 0 0 0 1px rgba(255, 255, 255, 0.01),
+    0 0 0 1px rgba(0, 0, 0, 0.12);
+}
+
+.tf-resize-handle::after {
+  content: "";
+  position: absolute;
+  border-radius: 999px;
+  background: linear-gradient(180deg, rgba(231, 145, 58, 0), rgba(231, 145, 58, 0.82), rgba(231, 145, 58, 0));
+  box-shadow: 0 0 14px rgba(231, 145, 58, 0.18);
+}
+
+.tf-resize-handle-horizontal::after {
+  inset: 10px 1px;
+}
+
+.tf-resize-handle-vertical::after {
+  inset: 1px 10px;
+}
+
+input,
+select,
+textarea {
+  font: inherit;
+}
+
+select {
+  color: inherit;
+}
+
+::-webkit-scrollbar {
+  width: 10px;
+  height: 10px;
+}
+
+::-webkit-scrollbar-track {
+  background: transparent;
+}
+
+::-webkit-scrollbar-thumb {
+  border: 2px solid transparent;
+  border-radius: 999px;
+  background: rgba(255, 255, 255, 0.14);
+  background-clip: padding-box;
+}

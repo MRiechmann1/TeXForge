@@ -1,0 +1,46 @@
+import { NextRequest, NextResponse } from "next/server";
+
+import {
+  handleRouteError,
+  parseOptionalJsonBody,
+  readOptionalString,
+} from "@/lib/server/api";
+import {
+  cancelWorkspaceCompilation,
+  compileWorkspaceProject,
+} from "@/lib/server/compile";
+import { resolveActiveWorkspaceRoot } from "@/lib/server/workspace";
+
+export async function POST(req: NextRequest) {
+  try {
+    const { workspaceRoot } = resolveActiveWorkspaceRoot(req.cookies);
+    const body = await parseOptionalJsonBody(req);
+    const target = readOptionalString(body, "target");
+    const result = await compileWorkspaceProject({ target, workspaceRoot });
+    return NextResponse.json(result);
+  } catch (error) {
+    return handleRouteError(error, "Unable to start the compilation process.");
+  }
+}
+
+export async function DELETE(req: NextRequest) {
+  try {
+    const { workspaceRoot } = resolveActiveWorkspaceRoot(req.cookies);
+    const cancelled = cancelWorkspaceCompilation({ workspaceRoot });
+
+    if (!cancelled) {
+      return NextResponse.json(
+        {
+          code: "COMPILE_NOT_RUNNING",
+          error: "No compilation is currently running for this workspace.",
+          ok: false,
+        },
+        { status: 409 }
+      );
+    }
+
+    return NextResponse.json({ cancelled: true, ok: true });
+  } catch (error) {
+    return handleRouteError(error, "Unable to cancel the compilation process.");
+  }
+}

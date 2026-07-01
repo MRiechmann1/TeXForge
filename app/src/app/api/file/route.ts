@@ -1,0 +1,232 @@
+import { mkdir, readFile, rename, rm, writeFile } from "fs/promises";
+import path from "path";
+import { NextRequest, NextResponse } from "next/server";
+
+import {
+  handleRouteError,
+  mapFsError,
+  parseJsonBody,
+  readLiteral,
+  readOptionalString,
+  requireString,
+  RouteError,
+} from "@/lib/server/api";
+import {
+  assertRenameTarget,
+  resolveActiveWorkspaceRoot,
+  assertWorkspaceEntry,
+  DEFAULT_MAIN_TEX,
+  listWorkspaceEntries,
+  resolveWorkspacePath,
+  searchWorkspaceContent,
+} from "@/lib/server/workspace";
+import type { WorkspaceSearchMatch } from "@/lib/workspace/types";
+
+const WRITE_ACTIONS = ["create-directory", "create-file", "write"] as const;
+
+type SearchResponse = {
+  matches: WorkspaceSearchMatch[];
+  ok: true;
+  query: string;
+};
+
+export async function GET(req: NextRequest) {
+  try {
+    const { workspaceRoot } = resolveActiveWorkspaceRoot(req.cookies);
+    const mode = req.nextUrl.searchParams.get("mode");
+
+    if (mode === "list") {
+      const entries = await listWorkspaceEntries(workspaceRoot);
+      return NextResponse.json({ entries, ok: true });
+    }
+
+    if (mode === "search") {
+      const query = req.nextUrl.searchParams.get("query") ?? "";
+      const limitParam = req.nextUrl.searchParams.get("limit");
+      let limit: number | undefined;
+
+      if (limitParam) {
+        limit = Number(limitParam);
+
+        if (!Number.isInteger(limit) || limit < 1 || limit > 100) {
+          throw new RouteError("limit must be an integer between 1 and 100.", {
+            code: "INVALID_QUERY",
+            status: 400,
+          });
+        }
+      }
+
+      const matches = await searchWorkspaceContent(query, {
+        limit,
+        workspaceRoot,
+      });
+
+      return NextResponse.json<SearchResponse>({
+        matches,
+        ok: true,
+        query,
+      });
+    }
+
+    const filePath = req.nextUrl.searchParams.get("path") ?? DEFAULT_MAIN_TEX;
+    const resolvedFile = await assertWorkspaceEntry(filePath, "file", {
+      workspaceRoot,
+    });
+    const content = await readFile(resolvedFile.resolvedPath, "utf8");
+
+    return NextResponse.json({
+      content,
+      ok: true,
+      path: resolvedFile.normalizedPath,
+    });
+  } catch (error) {
+    return handleRouteError(error, "Unable to read workspace entry.");
+  }
+}
+
+export async function POST(req: NextRequest) {
+  try {
+    const { workspaceRoot } = resolveActiveWorkspaceRoot(req.cookies);
+    const body = await parseJsonBody(req);
+    const action = readLiteral(body, "action", WRITE_ACTIONS, "write");
+    const requestedPath = readOptionalString(body, "path") ?? DEFAULT_MAIN_TEX;
+    const { normalizedPath, resolvedPath } = resolveWorkspacePath(requestedPath, {
+      workspaceRoot,
+    });
+    const nextContent = readOptionalString(body, "content") ?? "";
+
+    if (action === "create-directory") {
+      try {
+        await assertWorkspaceEntry(normalizedPath, undefined, { workspaceRoot });
+        throw new RouteError("That destination already exists.", {
+          code: "PATH_EXISTS",
+          status: 409,
+        });
+      } catch (error) {
+        if (!(error instanceof RouteError) || error.code !== "PATH_NOT_FOUND") {
+          throw error;
+        }
+      }
+
+      await mkdir(resolvedPath, { recursive: true });
+      return NextResponse.json({ ok: true, path: normalizedPath });
+    }
+
+    await mkdir(path.dirname(resolvedPath), { recursive: true });
+
+    if (action === "create-file") {
+      try {
+        await assertWorkspaceEntry(normalizedPath, undefined, { workspaceRoot });
+        throw new RouteError("That destination already exists.", {
+          code: "PATH_EXISTS",
+          status: 409,
+        });
+      } catch (error) {
+        if (!(error instanceof RouteError) || error.code !== "PATH_NOT_FOUND") {
+          throw error;
+        }
+      }
+
+      await writeFile(resolvedPath, nextContent, {
+        encoding: "utf8",
+        flag: "wx",
+      });
+
+      return NextResponse.json({ ok: true, path: normalizedPath });
+    }
+
+    try {
+      const existingEntry = await assertWorkspaceEntry(
+        normalizedPath,
+        undefined,
+        { workspaceRoot }
+      );
+
+      if (existingEntry.kind !== "file") {
+        throw new RouteError("Expected a file but found a directory.", {
+          code: "EXPECTED_FILE",
+          status: 409,
+        });
+      }
+    } catch (error) {
+      if (!(error instanceof RouteError) || error.code !== "PATH_NOT_FOUND") {
+        throw error;
+      }
+    }
+
+    await writeFile(resolvedPath, nextContent, "utf8");
+    return NextResponse.json({ ok: true, path: normalizedPath });
+  } catch (error) {
+    return handleRouteError(
+      mapFsError(error, "Unable to write workspace entry."),
+      "Unable to write workspace entry."
+    );
+  }
+}
+
+export async function PATCH(req: NextRequest) {
+  try {
+    const { workspaceRoot } = resolveActiveWorkspaceRoot(req.cookies);
+    const body = await parseJsonBody(req);
+    const currentPath = requireString(body, "path");
+    const nextPath = requireString(body, "nextPath");
+
+    assertRenameTarget(currentPath, nextPath);
+
+    const currentEntry = await assertWorkspaceEntry(currentPath, undefined, {
+      workspaceRoot,
+    });
+    const nextResolvedPath = resolveWorkspacePath(nextPath, { workspaceRoot });
+
+    try {
+      await assertWorkspaceEntry(nextResolvedPath.normalizedPath, undefined, {
+        workspaceRoot,
+      });
+      throw new RouteError("That destination already exists.", {
+        code: "PATH_EXISTS",
+        status: 409,
+      });
+    } catch (error) {
+      if (!(error instanceof RouteError) || error.code !== "PATH_NOT_FOUND") {
+        throw error;
+      }
+    }
+
+    await mkdir(path.dirname(nextResolvedPath.resolvedPath), { recursive: true });
+    await rename(currentEntry.resolvedPath, nextResolvedPath.resolvedPath);
+
+    return NextResponse.json({
+      nextPath: nextResolvedPath.normalizedPath,
+      ok: true,
+      path: currentEntry.normalizedPath,
+    });
+  } catch (error) {
+    return handleRouteError(
+      mapFsError(error, "Unable to rename workspace entry."),
+      "Unable to rename workspace entry."
+    );
+  }
+}
+
+export async function DELETE(req: NextRequest) {
+  try {
+    const { workspaceRoot } = resolveActiveWorkspaceRoot(req.cookies);
+    const body = await parseJsonBody(req);
+    const requestedPath = requireString(body, "path");
+    const existingEntry = await assertWorkspaceEntry(requestedPath, undefined, {
+      workspaceRoot,
+    });
+
+    await rm(existingEntry.resolvedPath, { force: false, recursive: true });
+
+    return NextResponse.json({
+      ok: true,
+      path: existingEntry.normalizedPath,
+    });
+  } catch (error) {
+    return handleRouteError(
+      mapFsError(error, "Unable to delete workspace entry."),
+      "Unable to delete workspace entry."
+    );
+  }
+}

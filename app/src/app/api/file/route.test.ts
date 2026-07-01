@@ -1,0 +1,284 @@
+import { access } from "fs/promises";
+import path from "path";
+
+import { describe, expect, test } from "vitest";
+
+import {
+  createWorkspace,
+  getRequest,
+  importRouteModule,
+  jsonRequest,
+  readWorkspaceFile,
+  setWorkspaceRoot,
+} from "@/test/workspace-test-utils";
+
+type FileRouteModule = typeof import("./route");
+
+describe("file route integration", () => {
+  test("lists workspace entries and reads a file", async () => {
+    const workspaceRoot = await createWorkspace({
+      "main.tex": "\\documentclass{article}\n\\begin{document}\nMain\n\\end{document}\n",
+      "sections/intro.tex": "Introduction",
+      "texforge.json": JSON.stringify({
+        schemaVersion: 1,
+        projectName: "Test Project",
+        mainFile: "main.tex",
+        bibliography: { sources: [] },
+        build: {
+          latexmkArgs: ["-pdf", "-interaction=nonstopmode", "-halt-on-error"],
+          pdfFile: "main.pdf",
+          timeoutMs: 30000,
+        },
+      }),
+    });
+
+    setWorkspaceRoot(workspaceRoot);
+    const route = await importRouteModule<FileRouteModule>(
+      new URL("./route.ts", import.meta.url)
+    );
+
+    const listResponse = await route.GET(getRequest("/api/file?mode=list"));
+    const listBody = (await listResponse.json()) as {
+      entries: Array<{ kind: string; path: string }>;
+      ok: boolean;
+    };
+
+    expect(listResponse.status).toBe(200);
+    expect(listBody.ok).toBe(true);
+    expect(listBody.entries).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({ kind: "directory", path: "sections" }),
+        expect.objectContaining({ kind: "file", path: "sections/intro.tex" }),
+      ])
+    );
+
+    const readResponse = await route.GET(
+      getRequest("/api/file?path=sections%2Fintro.tex")
+    );
+    const readBody = (await readResponse.json()) as {
+      content: string;
+      ok: boolean;
+      path: string;
+    };
+
+    expect(readResponse.status).toBe(200);
+    expect(readBody).toMatchObject({
+      content: "Introduction",
+      ok: true,
+      path: "sections/intro.tex",
+    });
+  });
+
+  test("creates, writes, renames, and deletes workspace entries", async () => {
+    const workspaceRoot = await createWorkspace({
+      "main.tex": "Initial document",
+    });
+
+    setWorkspaceRoot(workspaceRoot);
+    const route = await importRouteModule<FileRouteModule>(
+      new URL("./route.ts", import.meta.url)
+    );
+
+    const createDirectoryResponse = await route.POST(
+      jsonRequest("POST", "/api/file", {
+        action: "create-directory",
+        path: "chapters",
+      })
+    );
+    expect(createDirectoryResponse.status).toBe(200);
+
+    const createFileResponse = await route.POST(
+      jsonRequest("POST", "/api/file", {
+        action: "create-file",
+        path: "chapters/one.tex",
+        content: "Draft chapter",
+      })
+    );
+    expect(createFileResponse.status).toBe(200);
+    await expect(
+      readWorkspaceFile(workspaceRoot, "chapters/one.tex")
+    ).resolves.toBe("Draft chapter");
+
+    const writeResponse = await route.POST(
+      jsonRequest("POST", "/api/file", {
+        path: "chapters/one.tex",
+        content: "Revised chapter",
+      })
+    );
+    expect(writeResponse.status).toBe(200);
+    await expect(
+      readWorkspaceFile(workspaceRoot, "chapters/one.tex")
+    ).resolves.toBe("Revised chapter");
+
+    const renameResponse = await route.PATCH(
+      jsonRequest("PATCH", "/api/file", {
+        path: "chapters/one.tex",
+        nextPath: "chapters/final.tex",
+      })
+    );
+    expect(renameResponse.status).toBe(200);
+    await expect(
+      readWorkspaceFile(workspaceRoot, "chapters/final.tex")
+    ).resolves.toBe("Revised chapter");
+
+    const deleteResponse = await route.DELETE(
+      jsonRequest("DELETE", "/api/file", {
+        path: "chapters/final.tex",
+      })
+    );
+    expect(deleteResponse.status).toBe(200);
+    await expect(
+      access(path.join(workspaceRoot, "chapters/final.tex"))
+    ).rejects.toThrow();
+  });
+
+  test("searches across workspace files and returns match locations", async () => {
+    const workspaceRoot = await createWorkspace({
+      "main.tex": "\\section{Results}\nThe alpha value is stable.\n",
+      "notes/todo.md": "Remember the Alpha milestone.\n",
+      "sections/results.tex": "Alpha appears here too.\n",
+    });
+
+    setWorkspaceRoot(workspaceRoot);
+    const route = await importRouteModule<FileRouteModule>(
+      new URL("./route.ts", import.meta.url)
+    );
+
+    const response = await route.GET(
+      getRequest("/api/file?mode=search&query=alpha&limit=5")
+    );
+    const body = (await response.json()) as {
+      matches: Array<{
+        column: number;
+        line: number;
+        path: string;
+        preview: string;
+      }>;
+      ok: boolean;
+      query: string;
+    };
+
+    expect(response.status).toBe(200);
+    expect(body.ok).toBe(true);
+    expect(body.query).toBe("alpha");
+    expect(body.matches).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({
+          column: 5,
+          line: 2,
+          path: "main.tex",
+          preview: "The alpha value is stable.",
+        }),
+        expect.objectContaining({
+          line: 1,
+          path: "notes/todo.md",
+        }),
+      ])
+    );
+  });
+
+  test("scopes file access to the selected workspace cookie", async () => {
+    const workspaceRoot = await createWorkspace({
+      "alpha/main.tex": "Alpha workspace",
+      "alpha/texforge.json": JSON.stringify({
+        schemaVersion: 1,
+        projectName: "Alpha",
+        mainFile: "main.tex",
+        bibliography: { sources: [] },
+        build: {
+          latexmkArgs: ["-pdf", "-interaction=nonstopmode", "-halt-on-error"],
+          pdfFile: "main.pdf",
+          timeoutMs: 30000,
+        },
+      }),
+      "beta/main.tex": "Beta workspace",
+      "beta/texforge.json": JSON.stringify({
+        schemaVersion: 1,
+        projectName: "Beta",
+        mainFile: "main.tex",
+        bibliography: { sources: [] },
+        build: {
+          latexmkArgs: ["-pdf", "-interaction=nonstopmode", "-halt-on-error"],
+          pdfFile: "main.pdf",
+          timeoutMs: 30000,
+        },
+      }),
+    });
+
+    setWorkspaceRoot(workspaceRoot);
+    const route = await importRouteModule<FileRouteModule>(
+      new URL("./route.ts", import.meta.url)
+    );
+
+    const listResponse = await route.GET(
+      getRequest("/api/file?mode=list", {
+        Cookie: "texforge-workspace=beta",
+      })
+    );
+    const listBody = (await listResponse.json()) as {
+      entries: Array<{ path: string }>;
+      ok: boolean;
+    };
+
+    expect(listResponse.status).toBe(200);
+    expect(listBody.ok).toBe(true);
+    expect(listBody.entries).toEqual(
+      expect.arrayContaining([expect.objectContaining({ path: "main.tex" })])
+    );
+    expect(listBody.entries).not.toEqual(
+      expect.arrayContaining([expect.objectContaining({ path: "alpha/main.tex" })])
+    );
+  });
+
+  test("rejects invalid paths outside the workspace", async () => {
+    const workspaceRoot = await createWorkspace({
+      "main.tex": "Safe document",
+    });
+
+    setWorkspaceRoot(workspaceRoot);
+    const route = await importRouteModule<FileRouteModule>(
+      new URL("./route.ts", import.meta.url)
+    );
+
+    const response = await route.POST(
+      jsonRequest("POST", "/api/file", {
+        action: "create-file",
+        path: "../escape.tex",
+        content: "bad",
+      })
+    );
+    const body = (await response.json()) as {
+      code: string;
+      error: string;
+      ok: false;
+    };
+
+    expect(response.status).toBe(400);
+    expect(body.ok).toBe(false);
+    expect(body.code).toBe("INVALID_PATH");
+  });
+
+  test("rejects invalid search limits", async () => {
+    const workspaceRoot = await createWorkspace({
+      "main.tex": "Safe document",
+    });
+
+    setWorkspaceRoot(workspaceRoot);
+    const route = await importRouteModule<FileRouteModule>(
+      new URL("./route.ts", import.meta.url)
+    );
+
+    const response = await route.GET(
+      getRequest("/api/file?mode=search&query=safe&limit=0")
+    );
+    const body = (await response.json()) as {
+      code: string;
+      error: string;
+      ok: false;
+    };
+
+    expect(response.status).toBe(400);
+    expect(body.ok).toBe(false);
+    expect(body.code).toBe("INVALID_QUERY");
+  });
+});
