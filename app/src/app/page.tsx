@@ -27,18 +27,18 @@ const VERTICAL_PANEL_IDS = ["sidebar", "editor", "preview"];
 const WORKBENCH_PANEL_IDS = ["content", "console"];
 
 const DEFAULT_HORIZONTAL_LAYOUT: PanelLayoutState = {
-  editor: 42,
+  editor: 43,
   preview: 39,
-  sidebar: 19,
+  sidebar: 18,
 };
 const DEFAULT_VERTICAL_LAYOUT: PanelLayoutState = {
-  editor: 38,
+  editor: 40,
   preview: 40,
-  sidebar: 22,
+  sidebar: 20,
 };
 const DEFAULT_WORKBENCH_LAYOUT: PanelLayoutState = {
-  console: 14,
-  content: 86,
+  console: 10,
+  content: 90,
 };
 
 function isPanelLayout(
@@ -219,8 +219,6 @@ function WorkspaceShell() {
 
   return (
     <div className="h-screen overflow-hidden bg-[var(--tf-page)] text-[var(--tf-text)]">
-      <div className="pointer-events-none fixed inset-0 bg-[radial-gradient(circle_at_top,_rgba(231,145,58,0.18),_transparent_30%),linear-gradient(180deg,_rgba(255,255,255,0.04),_transparent_25%)]" />
-
       <CommandPalette />
 
       <div className="relative flex h-full flex-col px-2 py-2 md:px-3 md:py-3">
@@ -239,8 +237,8 @@ function WorkspaceShell() {
             >
               <Panel
                 id="content"
-                defaultSize={86}
-                minSize={42}
+                defaultSize={90}
+                minSize={25}
               >
                 <Group
                   key={panelLayout.layoutKey}
@@ -253,7 +251,7 @@ function WorkspaceShell() {
                 >
                   <Panel
                     id="sidebar"
-                    defaultSize={isCompactLayout ? 22 : 19}
+                    defaultSize={isCompactLayout ? 20 : 18}
                     minSize={isCompactLayout ? 18 : 16}
                   >
                     <Sidebar />
@@ -269,7 +267,7 @@ function WorkspaceShell() {
 
                   <Panel
                     id="editor"
-                    defaultSize={isCompactLayout ? 38 : 42}
+                    defaultSize={isCompactLayout ? 40 : 43}
                     minSize={isCompactLayout ? 28 : 31}
                   >
                     <Editor />
@@ -299,9 +297,9 @@ function WorkspaceShell() {
 
               <Panel
                 id="console"
-                defaultSize={14}
-                minSize={10}
-                maxSize={55}
+                defaultSize={10}
+                minSize={7}
+                maxSize={75}
               >
                 <Console />
               </Panel>

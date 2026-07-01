@@ -34,8 +34,9 @@ export default function Editor() {
     isSaving,
     lastSavedLabel,
     openFiles,
-    ui: { editorJumpTarget },
+    ui: { editorJumpTarget, pendingCitationInsert },
     actions: {
+      clearPendingCitationInsert,
       clearEditorJumpTarget,
       closeActiveFile,
       openFile,
@@ -101,6 +102,39 @@ export default function Editor() {
   }, [activeFile, clearEditorJumpTarget, editorJumpTarget]);
 
   useEffect(() => {
+    if (!editorRef.current || !pendingCitationInsert) {
+      return;
+    }
+
+    const editor = editorRef.current;
+    const selection = editor.getSelection();
+    const position = editor.getPosition();
+
+    if (!selection && !position) {
+      return;
+    }
+
+    const range =
+      selection ??
+      {
+        endColumn: position?.column ?? 1,
+        endLineNumber: position?.lineNumber ?? 1,
+        startColumn: position?.column ?? 1,
+        startLineNumber: position?.lineNumber ?? 1,
+      };
+
+    editor.focus();
+    editor.executeEdits("texforge-citation", [
+      {
+        forceMoveMarkers: true,
+        range,
+        text: `\\cite{${pendingCitationInsert.citationKey}}`,
+      },
+    ]);
+    clearPendingCitationInsert(pendingCitationInsert.id);
+  }, [clearPendingCitationInsert, pendingCitationInsert]);
+
+  useEffect(() => {
     if (!monaco) {
       return;
     }
@@ -138,58 +172,50 @@ export default function Editor() {
   }, [diagnostics, monaco]);
 
   return (
-    <section className="flex h-full flex-col overflow-hidden rounded-[24px] border border-[var(--tf-border)] bg-[var(--tf-panel)] shadow-[inset_0_1px_0_rgba(255,255,255,0.03)]">
-      <div className="flex min-h-[128px] flex-col border-b border-[var(--tf-border)] bg-[linear-gradient(180deg,_rgba(255,255,255,0.02),_transparent)]">
-        <div className="flex gap-1 overflow-auto px-2 pb-1 pt-2">
-          {openTabs.map((file) => {
-            const active = file.path === activeFile;
-            const dirty = dirtyOpenFiles.includes(file.path);
+    <section className="flex h-full flex-col overflow-hidden rounded-[14px] border border-[var(--tf-border)] bg-[var(--tf-panel)] shadow-[inset_0_1px_0_rgba(255,255,255,0.03)]">
+      <div className="shrink-0 border-b border-[var(--tf-border)] bg-[rgba(255,255,255,0.015)]">
+        <div className="flex items-center gap-2 px-2 py-1.5">
+          <div className="flex min-w-0 flex-1 gap-1 overflow-auto">
+            {openTabs.map((file) => {
+              const active = file.path === activeFile;
+              const dirty = dirtyOpenFiles.includes(file.path);
 
-            return (
-              <div
-                key={file.path}
-                className={`flex shrink-0 items-center gap-1.5 rounded-full border px-2 py-0.5 transition ${
-                  active
-                    ? "border-[var(--tf-border-strong)] bg-[rgba(231,145,58,0.14)] shadow-[0_12px_28px_rgba(231,145,58,0.08)]"
-                    : "border-[var(--tf-border)] bg-[var(--tf-surface)] hover:border-[rgba(255,255,255,0.14)]"
-                }`}
-              >
-                <button
-                  type="button"
-                  onClick={() => void openFile(file.path)}
-                  className="flex items-center gap-1.5 text-[13px] font-medium text-[var(--tf-text)]"
+              return (
+                <div
+                  key={file.path}
+                  className={`flex shrink-0 items-center gap-1.5 rounded-md px-2 py-1 transition ${
+                    active
+                      ? "bg-white/[0.07] text-[var(--tf-text)]"
+                      : "text-[var(--tf-text-muted)] hover:bg-white/[0.04] hover:text-[var(--tf-text)]"
+                  }`}
                 >
-                  <span
-                    className={`h-2 w-2 rounded-full ${
-                      dirty ? "bg-[var(--tf-accent)]" : "bg-[var(--tf-border)]"
-                    }`}
-                  />
-                  {file.name}
-                </button>
-                {openTabs.length > 1 ? (
                   <button
                     type="button"
-                    onClick={() => void closeActiveFile(file.path)}
-                    className="flex h-4 w-4 items-center justify-center rounded-full text-[9px] uppercase tracking-[0.14em] text-[var(--tf-text-muted)] transition hover:bg-white/[0.07] hover:text-[var(--tf-text)]"
+                    onClick={() => void openFile(file.path)}
+                    className="flex items-center gap-1.5 text-[13px] font-medium"
                   >
-                    x
+                    <span
+                      className={`h-1.5 w-1.5 rounded-full ${
+                        dirty ? "bg-[var(--tf-accent)]" : "bg-[var(--tf-border)]"
+                      }`}
+                    />
+                    {file.name}
                   </button>
-                ) : null}
-              </div>
-            );
-          })}
-        </div>
+                  {openTabs.length > 1 ? (
+                    <button
+                      type="button"
+                      onClick={() => void closeActiveFile(file.path)}
+                      className="flex h-4 w-4 items-center justify-center rounded text-[9px] text-[var(--tf-text-muted)] transition hover:bg-white/[0.07] hover:text-[var(--tf-text)]"
+                    >
+                      x
+                    </button>
+                  ) : null}
+                </div>
+              );
+            })}
+          </div>
 
-        <div className="flex flex-1 flex-col justify-between gap-1.5 px-2 py-2">
-          <div className="flex items-center justify-between gap-3">
-            <div>
-              <div className="text-[9px] uppercase tracking-[0.18em] text-[var(--tf-text-muted)]">
-                Editor
-              </div>
-              <div className="mt-0.5 truncate text-[13px] font-medium text-[var(--tf-text)]">
-                {activeFile || "No active file"}
-              </div>
-            </div>
+          <div className="flex shrink-0 items-center gap-1">
             <button
               type="button"
               onClick={() =>
@@ -200,37 +226,31 @@ export default function Editor() {
                 })
               }
               disabled={!hasActiveFile || isLoading}
-              className="rounded-full border border-[var(--tf-border)] bg-white/[0.03] px-2 py-0.5 text-[10px] font-medium text-[var(--tf-text)] transition hover:border-[var(--tf-border-strong)] hover:bg-white/[0.06] disabled:cursor-default disabled:opacity-60"
+              className="rounded-lg border border-[var(--tf-border)] bg-white/[0.03] px-2 py-1 text-[10px] font-medium text-[var(--tf-text)] transition hover:border-[var(--tf-border-strong)] hover:bg-white/[0.06] disabled:cursor-default disabled:opacity-60"
             >
-              Reveal in PDF
+              Reveal
             </button>
             <button
               type="button"
               onClick={() => void saveActiveFile()}
               disabled={!hasActiveFile || isLoading}
-              className="rounded-full border border-[var(--tf-border)] bg-white/[0.03] px-2 py-0.5 text-[10px] font-medium text-[var(--tf-text)] transition hover:border-[var(--tf-border-strong)] hover:bg-white/[0.06] disabled:cursor-default disabled:opacity-60"
+              className="rounded-lg border border-[var(--tf-border)] bg-white/[0.03] px-2 py-1 text-[10px] font-medium text-[var(--tf-text)] transition hover:border-[var(--tf-border-strong)] hover:bg-white/[0.06] disabled:cursor-default disabled:opacity-60"
             >
               {isSaving ? "Saving..." : isDirty ? "Save" : "Synced"}
             </button>
           </div>
+        </div>
 
-          <div className="flex flex-wrap items-center gap-1 text-[9px] uppercase tracking-[0.14em] text-[var(--tf-text-muted)]">
-            <span className="rounded-full border border-[var(--tf-border)] bg-[var(--tf-surface)] px-1.5 py-0.5">
-              LaTeX source
-            </span>
-            <span className="rounded-full border border-[var(--tf-border)] bg-[var(--tf-surface)] px-1.5 py-0.5">
-              {isDirty ? "Modified" : "Saved"}
-            </span>
-            <span>{openTabs.length} open tab{openTabs.length === 1 ? "" : "s"}</span>
-            <span>{dirtyOpenFiles.length} unsaved</span>
-            <span className="rounded-full border border-[rgba(235,96,91,0.18)] bg-[rgba(235,96,91,0.08)] px-1.5 py-0.5 text-[#f1a29d]">
-              {activeFileErrorCount} error{activeFileErrorCount === 1 ? "" : "s"}
-            </span>
-            <span className="rounded-full border border-[rgba(231,145,58,0.18)] bg-[rgba(231,145,58,0.08)] px-1.5 py-0.5 text-[#f3bf80]">
-              {activeFileWarningCount} warning{activeFileWarningCount === 1 ? "" : "s"}
-            </span>
-            <span>Last saved {lastSavedLabel}</span>
-          </div>
+        <div className="flex min-w-0 flex-wrap items-center gap-2 border-t border-white/[0.04] px-2 py-1 text-[10px] uppercase tracking-[0.12em] text-[var(--tf-text-muted)]">
+          <span>{isDirty ? "Modified" : "Saved"}</span>
+          <span>{dirtyOpenFiles.length} unsaved</span>
+          <span className={activeFileErrorCount > 0 ? "text-[#f1a29d]" : ""}>
+            {activeFileErrorCount} error{activeFileErrorCount === 1 ? "" : "s"}
+          </span>
+          <span className={activeFileWarningCount > 0 ? "text-[#f3bf80]" : ""}>
+            {activeFileWarningCount} warning{activeFileWarningCount === 1 ? "" : "s"}
+          </span>
+          <span className="truncate">Saved {lastSavedLabel}</span>
         </div>
       </div>
 

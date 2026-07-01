@@ -28,9 +28,12 @@ describe("git route integration", () => {
       git: {
         ahead: number;
         behind: number;
+        branches: unknown[];
+        commits: unknown[];
         currentBranch: string | null;
         hasGit: boolean;
         isRepository: boolean;
+        remotes: string[];
         rootPath: string | null;
         stagedChanges: unknown[];
         unstagedChanges: unknown[];
@@ -43,9 +46,12 @@ describe("git route integration", () => {
     expect(body.git).toEqual({
       ahead: 0,
       behind: 0,
+      branches: [],
+      commits: [],
       currentBranch: null,
       hasGit: true,
       isRepository: false,
+      remotes: [],
       rootPath: null,
       stagedChanges: [],
       unstagedChanges: [],
@@ -296,5 +302,231 @@ describe("git route integration", () => {
     expect(checkoutResponse.status).toBe(200);
     expect(checkoutBody.ok).toBe(true);
     expect(checkoutBody.git.currentBranch).toBe("draft");
+  });
+
+  test("returns text diffs for staged, unstaged, and untracked files", async () => {
+    const workspaceRoot = await createWorkspace({
+      "main.tex": "First draft\n",
+    });
+
+    execFileSync("git", ["init"], {
+      cwd: workspaceRoot,
+      stdio: "ignore",
+      windowsHide: true,
+    });
+    execFileSync("git", ["config", "user.name", "TeXForge Test"], {
+      cwd: workspaceRoot,
+      stdio: "ignore",
+      windowsHide: true,
+    });
+    execFileSync("git", ["config", "user.email", "test@example.com"], {
+      cwd: workspaceRoot,
+      stdio: "ignore",
+      windowsHide: true,
+    });
+    execFileSync("git", ["add", "main.tex"], {
+      cwd: workspaceRoot,
+      stdio: "ignore",
+      windowsHide: true,
+    });
+    execFileSync("git", ["commit", "-m", "Initial commit"], {
+      cwd: workspaceRoot,
+      stdio: "ignore",
+      windowsHide: true,
+    });
+
+    await writeFile(`${workspaceRoot}/main.tex`, "First draft\nSecond draft\n", "utf8");
+    await writeFile(`${workspaceRoot}/appendix.tex`, "\\section{Appendix}\n", "utf8");
+    await writeFile(`${workspaceRoot}/notes.txt`, "scratch\n", "utf8");
+    execFileSync("git", ["add", "appendix.tex"], {
+      cwd: workspaceRoot,
+      stdio: "ignore",
+      windowsHide: true,
+    });
+
+    setWorkspaceRoot(workspaceRoot);
+    const route = await importRouteModule<GitRouteModule>(
+      new URL("./route.ts", import.meta.url)
+    );
+
+    const unstagedResponse = await route.GET(
+      getRequest("/api/git?mode=diff&scope=unstaged&path=main.tex")
+    );
+    const unstagedBody = (await unstagedResponse.json()) as {
+      diff: { path: string; rawDiff: string; scope: string };
+      ok: boolean;
+    };
+    expect(unstagedResponse.status).toBe(200);
+    expect(unstagedBody.ok).toBe(true);
+    expect(unstagedBody.diff.path).toBe("main.tex");
+    expect(unstagedBody.diff.scope).toBe("unstaged");
+    expect(unstagedBody.diff.rawDiff).toContain("+Second draft");
+
+    const stagedResponse = await route.GET(
+      getRequest("/api/git?mode=diff&scope=staged&path=appendix.tex")
+    );
+    const stagedBody = (await stagedResponse.json()) as {
+      diff: { path: string; rawDiff: string; scope: string };
+      ok: boolean;
+    };
+    expect(stagedResponse.status).toBe(200);
+    expect(stagedBody.ok).toBe(true);
+    expect(stagedBody.diff.path).toBe("appendix.tex");
+    expect(stagedBody.diff.scope).toBe("staged");
+    expect(stagedBody.diff.rawDiff).toContain("+\\section{Appendix}");
+
+    const untrackedResponse = await route.GET(
+      getRequest("/api/git?mode=diff&scope=unstaged&path=notes.txt")
+    );
+    const untrackedBody = (await untrackedResponse.json()) as {
+      diff: { path: string; rawDiff: string; scope: string };
+      ok: boolean;
+    };
+    expect(untrackedResponse.status).toBe(200);
+    expect(untrackedBody.ok).toBe(true);
+    expect(untrackedBody.diff.path).toBe("notes.txt");
+    expect(untrackedBody.diff.scope).toBe("unstaged");
+    expect(untrackedBody.diff.rawDiff).toContain("--- /dev/null");
+    expect(untrackedBody.diff.rawDiff).toContain("+scratch");
+  });
+
+  test("supports fetch, fast-forward pull, push, history, and branch metadata", async () => {
+    const remoteRoot = await createWorkspace({});
+    const workspaceRoot = await createWorkspace({
+      "main.tex": "First draft\n",
+    });
+    const collaboratorRoot = await createWorkspace({});
+
+    execFileSync("git", ["init", "--bare"], {
+      cwd: remoteRoot,
+      stdio: "ignore",
+      windowsHide: true,
+    });
+    execFileSync("git", ["init"], {
+      cwd: workspaceRoot,
+      stdio: "ignore",
+      windowsHide: true,
+    });
+    execFileSync("git", ["checkout", "-b", "main"], {
+      cwd: workspaceRoot,
+      stdio: "ignore",
+      windowsHide: true,
+    });
+    execFileSync("git", ["config", "user.name", "TeXForge Test"], {
+      cwd: workspaceRoot,
+      stdio: "ignore",
+      windowsHide: true,
+    });
+    execFileSync("git", ["config", "user.email", "test@example.com"], {
+      cwd: workspaceRoot,
+      stdio: "ignore",
+      windowsHide: true,
+    });
+    execFileSync("git", ["add", "main.tex"], {
+      cwd: workspaceRoot,
+      stdio: "ignore",
+      windowsHide: true,
+    });
+    execFileSync("git", ["commit", "-m", "Initial commit"], {
+      cwd: workspaceRoot,
+      stdio: "ignore",
+      windowsHide: true,
+    });
+    execFileSync("git", ["remote", "add", "origin", remoteRoot], {
+      cwd: workspaceRoot,
+      stdio: "ignore",
+      windowsHide: true,
+    });
+    execFileSync("git", ["push", "-u", "origin", "main"], {
+      cwd: workspaceRoot,
+      stdio: "ignore",
+      windowsHide: true,
+    });
+    execFileSync("git", ["symbolic-ref", "HEAD", "refs/heads/main"], {
+      cwd: remoteRoot,
+      stdio: "ignore",
+      windowsHide: true,
+    });
+
+    execFileSync("git", ["clone", remoteRoot, collaboratorRoot], {
+      stdio: "ignore",
+      windowsHide: true,
+    });
+    execFileSync("git", ["config", "user.name", "TeXForge Collaborator"], {
+      cwd: collaboratorRoot,
+      stdio: "ignore",
+      windowsHide: true,
+    });
+    execFileSync("git", ["config", "user.email", "collab@example.com"], {
+      cwd: collaboratorRoot,
+      stdio: "ignore",
+      windowsHide: true,
+    });
+    await writeFile(`${collaboratorRoot}/main.tex`, "Remote draft\n", "utf8");
+    execFileSync("git", ["commit", "-am", "Remote update"], {
+      cwd: collaboratorRoot,
+      stdio: "ignore",
+      windowsHide: true,
+    });
+    execFileSync("git", ["push"], {
+      cwd: collaboratorRoot,
+      stdio: "ignore",
+      windowsHide: true,
+    });
+
+    setWorkspaceRoot(workspaceRoot);
+    const route = await importRouteModule<GitRouteModule>(
+      new URL("./route.ts", import.meta.url)
+    );
+
+    const fetchResponse = await route.POST(
+      jsonRequest("POST", "/api/git", { action: "fetch" })
+    );
+    const fetchBody = (await fetchResponse.json()) as {
+      git: { behind: number; branches: Array<{ name: string }>; remotes: string[] };
+      ok: boolean;
+    };
+    expect(fetchResponse.status).toBe(200);
+    expect(fetchBody.ok).toBe(true);
+    expect(fetchBody.git.behind).toBe(1);
+    expect(fetchBody.git.remotes).toEqual(["origin"]);
+    expect(fetchBody.git.branches).toEqual(
+      expect.arrayContaining([expect.objectContaining({ name: "main" })])
+    );
+
+    const pullResponse = await route.POST(
+      jsonRequest("POST", "/api/git", { action: "pull" })
+    );
+    const pullBody = (await pullResponse.json()) as {
+      git: { behind: number; commits: Array<{ subject: string }> };
+      ok: boolean;
+    };
+    expect(pullResponse.status).toBe(200);
+    expect(pullBody.ok).toBe(true);
+    expect(pullBody.git.behind).toBe(0);
+    expect(pullBody.git.commits).toEqual(
+      expect.arrayContaining([expect.objectContaining({ subject: "Remote update" })])
+    );
+
+    await writeFile(`${workspaceRoot}/main.tex`, "Local draft\n", "utf8");
+    execFileSync("git", ["commit", "-am", "Local update"], {
+      cwd: workspaceRoot,
+      stdio: "ignore",
+      windowsHide: true,
+    });
+
+    const pushResponse = await route.POST(
+      jsonRequest("POST", "/api/git", { action: "push" })
+    );
+    const pushBody = (await pushResponse.json()) as {
+      git: { ahead: number; commits: Array<{ subject: string }> };
+      ok: boolean;
+    };
+    expect(pushResponse.status).toBe(200);
+    expect(pushBody.ok).toBe(true);
+    expect(pushBody.git.ahead).toBe(0);
+    expect(pushBody.git.commits).toEqual(
+      expect.arrayContaining([expect.objectContaining({ subject: "Local update" })])
+    );
   });
 });

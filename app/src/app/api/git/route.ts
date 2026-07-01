@@ -12,33 +12,77 @@ import {
   commitGitChanges,
   detectGitRepository,
   discardGitPaths,
+  fetchGitRepository,
+  pullGitRepository,
+  pushGitRepository,
+  readGitFileDiff,
   stageGitPaths,
   unstageGitPaths,
 } from "@/lib/server/git";
 import { resolveActiveWorkspaceRoot, WORKSPACE_ROOT } from "@/lib/server/workspace";
-import type { GitRepositoryState } from "@/lib/workspace/types";
+import type { GitDiffScope, GitFileDiff, GitRepositoryState } from "@/lib/workspace/types";
 
 type GitRouteResponse = {
+  diff?: GitFileDiff;
   git: GitRepositoryState;
   message?: string;
   ok: true;
 };
 
+const GIT_GET_MODES = ["diff", "status"] as const;
 const GIT_ACTIONS = [
   "checkout",
   "commit",
   "discard",
+  "fetch",
+  "pull",
+  "push",
   "stage",
   "unstage",
 ] as const;
+const GIT_DIFF_SCOPES = ["staged", "unstaged"] as const;
 
 export async function GET(req: NextRequest) {
   try {
     const { workspaceRoot } = resolveActiveWorkspaceRoot(req.cookies);
+    const mode = req.nextUrl.searchParams.get("mode") ?? "status";
+    const mountedWorkspaceRoot = WORKSPACE_ROOT;
     const git = await detectGitRepository({
-      mountedWorkspaceRoot: WORKSPACE_ROOT,
+      mountedWorkspaceRoot,
       workspaceRoot,
     });
+
+    if (!GIT_GET_MODES.includes(mode as (typeof GIT_GET_MODES)[number])) {
+      throw new RouteError("mode must be one of: status, diff.", {
+        code: "INVALID_QUERY",
+        status: 400,
+      });
+    }
+
+    if (mode === "diff") {
+      const scope = readGitDiffScope(req.nextUrl.searchParams.get("scope"));
+      const path = req.nextUrl.searchParams.get("path");
+
+      if (!path) {
+        throw new RouteError("path is required.", {
+          code: "MISSING_PATH",
+          status: 400,
+        });
+      }
+
+      const diff = await readGitFileDiff({
+        mountedWorkspaceRoot,
+        path,
+        scope,
+        workspaceRoot,
+      });
+
+      return NextResponse.json<GitRouteResponse>({
+        diff,
+        git,
+        ok: true,
+      });
+    }
 
     return NextResponse.json<GitRouteResponse>({
       git,
@@ -72,6 +116,24 @@ export async function POST(req: NextRequest) {
         workspaceRoot,
       });
       message = "Checkout completed.";
+    } else if (action === "fetch") {
+      git = await fetchGitRepository({
+        mountedWorkspaceRoot,
+        workspaceRoot,
+      });
+      message = "Fetch completed.";
+    } else if (action === "pull") {
+      git = await pullGitRepository({
+        mountedWorkspaceRoot,
+        workspaceRoot,
+      });
+      message = "Pull completed.";
+    } else if (action === "push") {
+      git = await pushGitRepository({
+        mountedWorkspaceRoot,
+        workspaceRoot,
+      });
+      message = "Push completed.";
     } else {
       const paths = readGitPathArray(body);
 
@@ -122,4 +184,15 @@ function readGitPathArray(body: Record<string, unknown>) {
   }
 
   return value as string[];
+}
+
+function readGitDiffScope(value: string | null): GitDiffScope {
+  if (!value || !GIT_DIFF_SCOPES.includes(value as GitDiffScope)) {
+    throw new RouteError("scope must be one of: staged, unstaged.", {
+      code: "INVALID_QUERY",
+      status: 400,
+    });
+  }
+
+  return value as GitDiffScope;
 }

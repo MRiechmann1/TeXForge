@@ -34,6 +34,48 @@ export type CompileDiagnostic = {
   source: string;
 };
 
+export type BibliographyEntry = {
+  authors: string[];
+  citationKey: string;
+  doi: string | null;
+  entryType: string;
+  fields: Record<string, string>;
+  line: number;
+  path: string;
+  title: string | null;
+  venue: string | null;
+  year: string | null;
+};
+
+export type BibliographyFile = {
+  entries: number;
+  path: string;
+};
+
+export type BibliographyIssueKind =
+  | "duplicate-key"
+  | "malformed-entry"
+  | "missing-key";
+
+export type BibliographyIssue = {
+  citationKey: string | null;
+  kind: BibliographyIssueKind;
+  line: number;
+  message: string;
+  path: string;
+  severity: "error" | "warning";
+};
+
+export type BibliographyIndex = {
+  entries: BibliographyEntry[];
+  files: BibliographyFile[];
+  generatedAt: string;
+  issues: BibliographyIssue[];
+  totalEntries: number;
+  totalFiles: number;
+  totalIssues: number;
+};
+
 export type WorkspaceProject = {
   hasConfig: boolean;
   mainFile: string | null;
@@ -57,13 +99,41 @@ export type GitFileChange = {
   previousPath: string | null;
 };
 
+export type GitBranch = {
+  current: boolean;
+  name: string;
+  remote: boolean;
+  upstream: string | null;
+};
+
+export type GitCommit = {
+  authorName: string;
+  hash: string;
+  relativeDate: string;
+  shortHash: string;
+  subject: string;
+};
+
 export type GitRepositoryState = {
   ahead: number;
   behind: number;
+  branches: GitBranch[];
+  commits: GitCommit[];
   hasGit: boolean;
   isRepository: boolean;
+  remotes: string[];
   stagedChanges: GitFileChange[];
   currentBranch: string | null;
   rootPath: string | null;
   unstagedChanges: GitFileChange[];
+};
+
+export type GitDiffScope = "staged" | "unstaged";
+
+export type GitFileDiff = {
+  isBinary: boolean;
+  path: string;
+  previousPath: string | null;
+  rawDiff: string;
+  scope: GitDiffScope;
 };

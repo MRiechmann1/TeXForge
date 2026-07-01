@@ -15,34 +15,28 @@ export default function Console() {
   const warningCount = diagnostics.length - errorCount;
 
   return (
-    <section className="flex h-full min-h-0 flex-col overflow-hidden rounded-[24px] border border-[var(--tf-border)] bg-[rgba(8,11,16,0.82)] shadow-[inset_0_1px_0_rgba(255,255,255,0.03)]">
-      <div className="flex items-center justify-between border-b border-white/[0.06] px-4 py-2.5">
-        <div>
-          <div className="text-[11px] uppercase tracking-[0.22em] text-[var(--tf-text-muted)]">
+    <section className="flex h-full min-h-0 flex-col overflow-hidden rounded-[14px] border border-[var(--tf-border)] bg-[rgba(8,11,16,0.82)]">
+      <div className="flex items-center justify-between border-b border-white/[0.06] px-3 py-1.5">
+        <div className="flex min-w-0 items-center gap-2">
+          <div className="text-[10px] uppercase tracking-[0.18em] text-[var(--tf-text-muted)]">
             Build console
           </div>
-          <div className="mt-0.5 text-sm text-[var(--tf-text)]">
-            Compiler output and diagnostic stream
-          </div>
+          {diagnostics.length > 0 ? (
+            <div className="truncate text-[11px] text-[var(--tf-text-soft)]">
+              {errorCount} error{errorCount === 1 ? "" : "s"}, {warningCount} warning
+              {warningCount === 1 ? "" : "s"}
+            </div>
+          ) : null}
         </div>
 
-        <div className="rounded-full border border-[var(--tf-border)] bg-[var(--tf-surface)] px-3 py-1 text-[10px] uppercase tracking-[0.18em] text-[var(--tf-text-soft)]">
+        <div className="rounded-md border border-[var(--tf-border)] bg-[var(--tf-surface)] px-2 py-0.5 text-[10px] uppercase tracking-[0.14em] text-[var(--tf-text-soft)]">
           {compileState}
         </div>
       </div>
 
       {diagnostics.length > 0 ? (
-        <div className="border-b border-white/[0.06] bg-[rgba(255,255,255,0.02)] px-4 py-2">
-          <div className="mb-2 flex flex-wrap items-center gap-2 text-[10px] uppercase tracking-[0.18em] text-[var(--tf-text-muted)]">
-            <span className="rounded-full border border-[rgba(235,96,91,0.28)] bg-[rgba(235,96,91,0.12)] px-2 py-0.5 text-[#f1a29d]">
-              {errorCount} error{errorCount === 1 ? "" : "s"}
-            </span>
-            <span className="rounded-full border border-[rgba(231,145,58,0.28)] bg-[rgba(231,145,58,0.12)] px-2 py-0.5 text-[#f3bf80]">
-              {warningCount} warning{warningCount === 1 ? "" : "s"}
-            </span>
-          </div>
-
-          <div className="max-h-28 space-y-1 overflow-auto pr-1">
+        <div className="border-b border-white/[0.06] bg-[rgba(255,255,255,0.015)] px-3 py-2">
+          <div className="max-h-24 space-y-0.5 overflow-auto pr-1">
             {diagnostics.map((diagnostic, index) => {
               const isNavigable =
                 typeof diagnostic.path === "string" && diagnostic.line !== null;
@@ -50,11 +44,11 @@ export default function Console() {
               return (
                 <div
                   key={`${diagnostic.severity}-${diagnostic.path ?? "unknown"}-${diagnostic.line ?? index}-${diagnostic.message}`}
-                  className={`flex w-full items-start justify-between gap-3 rounded-2xl border px-3 py-2 text-left transition ${
+                  className={`flex w-full items-start justify-between gap-3 rounded-md px-2 py-1.5 text-left transition ${
                     diagnostic.severity === "error"
-                      ? "border-[rgba(235,96,91,0.18)] bg-[rgba(235,96,91,0.08)]"
-                      : "border-[rgba(231,145,58,0.18)] bg-[rgba(231,145,58,0.08)]"
-                  } ${isNavigable ? "hover:border-[var(--tf-border-strong)]" : "opacity-90"}`}
+                      ? "bg-[rgba(235,96,91,0.08)]"
+                      : "bg-[rgba(231,145,58,0.08)]"
+                  } ${isNavigable ? "hover:bg-white/[0.06]" : "opacity-90"}`}
                 >
                   <div className="min-w-0">
                     <button
@@ -97,7 +91,7 @@ export default function Console() {
                               line: diagnostic.line,
                             });
                           }}
-                          className="rounded-full border border-[var(--tf-border)] bg-[rgba(255,255,255,0.04)] px-2 py-1 text-[9px] uppercase tracking-[0.16em] text-[var(--tf-text)] transition hover:border-[var(--tf-border-strong)] hover:bg-white/[0.08]"
+                          className="rounded-md px-2 py-1 text-[9px] uppercase tracking-[0.14em] text-[var(--tf-text)] transition hover:bg-white/[0.08]"
                         >
                           Source
                         </button>
@@ -114,7 +108,7 @@ export default function Console() {
                               path: diagnostic.path,
                             });
                           }}
-                          className="rounded-full border border-[var(--tf-border)] bg-[rgba(255,255,255,0.04)] px-2 py-1 text-[9px] uppercase tracking-[0.16em] text-[var(--tf-text)] transition hover:border-[var(--tf-border-strong)] hover:bg-white/[0.08]"
+                          className="rounded-md px-2 py-1 text-[9px] uppercase tracking-[0.14em] text-[var(--tf-text)] transition hover:bg-white/[0.08]"
                         >
                           Preview
                         </button>
@@ -131,7 +125,7 @@ export default function Console() {
         </div>
       ) : null}
 
-      <div className="min-h-0 flex-1 overflow-auto bg-[linear-gradient(180deg,_rgba(255,255,255,0.02),_transparent)] px-4 py-3 font-mono text-xs leading-6 whitespace-pre-wrap text-[#c5ccd5]">
+      <div className="min-h-0 flex-1 overflow-auto px-3 py-2 font-mono text-xs leading-6 whitespace-pre-wrap text-[#c5ccd5]">
         {log}
       </div>
     </section>

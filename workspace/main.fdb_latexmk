@@ -1,16 +1,16 @@
 # Fdb version 4
-["pdflatex"] 1782768767 "main.tex" "main.pdf" "main" 1782768768 0
-  "/etc/texmf/web2c/texmf.cnf" 1782761592 475 c0e671620eb5563b2130f56340a5fde8 ""
+["pdflatex"] 1782906401 "main.tex" "main.pdf" "main" 1782906401 0
+  "/etc/texmf/web2c/texmf.cnf" 1782898686 475 c0e671620eb5563b2130f56340a5fde8 ""
   "/usr/share/texlive/texmf-dist/fonts/type1/public/amsfonts/cm/cmr10.pfb" 1248133631 35752 024fb6c41858982481f6968b5fc26508 ""
   "/usr/share/texlive/texmf-dist/tex/latex/base/article.cls" 1667332637 20144 d5ecf0a5140c8d8d8b72cbe86e320eff ""
   "/usr/share/texlive/texmf-dist/tex/latex/base/size10.clo" 1667332637 8448 c33a4e1cb35cee9b33c2b21033b73e39 ""
   "/usr/share/texlive/texmf-dist/tex/latex/l3backend/l3backend-pdftex.def" 1673989714 30429 213676d4c7327a21d91ddaed900e7b81 ""
   "/usr/share/texlive/texmf-dist/web2c/texmf.cnf" 1681034085 39561 34c98e380bf7c7201ee6a7909aff625a ""
   "/usr/share/texmf/web2c/texmf.cnf" 1681034085 39561 34c98e380bf7c7201ee6a7909aff625a ""
-  "/var/lib/texmf/fonts/map/pdftex/updmap/pdftex.map" 1782761604 128028 f533b797fba58d231669ea19e894e23e ""
-  "/var/lib/texmf/web2c/pdftex/pdflatex.fmt" 1782761614 6475499 cd711d416cbb0471ec13a8df0fc0b08b ""
-  "main.aux" 1782768768 32 3985256e7290058c681f74d7a3565a19 "pdflatex"
-  "main.tex" 1782759268 79 57983833b5913db13a15ba764851a6f3 ""
+  "/var/lib/texmf/fonts/map/pdftex/updmap/pdftex.map" 1782898712 128028 f533b797fba58d231669ea19e894e23e ""
+  "/var/lib/texmf/web2c/pdftex/pdflatex.fmt" 1782898747 6475489 1bc36627f90936af30df44c87e4f897e ""
+  "main.aux" 1782906401 32 044b7f8fc9779af7531264e0c5c84b6d "pdflatex"
+  "main.tex" 1782906399 1211 1af98826d05bcc393ac7a6ef0b79863e ""
   (generated)
   "main.aux"
   "main.log"

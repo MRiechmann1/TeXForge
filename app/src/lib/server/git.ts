@@ -1,11 +1,15 @@
 import path from "path";
 import { spawn } from "child_process";
-import { rm } from "fs/promises";
+import { readFile, rm, stat } from "fs/promises";
 
 import { RouteError } from "@/lib/server/api";
 import { normalizeWorkspacePath, resolveWorkspacePath } from "@/lib/server/workspace";
 import type {
+  GitBranch,
   GitChangeKind,
+  GitCommit,
+  GitDiffScope,
+  GitFileDiff,
   GitFileChange,
   GitRepositoryState,
 } from "@/lib/workspace/types";
@@ -41,9 +45,12 @@ export async function detectGitRepository(options: {
     return {
       ahead: 0,
       behind: 0,
+      branches: [],
+      commits: [],
       currentBranch: null,
       hasGit: false,
       isRepository: false,
+      remotes: [],
       rootPath: null,
       stagedChanges: [],
       unstagedChanges: [],
@@ -57,9 +64,12 @@ export async function detectGitRepository(options: {
     return {
       ahead: 0,
       behind: 0,
+      branches: [],
+      commits: [],
       currentBranch: null,
       hasGit: true,
       isRepository: false,
+      remotes: [],
       rootPath: null,
       stagedChanges: [],
       unstagedChanges: [],
@@ -75,9 +85,12 @@ export async function detectGitRepository(options: {
     return {
       ahead: 0,
       behind: 0,
+      branches: [],
+      commits: [],
       currentBranch: null,
       hasGit: true,
       isRepository: true,
+      remotes: [],
       rootPath: null,
       stagedChanges: [],
       unstagedChanges: [],
@@ -99,13 +112,21 @@ export async function detectGitRepository(options: {
           stagedChanges: [] as GitFileChange[],
           unstagedChanges: [] as GitFileChange[],
         };
+  const [branches, commits, remotes] = await Promise.all([
+    listGitBranches(options.workspaceRoot),
+    listGitHistory(options.workspaceRoot),
+    listGitRemotes(options.workspaceRoot),
+  ]);
 
   return {
     ahead: statusResult.ahead,
     behind: statusResult.behind,
+    branches,
+    commits,
     currentBranch: statusResult.currentBranch,
     hasGit: true,
     isRepository: true,
+    remotes,
     rootPath: toWorkspaceRelativePath(
       options.mountedWorkspaceRoot,
       topLevel.result.stdout.trim()
@@ -189,6 +210,44 @@ export async function commitGitChanges(options: {
   return detectGitRepository(options);
 }
 
+export async function fetchGitRepository(options: {
+  mountedWorkspaceRoot: string;
+  workspaceRoot: string;
+}) {
+  await ensureGitRepositoryAvailable(options);
+  await runGitCommandOrThrow(["fetch", "--prune"], options.workspaceRoot);
+  return detectGitRepository(options);
+}
+
+export async function pullGitRepository(options: {
+  mountedWorkspaceRoot: string;
+  workspaceRoot: string;
+}) {
+  const repositoryState = await ensureGitRepositoryAvailable(options);
+
+  if (
+    repositoryState.stagedChanges.length > 0 ||
+    repositoryState.unstagedChanges.length > 0
+  ) {
+    throw new RouteError("Commit, discard, or stash local changes before pulling.", {
+      code: "GIT_DIRTY_WORKTREE",
+      status: 409,
+    });
+  }
+
+  await runGitCommandOrThrow(["pull", "--ff-only"], options.workspaceRoot);
+  return detectGitRepository(options);
+}
+
+export async function pushGitRepository(options: {
+  mountedWorkspaceRoot: string;
+  workspaceRoot: string;
+}) {
+  await ensureGitRepositoryAvailable(options);
+  await runGitCommandOrThrow(["push"], options.workspaceRoot);
+  return detectGitRepository(options);
+}
+
 export async function checkoutGitReference(options: {
   mountedWorkspaceRoot: string;
   reference: string;
@@ -206,6 +265,60 @@ export async function checkoutGitReference(options: {
   await ensureGitRepositoryAvailable(options);
   await runGitCommandOrThrow(["checkout", reference], options.workspaceRoot);
   return detectGitRepository(options);
+}
+
+export async function readGitFileDiff(options: {
+  mountedWorkspaceRoot: string;
+  path: string;
+  scope: GitDiffScope;
+  workspaceRoot: string;
+}): Promise<GitFileDiff> {
+  const normalizedPath = normalizeWorkspacePath(options.path);
+  const repositoryState = await ensureGitRepositoryAvailable(options);
+  const change =
+    options.scope === "staged"
+      ? repositoryState.stagedChanges.find((entry) => entry.path === normalizedPath)
+      : repositoryState.unstagedChanges.find((entry) => entry.path === normalizedPath);
+
+  if (!change) {
+    throw new RouteError("That Git change is not available in this workspace.", {
+      code: "GIT_CHANGE_NOT_FOUND",
+      status: 404,
+    });
+  }
+
+  if (options.scope === "unstaged" && change.kind === "untracked") {
+    return {
+      isBinary: false,
+      path: normalizedPath,
+      previousPath: change.previousPath,
+      rawDiff: await createUntrackedFileDiff(normalizedPath, options.workspaceRoot),
+      scope: options.scope,
+    };
+  }
+
+  const diffResult = await runGitCommandOrThrow(
+    [
+      "diff",
+      "--no-ext-diff",
+      "--no-color",
+      "--unified=3",
+      ...(options.scope === "staged" ? ["--cached"] : []),
+      "--",
+      normalizedPath,
+    ],
+    options.workspaceRoot
+  );
+
+  const rawDiff = diffResult.stdout.trimEnd();
+
+  return {
+    isBinary: isBinaryDiff(rawDiff),
+    path: normalizedPath,
+    previousPath: change.previousPath,
+    rawDiff,
+    scope: options.scope,
+  };
 }
 
 async function runGitCommand(
@@ -297,6 +410,90 @@ async function ensureGitRepositoryAvailable(options: {
   }
 
   return gitState;
+}
+
+async function listGitBranches(workspaceRoot: string): Promise<GitBranch[]> {
+  const result = await runGitCommand(
+    [
+      "branch",
+      "--all",
+      "--no-color",
+      "--format=%(refname:short)%1f%(HEAD)%1f%(upstream:short)",
+    ],
+    workspaceRoot
+  );
+
+  if (result.kind === "missing-binary" || result.result.code !== 0) {
+    return [];
+  }
+
+  return result.result.stdout
+    .split(/\r?\n/)
+    .map((line) => line.trim())
+    .filter(Boolean)
+    .map((line) => {
+      const [name = "", head = "", upstream = ""] = line.split("\x1f");
+
+      return {
+        current: head === "*",
+        name: normalizeGitPath(name),
+        remote: name.startsWith("remotes/"),
+        upstream: upstream.trim().length > 0 ? normalizeGitPath(upstream) : null,
+      };
+    })
+    .filter((branch) => branch.name.length > 0 && !branch.name.endsWith("/HEAD"));
+}
+
+async function listGitHistory(workspaceRoot: string): Promise<GitCommit[]> {
+  const result = await runGitCommand(
+    [
+      "log",
+      "--max-count=12",
+      "--date=relative",
+      "--pretty=format:%H%x1f%h%x1f%an%x1f%ar%x1f%s",
+    ],
+    workspaceRoot
+  );
+
+  if (result.kind === "missing-binary" || result.result.code !== 0) {
+    return [];
+  }
+
+  return result.result.stdout
+    .split(/\r?\n/)
+    .map((line) => line.trim())
+    .filter(Boolean)
+    .map((line) => {
+      const [
+        hash = "",
+        shortHash = "",
+        authorName = "",
+        relativeDate = "",
+        subject = "",
+      ] = line.split("\x1f");
+
+      return {
+        authorName,
+        hash,
+        relativeDate,
+        shortHash,
+        subject,
+      };
+    })
+    .filter((commit) => commit.hash.length > 0);
+}
+
+async function listGitRemotes(workspaceRoot: string) {
+  const result = await runGitCommand(["remote"], workspaceRoot);
+
+  if (result.kind === "missing-binary" || result.result.code !== 0) {
+    return [];
+  }
+
+  return result.result.stdout
+    .split(/\r?\n/)
+    .map((line) => line.trim())
+    .filter(Boolean);
 }
 
 function toWorkspaceRelativePath(workspaceRoot: string, repositoryRoot: string) {
@@ -436,4 +633,35 @@ function mapGitStatusCode(
 
 function normalizeGitPath(value: string) {
   return value.trim().replaceAll("\\", "/");
+}
+
+async function createUntrackedFileDiff(filePath: string, workspaceRoot: string) {
+  const { resolvedPath } = resolveWorkspacePath(filePath, { workspaceRoot });
+  const fileStat = await stat(resolvedPath);
+
+  if (!fileStat.isFile()) {
+    throw new RouteError("Only file diffs can be displayed.", {
+      code: "EXPECTED_FILE",
+      status: 409,
+    });
+  }
+
+  const content = await readFile(resolvedPath, "utf8");
+  const lines = content.split(/\r?\n/);
+  const contentLines =
+    lines.at(-1) === "" ? lines.slice(0, -1) : lines;
+
+  return [
+    `diff --git a/${filePath} b/${filePath}`,
+    "new file mode 100644",
+    "index 0000000..0000000",
+    "--- /dev/null",
+    `+++ b/${filePath}`,
+    `@@ -0,0 +1,${contentLines.length} @@`,
+    ...contentLines.map((line) => `+${line}`),
+  ].join("\n");
+}
+
+function isBinaryDiff(rawDiff: string) {
+  return rawDiff.includes("Binary files ") || rawDiff.includes("GIT binary patch");
 }

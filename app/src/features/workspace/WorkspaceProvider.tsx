@@ -17,7 +17,10 @@ import {
   type TexforgeConfig,
 } from "@/lib/project/config";
 import type {
+  BibliographyIndex,
   CompileDiagnostic,
+  GitDiffScope,
+  GitFileDiff,
   GitRepositoryState,
   WorkspaceDirectory,
   WorkspaceEntry,
@@ -27,7 +30,7 @@ import type {
 } from "@/lib/workspace/types";
 
 export type CompileState = "idle" | "running" | "success" | "error";
-export type CommandPaletteMode = "all" | "files";
+export type CommandPaletteMode = "all" | "citations" | "files";
 
 type FileSession = {
   content: string;
@@ -52,6 +55,11 @@ type PreviewJumpTarget = {
   y: number;
 };
 
+type CitationInsertRequest = {
+  citationKey: string;
+  id: number;
+};
+
 type ProjectConfigState = {
   compileTargets: string[];
   config: TexforgeConfig;
@@ -67,6 +75,7 @@ type WorkspaceCatalogState = {
 type WorkspaceContextValue = {
   activeFile: string;
   autoCompileEnabled: boolean;
+  bibliography: BibliographyIndex;
   compileTarget: string;
   compileState: CompileState;
   content: string;
@@ -77,6 +86,11 @@ type WorkspaceContextValue = {
   files: WorkspaceFile[];
   generatedFiles: WorkspaceFile[];
   git: GitRepositoryState;
+  gitDiff: {
+    diff: GitFileDiff | null;
+    error: string | null;
+    isLoading: boolean;
+  };
   isDirty: boolean;
   isLoading: boolean;
   isSaving: boolean;
@@ -96,6 +110,7 @@ type WorkspaceContextValue = {
   ui: {
     commandPaletteOpen: boolean;
     commandPaletteMode: CommandPaletteMode;
+    pendingCitationInsert: CitationInsertRequest | null;
     editorJumpTarget: EditorJumpTarget | null;
     isCompactLayout: boolean;
     isAutoCompilePending: boolean;
@@ -103,6 +118,8 @@ type WorkspaceContextValue = {
   };
   actions: {
     cancelCompile: () => Promise<boolean>;
+    clearPendingCitationInsert: (id: number) => void;
+    closeGitDiff: () => void;
     clearEditorJumpTarget: () => void;
     clearPreviewJumpTarget: () => void;
     closeActiveFile: (filePath: string) => Promise<void>;
@@ -114,13 +131,19 @@ type WorkspaceContextValue = {
     checkoutGitReference: (reference: string) => Promise<boolean>;
     discardGitPaths: (paths: string[]) => Promise<boolean>;
     deleteEntry: (entryPath: string) => Promise<boolean>;
+    fetchGitRepository: () => Promise<boolean>;
+    insertCitationKey: (citationKey: string) => boolean;
     openCommandPalette: (mode?: CommandPaletteMode) => void;
     openFile: (filePath: string) => Promise<void>;
     openFileAtPosition: (
       filePath: string,
       position: { column?: number; endColumn?: number; line?: number }
     ) => Promise<void>;
+    pullGitRepository: () => Promise<boolean>;
+    pushGitRepository: () => Promise<boolean>;
     refreshFiles: () => Promise<WorkspaceEntry[]>;
+    refreshBibliographyIndex: () => Promise<BibliographyIndex>;
+    refreshGitDiff: () => Promise<boolean>;
     refreshGitRepository: () => Promise<GitRepositoryState>;
     refreshProjectConfig: () => Promise<ProjectConfigState>;
     refreshWorkspaces: () => Promise<WorkspaceCatalogState>;
@@ -138,6 +161,7 @@ type WorkspaceContextValue = {
     retryCompile: () => Promise<void>;
     saveActiveFile: (value?: string) => Promise<boolean>;
     searchWorkspace: (query: string) => Promise<WorkspaceSearchMatch[]>;
+    showGitDiff: (path: string, scope: GitDiffScope) => Promise<boolean>;
     stageGitPaths: (paths: string[]) => Promise<boolean>;
     setAutoCompileEnabled: (enabled: boolean) => void;
     setCompileTarget: (target: string) => void;
@@ -170,8 +194,13 @@ type SearchResponse = {
 };
 
 type GitRepositoryResponse = {
+  diff?: GitFileDiff;
   git?: GitRepositoryState;
   message?: string;
+};
+
+type BibliographyResponse = {
+  bibliography?: BibliographyIndex;
 };
 
 type WorkspaceCatalogResponse = {
@@ -235,12 +264,24 @@ const DEFAULT_PROJECT_CONFIG: ProjectConfigState = {
 const DEFAULT_GIT_STATE: GitRepositoryState = {
   ahead: 0,
   behind: 0,
+  branches: [],
+  commits: [],
   currentBranch: null,
   hasGit: true,
   isRepository: false,
+  remotes: [],
   rootPath: null,
   stagedChanges: [],
   unstagedChanges: [],
+};
+const DEFAULT_BIBLIOGRAPHY_INDEX: BibliographyIndex = {
+  entries: [],
+  files: [],
+  generatedAt: "",
+  issues: [],
+  totalEntries: 0,
+  totalFiles: 0,
+  totalIssues: 0,
 };
 
 function readStoredRecentWorkspaces() {
@@ -436,11 +477,25 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
   const [project, setProject] = useState<ProjectConfigState>(
     DEFAULT_PROJECT_CONFIG
   );
+  const [bibliography, setBibliography] = useState<BibliographyIndex>(
+    DEFAULT_BIBLIOGRAPHY_INDEX
+  );
   const [git, setGit] = useState<GitRepositoryState>(DEFAULT_GIT_STATE);
+  const [gitDiff, setGitDiff] = useState<{
+    diff: GitFileDiff | null;
+    error: string | null;
+    isLoading: boolean;
+  }>({
+    diff: null,
+    error: null,
+    isLoading: false,
+  });
   const [lastCompiledAt, setLastCompiledAt] = useState<string | null>(null);
   const [commandPaletteOpen, setCommandPaletteOpen] = useState(false);
   const [commandPaletteMode, setCommandPaletteMode] =
     useState<CommandPaletteMode>("all");
+  const [pendingCitationInsert, setPendingCitationInsert] =
+    useState<CitationInsertRequest | null>(null);
   const [editorJumpTarget, setEditorJumpTarget] =
     useState<EditorJumpTarget | null>(null);
   const [isCompactLayout, setIsCompactLayout] = useState(false);
@@ -575,6 +630,35 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
     }
   }
 
+  async function refreshBibliographyIndex() {
+    try {
+      const response = await fetch("/api/bibliography", { cache: "no-store" });
+      const data = await readJsonOrThrow<BibliographyResponse>(response);
+      const nextBibliography =
+        data.bibliography &&
+        typeof data.bibliography === "object" &&
+        Array.isArray(data.bibliography.entries) &&
+        Array.isArray(data.bibliography.files) &&
+        typeof data.bibliography.generatedAt === "string" &&
+        Array.isArray(data.bibliography.issues) &&
+        typeof data.bibliography.totalEntries === "number" &&
+        typeof data.bibliography.totalFiles === "number" &&
+        typeof data.bibliography.totalIssues === "number"
+          ? data.bibliography
+          : DEFAULT_BIBLIOGRAPHY_INDEX;
+
+      setBibliography(nextBibliography);
+      return nextBibliography;
+    } catch (error) {
+      setLog(
+        error instanceof Error
+          ? error.message
+          : "Unable to index bibliography sources."
+      );
+      return bibliography;
+    }
+  }
+
   async function refreshGitRepository() {
     try {
       const response = await fetch("/api/git", { cache: "no-store" });
@@ -586,8 +670,11 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
         typeof data.git.behind === "number" &&
         (typeof data.git.currentBranch === "string" ||
           data.git.currentBranch === null) &&
+        Array.isArray(data.git.branches) &&
+        Array.isArray(data.git.commits) &&
         typeof data.git.hasGit === "boolean" &&
         typeof data.git.isRepository === "boolean" &&
+        Array.isArray(data.git.remotes) &&
         (typeof data.git.rootPath === "string" || data.git.rootPath === null) &&
         Array.isArray(data.git.stagedChanges) &&
         Array.isArray(data.git.unstagedChanges)
@@ -604,6 +691,77 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
       );
       return git;
     }
+  }
+
+  async function showGitDiff(path: string, scope: GitDiffScope) {
+    const normalizedPath = normalizeClientPath(path);
+
+    if (!normalizedPath) {
+      setGitDiff({
+        diff: null,
+        error: "A Git path is required.",
+        isLoading: false,
+      });
+      return false;
+    }
+
+    setGitDiff({
+      diff: {
+        isBinary: false,
+        path: normalizedPath,
+        previousPath: null,
+        rawDiff: "",
+        scope,
+      },
+      error: null,
+      isLoading: true,
+    });
+
+    try {
+      const params = new URLSearchParams({
+        mode: "diff",
+        path: normalizedPath,
+        scope,
+      });
+      const response = await fetch(`/api/git?${params.toString()}`, {
+        cache: "no-store",
+      });
+      const data = await readJsonOrThrow<GitRepositoryResponse>(response);
+
+      if (!data.diff || typeof data.diff.rawDiff !== "string") {
+        throw new Error("Git did not return a usable diff.");
+      }
+
+      if (data.git) {
+        setGit(data.git);
+      }
+
+      setGitDiff({
+        diff: data.diff,
+        error: null,
+        isLoading: false,
+      });
+      return true;
+    } catch (error) {
+      const message =
+        error instanceof Error ? error.message : "Unable to load the Git diff.";
+
+      setGitDiff({
+        diff: null,
+        error: message,
+        isLoading: false,
+      });
+      setLog(message);
+      return false;
+    }
+  }
+
+  async function refreshGitDiff() {
+    if (!gitDiff.diff) {
+      return false;
+    }
+
+    return showGitDiff(gitDiff.diff.path, gitDiff.diff.scope);
   }
 
   async function refreshProjectConfig() {
@@ -799,6 +957,12 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
       }
 
       await refreshFiles();
+      if (
+        normalizedPath === project.configPath ||
+        normalizedPath.toLowerCase().endsWith(".bib")
+      ) {
+        await refreshBibliographyIndex();
+      }
       await refreshGitRepository();
       return true;
     } catch (error) {
@@ -861,6 +1025,26 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
     }
   }
 
+  function insertCitationKey(citationKey: string) {
+    const trimmedKey = citationKey.trim();
+
+    if (!trimmedKey) {
+      setLog("A citation key is required.");
+      return false;
+    }
+
+    if (!activeFile) {
+      setLog("Open a source file before inserting a citation.");
+      return false;
+    }
+
+    setPendingCitationInsert({
+      citationKey: trimmedKey,
+      id: Date.now(),
+    });
+    return true;
+  }
+
   function resetWorkspaceView() {
     setEntries([]);
     setActiveFile("");
@@ -869,7 +1053,10 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
     setCompileState("idle");
     setCompileTargetState(DEFAULT_FILE);
     setDiagnostics([]);
+    setBibliography(DEFAULT_BIBLIOGRAPHY_INDEX);
     setGit(DEFAULT_GIT_STATE);
+    setGitDiff({ diff: null, error: null, isLoading: false });
+    setPendingCitationInsert(null);
     setLog("Compiler log will appear here.");
     setLastCompiledAt(null);
     setPdfVersion(Date.now());
@@ -903,6 +1090,7 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
       derivePdfPathForTarget(nextProject.config, preferredCompileTarget)
     );
     await refreshGitRepository();
+    await refreshBibliographyIndex();
 
     if (currentWorkspace) {
       rememberRecentWorkspace(currentWorkspace);
@@ -1156,6 +1344,58 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
     );
   }
 
+  async function fetchGitRepository() {
+    if (
+      git.remotes.length > 0 &&
+      !window.confirm("Fetch updates from the configured remote?")
+    ) {
+      return false;
+    }
+
+    return runGitMutation(
+      { action: "fetch" },
+      "Fetch completed.",
+      { rehydrateActiveFile: false }
+    );
+  }
+
+  async function pullGitRepository() {
+    if (
+      dirtyOpenFiles.length > 0 &&
+      !window.confirm("Pull remote changes and save your dirty open tabs first?")
+    ) {
+      return false;
+    }
+
+    const savedAllDirtyFiles = await saveDirtyOpenFiles();
+
+    if (!savedAllDirtyFiles) {
+      return false;
+    }
+
+    if (!window.confirm("Pull remote changes with fast-forward only?")) {
+      return false;
+    }
+
+    return runGitMutation(
+      { action: "pull" },
+      "Pull completed.",
+      { rehydrateActiveFile: true }
+    );
+  }
+
+  async function pushGitRepository() {
+    if (!window.confirm("Push local commits to the configured remote?")) {
+      return false;
+    }
+
+    return runGitMutation(
+      { action: "push" },
+      "Push completed.",
+      { rehydrateActiveFile: false }
+    );
+  }
+
   async function retryCompile() {
     await compileProject();
   }
@@ -1355,6 +1595,12 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
       }
 
       await refreshFiles();
+      if (
+        normalizedPath === project.configPath ||
+        normalizedPath.toLowerCase().endsWith(".bib")
+      ) {
+        await refreshBibliographyIndex();
+      }
       await refreshGitRepository();
       await openFile(normalizedPath);
       return true;
@@ -1454,6 +1700,14 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
       }
 
       await refreshFiles();
+      if (
+        currentPath === project.configPath ||
+        normalizedNextPath === project.configPath ||
+        currentPath.toLowerCase().endsWith(".bib") ||
+        normalizedNextPath.toLowerCase().endsWith(".bib")
+      ) {
+        await refreshBibliographyIndex();
+      }
       await refreshGitRepository();
       return true;
     } catch (error) {
@@ -1526,6 +1780,12 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
       }
 
       await refreshFiles();
+      if (
+        normalizedPath === project.configPath ||
+        normalizedPath.toLowerCase().endsWith(".bib")
+      ) {
+        await refreshBibliographyIndex();
+      }
 
       if (
         normalizedPath === project.configPath ||
@@ -1659,6 +1919,7 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
   const value: WorkspaceContextValue = {
     activeFile,
     autoCompileEnabled,
+    bibliography,
     compileTarget,
     compileState,
     content,
@@ -1669,6 +1930,7 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
     files,
     generatedFiles,
     git,
+    gitDiff,
     isDirty,
     isLoading,
     isSaving,
@@ -1686,18 +1948,25 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
     workspacePath,
     workspaces,
     ui: {
-      commandPaletteOpen,
-      commandPaletteMode,
-      editorJumpTarget,
+    commandPaletteOpen,
+    commandPaletteMode,
+    pendingCitationInsert,
+    editorJumpTarget,
       isCompactLayout,
       isAutoCompilePending,
       previewJumpTarget,
     },
     actions: {
       cancelCompile,
+      clearPendingCitationInsert: (id) =>
+        setPendingCitationInsert((currentRequest) =>
+          currentRequest?.id === id ? null : currentRequest
+        ),
       clearEditorJumpTarget: () => setEditorJumpTarget(null),
       clearPreviewJumpTarget: () => setPreviewJumpTarget(null),
       checkoutGitReference,
+      closeGitDiff: () =>
+        setGitDiff({ diff: null, error: null, isLoading: false }),
       closeActiveFile,
       closeCommandPalette: () => {
         setCommandPaletteOpen(false);
@@ -1709,13 +1978,19 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
       createFile,
       discardGitPaths,
       deleteEntry,
+      fetchGitRepository,
+      insertCitationKey,
       openCommandPalette: (mode = "all") => {
         setCommandPaletteMode(mode);
         setCommandPaletteOpen(true);
       },
       openFile,
       openFileAtPosition,
+      pullGitRepository,
+      pushGitRepository,
+      refreshBibliographyIndex,
       refreshFiles,
+      refreshGitDiff,
       refreshGitRepository,
       refreshProjectConfig,
       refreshWorkspaces,
@@ -1725,6 +2000,7 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
       retryCompile,
       saveActiveFile,
       searchWorkspace,
+      showGitDiff,
       stageGitPaths,
       setAutoCompileEnabled,
       setCompileTarget,

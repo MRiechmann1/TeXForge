@@ -8,19 +8,34 @@ import {
   type KeyboardEvent,
 } from "react";
 
-import { useWorkspace, type CommandPaletteMode } from "@/features/workspace/WorkspaceProvider";
-import type { WorkspaceSearchMatch } from "@/lib/workspace/types";
+import {
+  useWorkspace,
+  type CommandPaletteMode,
+} from "@/features/workspace/WorkspaceProvider";
+import type {
+  BibliographyEntry,
+  WorkspaceSearchMatch,
+} from "@/lib/workspace/types";
 
 type PaletteItem = {
   action: () => void;
   id: string;
   label: string;
   meta: string;
+  priority?: number;
   section: string;
   shortcut: string;
+  searchText?: string;
+};
+
+type PaletteCommandGroup = {
+  id: string;
+  items: PaletteItem[];
+  label: string;
 };
 
 const EMPTY_RESULTS_LABEL = "No matching files, content, or commands.";
+const CITATION_MODE_EMPTY_LABEL = "No matching citations in this workspace.";
 const FILE_MODE_EMPTY_LABEL = "No matching files in this workspace.";
 
 function normalizeQuery(value: string) {
@@ -99,17 +114,137 @@ function fuzzyMatchFiles(
     .slice(0, limit);
 }
 
-function includesQuery(value: string, query: string) {
-  return value.toLowerCase().includes(query);
+function createPaletteItem(input: PaletteItem): PaletteItem {
+  return input;
+}
+
+function createCommandGroup(
+  id: string,
+  label: string,
+  items: PaletteItem[]
+): PaletteCommandGroup {
+  return {
+    id,
+    items,
+    label,
+  };
+}
+
+function scorePaletteItem(item: PaletteItem, query: string) {
+  if (!query) {
+    return item.priority ?? 0;
+  }
+
+  return Math.max(
+    fuzzyScore(item.label, query) ?? Number.NEGATIVE_INFINITY,
+    fuzzyScore(item.meta, query) ?? Number.NEGATIVE_INFINITY,
+    fuzzyScore(item.section, query) ?? Number.NEGATIVE_INFINITY,
+    fuzzyScore(item.searchText ?? "", query) ?? Number.NEGATIVE_INFINITY
+  );
+}
+
+function rankPaletteItems(items: PaletteItem[], query: string, limit?: number) {
+  const rankedItems = !query
+    ? [...items].sort((left, right) => (right.priority ?? 0) - (left.priority ?? 0))
+    : items
+        .map((item) => ({
+          ...item,
+          score: scorePaletteItem(item, query),
+        }))
+        .filter((item) => Number.isFinite(item.score))
+        .sort((left, right) => {
+          if (right.score !== left.score) {
+            return right.score - left.score;
+          }
+
+          return left.label.localeCompare(right.label);
+        });
+
+  return limit ? rankedItems.slice(0, limit) : rankedItems;
+}
+
+function rankCommandGroups(groups: PaletteCommandGroup[], query: string) {
+  return groups.flatMap((group) =>
+    rankPaletteItems(group.items, query).map((item) => ({
+      ...item,
+      section: group.label,
+    }))
+  );
+}
+
+function createCitationSearchText(entry: BibliographyEntry) {
+  return [
+    entry.citationKey,
+    entry.entryType,
+    entry.title,
+    entry.venue,
+    entry.year,
+    entry.doi,
+    entry.path,
+    ...entry.authors,
+  ]
+    .filter(
+      (value): value is string =>
+        typeof value === "string" && value.length > 0
+    )
+    .join(" ");
+}
+
+function fuzzyMatchCitations(
+  entries: BibliographyEntry[],
+  query: string,
+  limit: number
+) {
+  if (!query) {
+    return entries
+      .slice()
+      .sort((left, right) => left.citationKey.localeCompare(right.citationKey))
+      .slice(0, limit);
+  }
+
+  return entries
+    .map((entry) => ({
+      ...entry,
+      score: Math.max(
+        fuzzyScore(entry.citationKey, query) ?? Number.NEGATIVE_INFINITY,
+        fuzzyScore(createCitationSearchText(entry), query) ??
+          Number.NEGATIVE_INFINITY
+      ),
+    }))
+    .filter((entry) => Number.isFinite(entry.score))
+    .sort((left, right) => {
+      if (right.score !== left.score) {
+        return right.score - left.score;
+      }
+
+      return left.citationKey.localeCompare(right.citationKey);
+    })
+    .slice(0, limit);
 }
 
 function createMatchLabel(match: WorkspaceSearchMatch) {
   return match.preview || `${match.name} line ${match.line}`;
 }
 
+function createCitationLabel(entry: BibliographyEntry) {
+  return entry.title ? `${entry.citationKey} - ${entry.title}` : entry.citationKey;
+}
+
+function createCitationMeta(entry: BibliographyEntry) {
+  const author = entry.authors[0] ?? "Unknown author";
+  const year = entry.year ?? "n.d.";
+  const venue = entry.venue ? `, ${entry.venue}` : "";
+
+  return `${author}, ${year}${venue} (${entry.path}:${entry.line})`;
+}
+
 function PaletteDialog({ mode }: { mode: CommandPaletteMode }) {
   const {
+    activeFile,
     autoCompileEnabled,
+    bibliography,
+    compileTarget,
+    git,
     openFiles,
     project,
     recentWorkspaces,
@@ -119,13 +254,21 @@ function PaletteDialog({ mode }: { mode: CommandPaletteMode }) {
     actions: {
       cancelCompile,
       closeCommandPalette,
+      checkoutGitReference,
       compileProject,
+      commitGitChanges,
       createDirectory,
       createFile,
+      fetchGitRepository,
+      insertCitationKey,
       openCommandPalette,
       openFile,
       openFileAtPosition,
+      pullGitRepository,
+      pushGitRepository,
+      refreshBibliographyIndex,
       refreshFiles,
+      refreshGitRepository,
       refreshProjectConfig,
       retryCompile,
       saveActiveFile,
@@ -177,59 +320,29 @@ function PaletteDialog({ mode }: { mode: CommandPaletteMode }) {
     };
   }, [normalizedQuery, showContentSearch]);
 
-  const commandItems = useMemo<PaletteItem[]>(() => {
-    const items: PaletteItem[] = [
-      {
+  const commandGroups = useMemo<PaletteCommandGroup[]>(() => {
+    const editorCommands = [
+      createPaletteItem({
         action: () => void saveActiveFile(),
         id: "command-save",
         label: "Save active file",
-        meta: "Editor action",
-        section: "Commands",
+        meta: activeFile || "Editor action",
+        priority: 80,
+        searchText: "editor write persist sync",
+        section: "Editor",
         shortcut: "Ctrl/Cmd+S",
-      },
-      {
-        action: () => void compileProject(),
-        id: "command-compile",
-        label: "Compile project",
-        meta: "Build action",
-        section: "Commands",
-        shortcut: "Ctrl/Cmd+Enter",
-      },
-      {
-        action: () => void retryCompile(),
-        id: "command-retry-compile",
-        label: "Retry last compile",
-        meta: "Run the selected compile target again",
-        section: "Commands",
-        shortcut: "Retry",
-      },
-      {
-        action: () => void cancelCompile(),
-        id: "command-cancel-compile",
-        label: "Cancel active compile",
-        meta: "Stop the currently running build",
-        section: "Commands",
-        shortcut: "Cancel",
-      },
-      {
-        action: () => setAutoCompileEnabled(!autoCompileEnabled),
-        id: "command-toggle-auto-compile",
-        label: autoCompileEnabled
-          ? "Disable auto compile"
-          : "Enable auto compile",
-        meta: "Toggle debounced compile-on-edit behavior",
-        section: "Commands",
-        shortcut: "Auto",
-      },
-      {
-        action: () => void refreshFiles(),
-        id: "command-refresh",
-        label: "Refresh workspace",
-        meta: "Workspace action",
-        section: "Commands",
-        shortcut: "R",
-      },
-      {
+      }),
+      createPaletteItem({
+        action: () => openCommandPalette("files"),
+        id: "command-open-file",
+        label: "Open file by name",
+        meta: "Switch to fuzzy file-open mode",
+        priority: 72,
+        searchText: "quick open goto navigation file",
+        section: "Editor",
+        shortcut: "Ctrl/Cmd+P",
+      }),
+      createPaletteItem({
         action: () => {
           const filePath = window.prompt("New file path", "sections/results.tex");
 
@@ -242,10 +355,12 @@ function PaletteDialog({ mode }: { mode: CommandPaletteMode }) {
         id: "command-create-file",
         label: "Create file",
         meta: "Create a new workspace file",
-        section: "Commands",
+        priority: 30,
+        searchText: "new source tex bib",
+        section: "Editor",
         shortcut: "New",
-      },
-      {
+      }),
+      createPaletteItem({
         action: () => {
           const directoryPath = window.prompt("New folder path", "sections");
 
@@ -258,10 +373,70 @@ function PaletteDialog({ mode }: { mode: CommandPaletteMode }) {
         id: "command-create-directory",
         label: "Create folder",
         meta: "Create a new workspace folder",
-        section: "Commands",
+        priority: 20,
+        searchText: "new directory folder",
+        section: "Editor",
         shortcut: "New",
-      },
-      {
+      }),
+    ];
+
+    const buildCommands = [
+      createPaletteItem({
+        action: () => void compileProject(),
+        id: "command-compile",
+        label: "Compile current target",
+        meta: compileTarget,
+        priority: 90,
+        searchText: "build latex latexmk pdf",
+        section: "Build",
+        shortcut: "Ctrl/Cmd+Enter",
+      }),
+      createPaletteItem({
+        action: () => void retryCompile(),
+        id: "command-retry-compile",
+        label: "Retry last compile",
+        meta: "Run the selected compile target again",
+        priority: 45,
+        searchText: "build rerun latex pdf",
+        section: "Build",
+        shortcut: "Retry",
+      }),
+      createPaletteItem({
+        action: () => void cancelCompile(),
+        id: "command-cancel-compile",
+        label: "Cancel active compile",
+        meta: "Stop the currently running build",
+        priority: 40,
+        searchText: "build stop latexmk",
+        section: "Build",
+        shortcut: "Cancel",
+      }),
+      createPaletteItem({
+        action: () => setAutoCompileEnabled(!autoCompileEnabled),
+        id: "command-toggle-auto-compile",
+        label: autoCompileEnabled
+          ? "Disable auto compile"
+          : "Enable auto compile",
+        meta: "Toggle debounced compile-on-edit behavior",
+        priority: 38,
+        searchText: "build automatic debounce",
+        section: "Build",
+        shortcut: "Auto",
+      }),
+    ];
+
+    const workspaceCommands = [
+      createPaletteItem({
+        action: () => void refreshFiles(),
+        id: "command-refresh",
+        label: "Refresh workspace",
+        meta: "Workspace action",
+        priority: 55,
+        searchText: "reload files tree",
+        section: "Workspace",
+        shortcut: "R",
+      }),
+      createPaletteItem({
         action: () => {
           if (project.exists) {
             void openFile(project.configPath);
@@ -282,41 +457,199 @@ function PaletteDialog({ mode }: { mode: CommandPaletteMode }) {
         id: "command-project-config",
         label: project.exists ? "Open project config" : "Create project config",
         meta: project.configPath,
-        section: "Commands",
+        priority: 42,
+        searchText: "texforge json settings configuration",
+        section: "Workspace",
         shortcut: "Config",
-      },
-      {
-        action: () => openCommandPalette("files"),
-        id: "command-open-file",
-        label: "Open file by name",
-        meta: "Switch to fuzzy file-open mode",
-        section: "Commands",
-        shortcut: "Ctrl/Cmd+P",
-      },
+      }),
     ];
 
-    if (!normalizedQuery) {
-      return items;
-    }
+    const bibliographyCommands = [
+      createPaletteItem({
+        action: () => openCommandPalette("citations"),
+        id: "command-search-citations",
+        label: "Search citations",
+        meta: `${bibliography.totalEntries} indexed citation${
+          bibliography.totalEntries === 1 ? "" : "s"
+        }`,
+        priority: 70,
+        searchText: "bibliography references cite citation bibtex",
+        shortcut: "Cite",
+        section: "Bibliography",
+      }),
+      createPaletteItem({
+        action: () => void refreshBibliographyIndex(),
+        id: "command-refresh-bibliography",
+        label: "Refresh bibliography index",
+        meta: `${bibliography.totalIssues} issue${
+          bibliography.totalIssues === 1 ? "" : "s"
+        }`,
+        priority: 32,
+        searchText: "bibliography references cite citation bibtex validate",
+        section: "Bibliography",
+        shortcut: "Index",
+      }),
+    ];
 
-    return items.filter(
-      (item) =>
-        includesQuery(item.label, normalizedQuery) ||
-        includesQuery(item.meta, normalizedQuery)
-    );
+    const gitCommands = [
+      createPaletteItem({
+        action: () => void refreshGitRepository(),
+        id: "command-git-refresh",
+        label: "Refresh Git status",
+        meta: git.isRepository
+          ? `${git.stagedChanges.length} staged, ${git.unstagedChanges.length} unstaged`
+          : "Git repository not detected",
+        priority: 35,
+        searchText: "git scm changes branch",
+        section: "Git",
+        shortcut: "Git",
+      }),
+      createPaletteItem({
+        action: () => {
+          const message = window.prompt("Commit message", "Update project");
+
+          if (!message) {
+            return;
+          }
+
+          void commitGitChanges(message);
+        },
+        id: "command-git-commit",
+        label: "Commit staged changes",
+        meta: `${git.stagedChanges.length} staged change${
+          git.stagedChanges.length === 1 ? "" : "s"
+        }`,
+        priority: 34,
+        searchText: "git scm save commit",
+        section: "Git",
+        shortcut: "Commit",
+      }),
+      createPaletteItem({
+        action: () => {
+          const reference = window.prompt(
+            "Checkout branch or ref",
+            git.currentBranch ?? ""
+          );
+
+          if (!reference || reference === git.currentBranch) {
+            return;
+          }
+
+          void checkoutGitReference(reference);
+        },
+        id: "command-git-checkout",
+        label: "Checkout branch or ref",
+        meta: git.currentBranch ?? "detached HEAD",
+        priority: 33,
+        searchText: "git scm branch switch checkout",
+        section: "Git",
+        shortcut: "Branch",
+      }),
+      createPaletteItem({
+        action: () => void fetchGitRepository(),
+        id: "command-git-fetch",
+        label: "Fetch remote changes",
+        meta: `${git.remotes.length} configured remote${
+          git.remotes.length === 1 ? "" : "s"
+        }`,
+        priority: 28,
+        searchText: "git scm remote network",
+        section: "Git",
+        shortcut: "Fetch",
+      }),
+      createPaletteItem({
+        action: () => void pullGitRepository(),
+        id: "command-git-pull",
+        label: "Pull remote changes",
+        meta: `${git.behind} commit${git.behind === 1 ? "" : "s"} behind`,
+        priority: 27,
+        searchText: "git scm remote sync",
+        section: "Git",
+        shortcut: "Pull",
+      }),
+      createPaletteItem({
+        action: () => void pushGitRepository(),
+        id: "command-git-push",
+        label: "Push local commits",
+        meta: `${git.ahead} commit${git.ahead === 1 ? "" : "s"} ahead`,
+        priority: 26,
+        searchText: "git scm remote publish",
+        section: "Git",
+        shortcut: "Push",
+      }),
+    ];
+
+    const navigationCommands = [
+      createPaletteItem({
+        action: () => openCommandPalette("files"),
+        id: "command-navigation-files",
+        label: "Navigate to file",
+        meta: "Open fuzzy file navigation",
+        priority: 50,
+        searchText: "go jump open quick",
+        section: "Navigation",
+        shortcut: "Files",
+      }),
+      createPaletteItem({
+        action: () => openCommandPalette("citations"),
+        id: "command-navigation-citations",
+        label: "Navigate citations",
+        meta: "Search bibliography entries",
+        priority: 48,
+        searchText: "go jump cite references",
+        section: "Navigation",
+        shortcut: "Cite",
+      }),
+      createPaletteItem({
+        action: () => void openFile(compileTarget),
+        id: "command-navigation-compile-target",
+        label: "Open compile target",
+        meta: compileTarget,
+        priority: 16,
+        searchText: "main root tex source",
+        section: "Navigation",
+        shortcut: "Target",
+      }),
+    ];
+
+    return [
+      createCommandGroup("editor", "Editor", editorCommands),
+      createCommandGroup("build", "Build", buildCommands),
+      createCommandGroup("workspace", "Workspace", workspaceCommands),
+      createCommandGroup("bibliography", "Bibliography", bibliographyCommands),
+      createCommandGroup("git", "Git", gitCommands),
+      createCommandGroup("navigation", "Navigation", navigationCommands),
+    ];
   }, [
+    activeFile,
     autoCompileEnabled,
+    bibliography.totalIssues,
     cancelCompile,
+    checkoutGitReference,
     compileProject,
+    compileTarget,
+    commitGitChanges,
     createDirectory,
     createFile,
-    normalizedQuery,
+    bibliography.totalEntries,
+    fetchGitRepository,
+    git.ahead,
+    git.behind,
+    git.currentBranch,
+    git.isRepository,
+    git.remotes.length,
+    git.stagedChanges.length,
+    git.unstagedChanges.length,
     openCommandPalette,
     openFile,
     project.config,
     project.configPath,
     project.exists,
+    pullGitRepository,
+    pushGitRepository,
+    refreshBibliographyIndex,
     refreshFiles,
+    refreshGitRepository,
     refreshProjectConfig,
     retryCompile,
     saveActiveFile,
@@ -386,31 +719,46 @@ function PaletteDialog({ mode }: { mode: CommandPaletteMode }) {
     }));
   }, [contentMatches, openFileAtPosition, showContentSearch]);
 
+  const citationItems = useMemo<PaletteItem[]>(() => {
+    return fuzzyMatchCitations(
+      bibliography.entries,
+      normalizedQuery,
+      mode === "citations" ? 24 : 8
+    ).map((entry) => ({
+      action: () => {
+        insertCitationKey(entry.citationKey);
+      },
+      id: `citation-${entry.path}-${entry.citationKey}`,
+      label: createCitationLabel(entry),
+      meta: createCitationMeta(entry),
+      section: "Citations",
+      shortcut: "Insert",
+    }));
+  }, [bibliography.entries, insertCitationKey, mode, normalizedQuery]);
+
   const workspaceItems = useMemo<PaletteItem[]>(() => {
     const availableWorkspaces = workspaces.filter(
       (workspace) => workspace.path !== workspacePath
     );
     const sourceCollection =
       normalizedQuery.length === 0 ? recentWorkspaces : availableWorkspaces;
-    const filteredWorkspaces = sourceCollection.filter((workspace) => {
-      if (!normalizedQuery) {
-        return true;
-      }
 
-      return (
-        includesQuery(workspace.projectName, normalizedQuery) ||
-        includesQuery(workspace.path, normalizedQuery)
-      );
-    });
-
-    return filteredWorkspaces.slice(0, 8).map((workspace) => ({
-      action: () => void switchWorkspace(workspace.path),
-      id: `workspace-${workspace.path || "__root__"}`,
-      label: workspace.projectName,
-      meta: workspace.path || "workspace root",
-      section: "Projects",
-      shortcut: "Switch",
-    }));
+    return rankPaletteItems(
+      sourceCollection.map((workspace) => ({
+        action: () => void switchWorkspace(workspace.path),
+        id: `workspace-${workspace.path || "__root__"}`,
+        label: workspace.projectName,
+        meta: workspace.path || "workspace root",
+        priority: workspace.hasConfig ? 8 : 0,
+        searchText: `${workspace.projectName} ${workspace.path} ${
+          workspace.mainFile ?? ""
+        }`,
+        section: "Projects",
+        shortcut: "Switch",
+      })),
+      normalizedQuery,
+      8
+    );
   }, [
     normalizedQuery,
     recentWorkspaces,
@@ -424,13 +772,28 @@ function PaletteDialog({ mode }: { mode: CommandPaletteMode }) {
       return fileItems;
     }
 
-    if (!normalizedQuery) {
-      return [...commandItems, ...workspaceItems, ...fileItems];
+    if (mode === "citations") {
+      return citationItems;
     }
 
-    return [...fileItems, ...matchItems, ...workspaceItems, ...commandItems];
+    if (!normalizedQuery) {
+      return [
+        ...rankCommandGroups(commandGroups, ""),
+        ...workspaceItems,
+        ...fileItems,
+      ];
+    }
+
+    return [
+      ...citationItems,
+      ...fileItems,
+      ...matchItems,
+      ...workspaceItems,
+      ...rankCommandGroups(commandGroups, normalizedQuery),
+    ];
   }, [
-    commandItems,
+    citationItems,
+    commandGroups,
     fileItems,
     matchItems,
     mode,
@@ -475,17 +838,31 @@ function PaletteDialog({ mode }: { mode: CommandPaletteMode }) {
     }
   }
 
-  const title = mode === "files" ? "Quick file open" : "Workspace search";
+  const title =
+    mode === "files"
+      ? "Quick file open"
+      : mode === "citations"
+        ? "Citation search"
+        : "Workspace search";
   const subtitle =
     mode === "files"
       ? "Jump between files with fuzzy matching"
+      : mode === "citations"
+        ? "Search indexed bibliography entries"
       : "Search files, file contents, and editor commands";
   const placeholder =
     mode === "files"
       ? "Type a file name or path..."
+      : mode === "citations"
+        ? "Search citation keys, titles, authors, years, or venues..."
       : "Search commands, file names, or text inside files...";
-  const emptyLabel = mode === "files" ? FILE_MODE_EMPTY_LABEL : EMPTY_RESULTS_LABEL;
-  const visibleSearchCount = showContentSearch ? matchItems.length : items.length;
+  const emptyLabel =
+    mode === "files"
+      ? FILE_MODE_EMPTY_LABEL
+      : mode === "citations"
+        ? CITATION_MODE_EMPTY_LABEL
+        : EMPTY_RESULTS_LABEL;
+  const visibleSearchCount = items.length;
   const visibleSearching = showContentSearch && isSearching;
 
   return (
@@ -525,7 +902,11 @@ function PaletteDialog({ mode }: { mode: CommandPaletteMode }) {
 
         <div className="mt-3 flex flex-wrap items-center gap-2 text-xs uppercase tracking-[0.18em] text-[var(--tf-text-muted)]">
           <span className="rounded-full border border-[var(--tf-border)] bg-[var(--tf-surface)] px-2.5 py-1">
-            {mode === "files" ? "Ctrl/Cmd+P" : "Ctrl/Cmd+K"}
+            {mode === "files"
+              ? "Ctrl/Cmd+P"
+              : mode === "citations"
+                ? "Cite"
+                : "Ctrl/Cmd+K"}
           </span>
           <span>
             {visibleSearching

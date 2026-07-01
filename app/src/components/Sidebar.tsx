@@ -3,6 +3,7 @@
 import { useEffect, useEffectEvent, useMemo, useState } from "react";
 import {
   AlertCircle,
+  BookOpen,
   ChevronDown,
   ChevronRight,
   FileText,
@@ -12,17 +13,30 @@ import {
   Plus,
   TriangleAlert,
   Trash2,
+  X,
 } from "lucide-react";
 
 import { useWorkspace } from "@/features/workspace/WorkspaceProvider";
 import type {
+  BibliographyEntry,
   CompileDiagnostic,
+  GitDiffScope,
   GitFileChange,
+  GitFileDiff,
   WorkspaceDirectory,
   WorkspaceFile,
 } from "@/lib/workspace/types";
 
 const EXPANDED_DIRECTORIES_STORAGE_KEY = "texforge.expanded-directories";
+
+type SidebarTab = "files" | "citations" | "git" | "output";
+
+const SIDEBAR_TABS: Array<{ id: SidebarTab; label: string }> = [
+  { id: "files", label: "Files" },
+  { id: "citations", label: "Citations" },
+  { id: "git", label: "Git" },
+  { id: "output", label: "Output" },
+];
 
 type TreeNode = {
   children: TreeNode[];
@@ -238,6 +252,140 @@ function formatGitChange(change: GitFileChange) {
     : `${label}: ${change.path}`;
 }
 
+function formatCitationEntry(entry: BibliographyEntry) {
+  const author = entry.authors[0] ?? "Unknown author";
+  const year = entry.year ?? "n.d.";
+
+  return `${author}, ${year}`;
+}
+
+function getDiffLineClass(line: string) {
+  if (line.startsWith("@@")) {
+    return "border-[rgba(132,184,255,0.18)] bg-[rgba(132,184,255,0.08)] text-[#b7d6ff]";
+  }
+
+  if (line.startsWith("+") && !line.startsWith("+++")) {
+    return "border-[rgba(104,184,132,0.18)] bg-[rgba(104,184,132,0.1)] text-[#b9e6c6]";
+  }
+
+  if (line.startsWith("-") && !line.startsWith("---")) {
+    return "border-[rgba(235,96,91,0.18)] bg-[rgba(235,96,91,0.1)] text-[#f1a29d]";
+  }
+
+  if (
+    line.startsWith("diff --git") ||
+    line.startsWith("index ") ||
+    line.startsWith("---") ||
+    line.startsWith("+++")
+  ) {
+    return "border-[rgba(231,145,58,0.18)] bg-[rgba(231,145,58,0.08)] text-[#f3bf80]";
+  }
+
+  return "border-transparent text-[var(--tf-text-soft)]";
+}
+
+function GitDiffOverlay({
+  diff,
+  error,
+  isLoading,
+  onClose,
+  onRefresh,
+}: {
+  diff: GitFileDiff | null;
+  error: string | null;
+  isLoading: boolean;
+  onClose: () => void;
+  onRefresh: () => void;
+}) {
+  if (!diff && !error && !isLoading) {
+    return null;
+  }
+
+  const diffLines = diff?.rawDiff ? diff.rawDiff.split(/\r?\n/) : [];
+
+  return (
+    <div className="fixed inset-0 z-40 flex items-center justify-center bg-black/55 px-3 py-4 backdrop-blur-sm">
+      <section className="flex h-[min(820px,92vh)] w-[min(1120px,96vw)] flex-col overflow-hidden rounded-[22px] border border-[var(--tf-border)] bg-[var(--tf-panel)] shadow-2xl">
+        <div className="flex min-h-[88px] items-center justify-between gap-3 border-b border-[var(--tf-border)] px-4 py-3">
+          <div className="min-w-0">
+            <div className="text-[10px] uppercase tracking-[0.2em] text-[var(--tf-text-muted)]">
+              Git diff
+            </div>
+            <h2 className="mt-1 truncate font-serif text-[18px] text-[var(--tf-text)]">
+              {diff?.path ?? "Unable to load diff"}
+            </h2>
+            <div className="mt-1 flex flex-wrap gap-1.5 text-[10px] uppercase tracking-[0.16em] text-[var(--tf-text-muted)]">
+              {diff ? (
+                <span className="rounded-full border border-[var(--tf-border)] bg-[var(--tf-surface)] px-2 py-0.5">
+                  {diff.scope}
+                </span>
+              ) : null}
+              {diff?.previousPath ? (
+                <span className="rounded-full border border-[var(--tf-border)] bg-[var(--tf-surface)] px-2 py-0.5">
+                  from {diff.previousPath}
+                </span>
+              ) : null}
+            </div>
+          </div>
+
+          <div className="flex shrink-0 items-center gap-2">
+            <button
+              type="button"
+              onClick={onRefresh}
+              disabled={!diff || isLoading}
+              className="rounded-full border border-[var(--tf-border)] bg-white/[0.03] px-3 py-1 text-[10px] font-medium uppercase tracking-[0.14em] text-[var(--tf-text)] transition hover:border-[var(--tf-border-strong)] hover:bg-white/[0.06] disabled:cursor-default disabled:opacity-50"
+            >
+              Refresh
+            </button>
+            <button
+              type="button"
+              onClick={onClose}
+              className="flex h-8 w-8 items-center justify-center rounded-full border border-[var(--tf-border)] bg-white/[0.03] text-[var(--tf-text)] transition hover:border-[var(--tf-border-strong)] hover:bg-white/[0.06]"
+              title="Close diff"
+            >
+              <X className="h-4 w-4" />
+            </button>
+          </div>
+        </div>
+
+        <div className="min-h-0 flex-1 overflow-auto bg-[#14171c] p-3">
+          {isLoading ? (
+            <div className="flex h-full items-center justify-center text-sm text-[var(--tf-text-soft)]">
+              Loading diff...
+            </div>
+          ) : error ? (
+            <div className="rounded-2xl border border-[rgba(235,96,91,0.22)] bg-[rgba(235,96,91,0.08)] px-4 py-3 text-sm text-[#f1a29d]">
+              {error}
+            </div>
+          ) : diff?.isBinary ? (
+            <div className="rounded-2xl border border-[var(--tf-border)] bg-[var(--tf-surface)] px-4 py-3 text-sm text-[var(--tf-text-soft)]">
+              Binary file diffs are not shown.
+            </div>
+          ) : diffLines.length > 0 ? (
+            <div className="min-w-max font-mono text-[12px] leading-5">
+              {diffLines.map((line, index) => (
+                <div
+                  key={`${index}:${line}`}
+                  className={`border-l-2 px-3 ${getDiffLineClass(line)}`}
+                >
+                  <span className="mr-4 inline-block w-10 select-none text-right text-[var(--tf-text-muted)]">
+                    {index + 1}
+                  </span>
+                  <code>{line || " "}</code>
+                </div>
+              ))}
+            </div>
+          ) : (
+            <div className="rounded-2xl border border-dashed border-[var(--tf-border)] bg-[var(--tf-surface)] px-4 py-3 text-sm text-[var(--tf-text-soft)]">
+              No textual diff is available for this change.
+            </div>
+          )}
+        </div>
+      </section>
+    </div>
+  );
+}
+
 function TreeRow({
   activeFile,
   diagnosticSummaryMap,
@@ -274,10 +422,10 @@ function TreeRow({
   return (
     <div>
       <div
-        className={`group flex items-center justify-between gap-2 rounded-[16px] border px-2 py-1 transition ${
+        className={`group flex items-center justify-between gap-2 rounded-md border border-transparent px-1.5 py-1 transition ${
           isActive
-            ? "border-[var(--tf-border-strong)] bg-[linear-gradient(135deg,_rgba(231,145,58,0.18),_rgba(231,145,58,0.06))] shadow-[0_14px_28px_rgba(231,145,58,0.08)]"
-            : "border-[rgba(255,255,255,0.03)] bg-[rgba(255,255,255,0.02)] hover:border-[var(--tf-border)] hover:bg-white/[0.05]"
+            ? "bg-[rgba(231,145,58,0.14)] text-[var(--tf-text)]"
+            : "hover:bg-white/[0.045]"
         }`}
         style={{ paddingLeft: `${leftPadding}px` }}
       >
@@ -319,39 +467,30 @@ function TreeRow({
             <div className="truncate text-[13px] font-medium text-[var(--tf-text)]">
               {node.label}
             </div>
-            {isFile && node.file ? (
-              <div className="truncate text-[10px] uppercase tracking-[0.14em] text-[var(--tf-text-muted)]">
-                {node.file.extension.replace(".", "") || "file"}
-              </div>
-            ) : isDirectory ? (
-              <div className="text-[10px] uppercase tracking-[0.14em] text-[var(--tf-text-muted)]">
-                Folder
-              </div>
-            ) : null}
           </div>
         </button>
 
         <div className="flex shrink-0 items-center gap-1">
           {diagnosticSummary.errors > 0 ? (
-            <span className="inline-flex items-center gap-1 rounded-full border border-[rgba(235,96,91,0.24)] bg-[rgba(235,96,91,0.12)] px-1.5 py-0.5 text-[10px] font-medium text-[#f1a29d]">
+            <span className="inline-flex items-center gap-1 rounded-md bg-[rgba(235,96,91,0.12)] px-1.5 py-0.5 text-[10px] font-medium text-[#f1a29d]">
               <AlertCircle className="h-3 w-3" />
               {diagnosticSummary.errors}
             </span>
           ) : null}
           {diagnosticSummary.warnings > 0 ? (
-            <span className="inline-flex items-center gap-1 rounded-full border border-[rgba(231,145,58,0.24)] bg-[rgba(231,145,58,0.12)] px-1.5 py-0.5 text-[10px] font-medium text-[#f3bf80]">
+            <span className="inline-flex items-center gap-1 rounded-md bg-[rgba(231,145,58,0.12)] px-1.5 py-0.5 text-[10px] font-medium text-[#f3bf80]">
               <TriangleAlert className="h-3 w-3" />
               {diagnosticSummary.warnings}
             </span>
           ) : null}
 
-          <div className="flex shrink-0 items-center gap-0.5 rounded-full border border-[rgba(255,255,255,0.05)] bg-[rgba(12,16,22,0.72)] p-0.5 opacity-0 transition group-hover:opacity-100 focus-within:opacity-100">
+          <div className="flex shrink-0 items-center gap-0.5 opacity-0 transition group-hover:opacity-100 focus-within:opacity-100">
           {isDirectory ? (
             <>
               <button
                 type="button"
                 onClick={() => onCreateFile(node.path)}
-                className="rounded-full border border-transparent p-1 text-[var(--tf-text-muted)] transition hover:border-[var(--tf-border-strong)] hover:bg-white/[0.05] hover:text-[var(--tf-text)]"
+                className="rounded-md p-1 text-[var(--tf-text-muted)] transition hover:bg-white/[0.07] hover:text-[var(--tf-text)]"
                 title="New file in folder"
               >
                 <Plus className="h-3.5 w-3.5" />
@@ -359,7 +498,7 @@ function TreeRow({
               <button
                 type="button"
                 onClick={() => onCreateDirectory(node.path)}
-                className="rounded-full border border-transparent p-1 text-[var(--tf-text-muted)] transition hover:border-[var(--tf-border-strong)] hover:bg-white/[0.05] hover:text-[var(--tf-text)]"
+                className="rounded-md p-1 text-[var(--tf-text-muted)] transition hover:bg-white/[0.07] hover:text-[var(--tf-text)]"
                 title="New subfolder"
               >
                 <FolderPlus className="h-3.5 w-3.5" />
@@ -370,7 +509,7 @@ function TreeRow({
           <button
             type="button"
             onClick={() => onRename(node.path)}
-            className="rounded-full border border-transparent p-1 text-[var(--tf-text-muted)] transition hover:border-[var(--tf-border-strong)] hover:bg-white/[0.05] hover:text-[var(--tf-text)]"
+            className="rounded-md p-1 text-[var(--tf-text-muted)] transition hover:bg-white/[0.07] hover:text-[var(--tf-text)]"
             title="Rename"
           >
             <Pencil className="h-3.5 w-3.5" />
@@ -379,7 +518,7 @@ function TreeRow({
           <button
             type="button"
             onClick={() => onDelete(node.path)}
-            className="rounded-full border border-transparent p-1 text-[var(--tf-text-muted)] transition hover:border-[var(--tf-border-strong)] hover:bg-white/[0.05] hover:text-[var(--tf-text)]"
+            className="rounded-md p-1 text-[var(--tf-text-muted)] transition hover:bg-white/[0.07] hover:text-[var(--tf-text)]"
             title="Delete"
           >
             <Trash2 className="h-3.5 w-3.5" />
@@ -389,7 +528,7 @@ function TreeRow({
       </div>
 
       {isDirectory && isExpanded ? (
-        <div className="mt-1 space-y-1">
+        <div className="mt-0.5 space-y-0.5">
           {node.children.length > 0 ? (
             node.children.map((child) => (
               <TreeRow
@@ -423,24 +562,32 @@ function TreeRow({
 export default function Sidebar() {
   const {
     activeFile,
+    bibliography,
     diagnostics,
     directories,
     git,
+    gitDiff,
     generatedFiles,
-    recentWorkspaces,
     sourceFiles,
     workspacePath,
     workspaces,
     actions: {
       checkoutGitReference,
+      closeGitDiff,
       commitGitChanges,
       createDirectory,
       createFile,
       discardGitPaths,
       deleteEntry,
+      fetchGitRepository,
       openFile,
+      pullGitRepository,
+      pushGitRepository,
+      refreshBibliographyIndex,
       refreshGitRepository,
+      refreshGitDiff,
       renameEntry,
+      showGitDiff,
       stageGitPaths,
       switchWorkspace,
       unstageGitPaths,
@@ -449,6 +596,7 @@ export default function Sidebar() {
   const [expandedDirectoryMap, setExpandedDirectoryMap] = useState<
     Record<string, string[]>
   >({});
+  const [activeTab, setActiveTab] = useState<SidebarTab>("files");
   const workspaceStorageKey = normalizeWorkspaceStorageKey(workspacePath);
   const expandedDirectories = useMemo(
     () => new Set(expandedDirectoryMap[workspaceStorageKey] ?? []),
@@ -654,92 +802,96 @@ export default function Sidebar() {
     void checkoutGitReference(reference).catch(() => {});
   }
 
-  return (
-    <aside className="flex h-full flex-col overflow-hidden rounded-[24px] border border-[var(--tf-border)] bg-[var(--tf-panel)]">
-      <div className="flex min-h-[128px] flex-col justify-between border-b border-[var(--tf-border)] px-3 py-2.5">
-        <div>
-          <div className="text-[9px] uppercase tracking-[0.22em] text-[var(--tf-text-muted)]">
-            Explorer
-          </div>
-          <h2 className="mt-0.5 font-serif text-[14px] text-[var(--tf-text)]">
-            Project structure
-          </h2>
-          <p className="mt-1 text-[11px] leading-4.5 text-[var(--tf-text-soft)]">
-            Browse, switch, and shape each project without losing your place.
-          </p>
-        </div>
+  function switchGitBranch(reference: string) {
+    if (!reference || reference === git.currentBranch) {
+      return;
+    }
 
-        <div className="mt-2 flex flex-wrap gap-1.5">
-          <button
-            type="button"
-            onClick={() => promptForFile()}
-            className="rounded-full border border-[var(--tf-border)] bg-white/[0.03] px-2.5 py-0.5 text-[9px] font-medium uppercase tracking-[0.14em] text-[var(--tf-text)] transition hover:border-[var(--tf-border-strong)] hover:bg-white/[0.06]"
-          >
-            New file
-          </button>
-          <button
-            type="button"
-            onClick={() => promptForDirectory()}
-            className="rounded-full border border-[var(--tf-border)] bg-white/[0.03] px-2.5 py-0.5 text-[9px] font-medium uppercase tracking-[0.14em] text-[var(--tf-text)] transition hover:border-[var(--tf-border-strong)] hover:bg-white/[0.06]"
-          >
-            New folder
-          </button>
+    if (!window.confirm(`Switch to ${reference}?`)) {
+      return;
+    }
+
+    void checkoutGitReference(reference).catch(() => {});
+  }
+
+  function openDiff(change: GitFileChange, scope: GitDiffScope) {
+    void showGitDiff(change.path, scope).catch(() => {});
+  }
+
+  return (
+    <aside className="flex h-full flex-col overflow-hidden rounded-[14px] border border-[var(--tf-border)] bg-[var(--tf-panel)]">
+      <div className="shrink-0 border-b border-[var(--tf-border)] px-2.5 py-2">
+        <div className="flex items-center justify-between gap-2">
+          <div className="min-w-0">
+            <div className="text-[9px] uppercase tracking-[0.2em] text-[var(--tf-text-muted)]">
+              Explorer
+            </div>
+            <div className="mt-0.5 truncate text-[13px] font-medium text-[var(--tf-text)]">
+              {workspacePath || "workspace root"}
+            </div>
+          </div>
+
+          <div className="flex shrink-0 gap-1">
+            <button
+              type="button"
+              onClick={() => promptForFile()}
+              className="flex h-7 w-7 items-center justify-center rounded-lg border border-[var(--tf-border)] bg-white/[0.03] text-[var(--tf-text)] transition hover:border-[var(--tf-border-strong)] hover:bg-white/[0.06]"
+              title="New file"
+            >
+              <Plus className="h-3.5 w-3.5" />
+            </button>
+            <button
+              type="button"
+              onClick={() => promptForDirectory()}
+              className="flex h-7 w-7 items-center justify-center rounded-lg border border-[var(--tf-border)] bg-white/[0.03] text-[var(--tf-text)] transition hover:border-[var(--tf-border-strong)] hover:bg-white/[0.06]"
+              title="New folder"
+            >
+              <FolderPlus className="h-3.5 w-3.5" />
+            </button>
+          </div>
         </div>
+        <label className="sr-only" htmlFor="workspace-select">
+          Active workspace
+        </label>
+        <select
+          id="workspace-select"
+          value={workspacePath}
+          onChange={(event) => void switchWorkspace(event.target.value)}
+          className="mt-2 w-full rounded-md border border-[var(--tf-border)] bg-[rgba(9,12,18,0.72)] px-2 py-1.5 text-xs text-[var(--tf-text)] outline-none transition hover:border-[var(--tf-border-strong)]"
+        >
+          {workspaces.map((workspace) => (
+            <option key={workspace.path || "__root__"} value={workspace.path}>
+              {workspace.projectName}
+              {workspace.path ? ` (${workspace.path})` : " (workspace root)"}
+            </option>
+          ))}
+        </select>
       </div>
 
-      <div className="flex min-h-0 flex-1 flex-col gap-4 px-3 py-2.5">
-        <section className="shrink-0">
-          <div className="mb-1.5 flex items-center justify-between text-[10px] uppercase tracking-[0.18em] text-[var(--tf-text-muted)]">
-            <span>Projects</span>
-            <span>{workspaces.length} available</span>
-          </div>
+      <div className="flex min-h-0 flex-1 flex-col px-2 py-2">
+        <div className="mb-2 grid grid-cols-2 gap-1">
+          {SIDEBAR_TABS.map((tab) => {
+            const selected = tab.id === activeTab;
 
-          <div className="rounded-[18px] border border-[var(--tf-border)] bg-[var(--tf-surface)] p-2.5 shadow-[inset_0_1px_0_rgba(255,255,255,0.03)]">
-            <label className="text-[10px] uppercase tracking-[0.16em] text-[var(--tf-text-muted)]">
-              Active workspace
-            </label>
-            <select
-              value={workspacePath}
-              onChange={(event) => void switchWorkspace(event.target.value)}
-              className="mt-1.5 w-full rounded-2xl border border-[var(--tf-border)] bg-[rgba(9,12,18,0.7)] px-2.5 py-1.5 text-[13px] text-[var(--tf-text)] outline-none transition hover:border-[var(--tf-border-strong)]"
-            >
-              {workspaces.map((workspace) => (
-                <option key={workspace.path || "__root__"} value={workspace.path}>
-                  {workspace.projectName}
-                  {workspace.path ? ` (${workspace.path})` : " (workspace root)"}
-                </option>
-              ))}
-            </select>
+            return (
+              <button
+                key={tab.id}
+                type="button"
+                onClick={() => setActiveTab(tab.id)}
+                className={`min-w-0 rounded-md px-2 py-1.5 text-left text-xs font-medium transition ${
+                  selected
+                    ? "bg-white/[0.07] text-[var(--tf-text)]"
+                    : "text-[var(--tf-text-muted)] hover:bg-white/[0.04] hover:text-[var(--tf-text)]"
+                }`}
+              >
+                <span className="block truncate">{tab.label}</span>
+              </button>
+            );
+          })}
+        </div>
 
-            <div className="mt-2 text-[12px] leading-4.5 text-[var(--tf-text-soft)]">
-              {workspacePath
-                ? `Current path: ${workspacePath}`
-                : "Current path: workspace root"}
-            </div>
-
-            {recentWorkspaces.length > 0 ? (
-              <div className="mt-3">
-                <div className="text-[10px] uppercase tracking-[0.16em] text-[var(--tf-text-muted)]">
-                  Recent projects
-                </div>
-                <div className="mt-1.5 flex flex-wrap gap-1.5">
-                  {recentWorkspaces.map((workspace) => (
-                    <button
-                      key={workspace.path || workspace.projectName}
-                      type="button"
-                      onClick={() => void switchWorkspace(workspace.path)}
-                      className="rounded-full border border-[var(--tf-border)] px-2.5 py-1 text-[12px] font-medium text-[var(--tf-text)] transition hover:border-[var(--tf-border-strong)] hover:bg-white/[0.06]"
-                    >
-                      {workspace.projectName}
-                    </button>
-                  ))}
-                </div>
-              </div>
-            ) : null}
-          </div>
-        </section>
-
-        <section className="flex min-h-0 flex-1 flex-col">
+        <div className="min-h-0 flex-1 overflow-auto pr-1" style={{ scrollbarGutter: "stable" }}>
+        <section className={activeTab === "files" ? "flex min-h-0 flex-col" : "hidden"}>
           <div className="mb-1.5 flex items-center justify-between text-[10px] uppercase tracking-[0.18em] text-[var(--tf-text-muted)]">
             <span>Workspace tree</span>
             <span>{sourceFiles.length} files</span>
@@ -753,7 +905,7 @@ export default function Sidebar() {
             </span>
           </div>
 
-          <div className="min-h-0 flex-1 space-y-1 overflow-auto pr-1">
+          <div className="space-y-1">
             {tree.children.length > 0 ? (
               tree.children.map((node) => (
                 <TreeRow
@@ -778,7 +930,112 @@ export default function Sidebar() {
           </div>
         </section>
 
-        <section className="shrink-0">
+        <section className={activeTab === "citations" ? "shrink-0" : "hidden"}>
+          <div className="mb-1.5 flex items-center justify-between text-[10px] uppercase tracking-[0.18em] text-[var(--tf-text-muted)]">
+            <span>Bibliography</span>
+            <span>
+              {bibliography.totalIssues > 0
+                ? `${bibliography.totalIssues} issue${
+                    bibliography.totalIssues === 1 ? "" : "s"
+                  }`
+                : `${bibliography.totalFiles} source${
+                    bibliography.totalFiles === 1 ? "" : "s"
+                  }`}
+            </span>
+          </div>
+
+          <div className="rounded-[18px] border border-[var(--tf-border)] bg-[var(--tf-surface)] p-2.5 shadow-[inset_0_1px_0_rgba(255,255,255,0.03)]">
+            <div className="flex items-start gap-2">
+              <BookOpen className="mt-0.5 h-4 w-4 shrink-0 text-[var(--tf-accent)]" />
+              <div className="min-w-0">
+                <div className="text-[12px] leading-4.5 text-[var(--tf-text)]">
+                  {bibliography.totalEntries} indexed citation
+                  {bibliography.totalEntries === 1 ? "" : "s"}
+                </div>
+                <div className="mt-1 text-[11px] leading-4.5 text-[var(--tf-text-soft)]">
+                  {bibliography.totalFiles > 0
+                    ? bibliography.files.map((file) => file.path).join(", ")
+                    : "No .bib files detected yet."}
+                </div>
+              </div>
+            </div>
+
+            <div className="mt-2 flex flex-wrap gap-1.5">
+              <span className="rounded-full border border-[rgba(104,184,132,0.22)] bg-[rgba(104,184,132,0.08)] px-2 py-0.5 text-[10px] uppercase tracking-[0.14em] text-[#b9e6c6]">
+                {bibliography.totalEntries} keys
+              </span>
+              <span
+                className={`rounded-full border px-2 py-0.5 text-[10px] uppercase tracking-[0.14em] ${
+                  bibliography.totalIssues > 0
+                    ? "border-[rgba(235,96,91,0.22)] bg-[rgba(235,96,91,0.08)] text-[#f1a29d]"
+                    : "border-[var(--tf-border)] bg-white/[0.03] text-[var(--tf-text-muted)]"
+                }`}
+              >
+                {bibliography.totalIssues} issue
+                {bibliography.totalIssues === 1 ? "" : "s"}
+              </span>
+              <button
+                type="button"
+                onClick={() => void refreshBibliographyIndex()}
+                className="rounded-full border border-[var(--tf-border)] bg-white/[0.03] px-2.5 py-0.5 text-[9px] font-medium uppercase tracking-[0.14em] text-[var(--tf-text)] transition hover:border-[var(--tf-border-strong)] hover:bg-white/[0.06]"
+              >
+                Refresh
+              </button>
+            </div>
+
+            {bibliography.issues.length > 0 ? (
+              <div className="mt-2 space-y-1">
+                {bibliography.issues.slice(0, 3).map((issue) => (
+                  <div
+                    key={`${issue.kind}:${issue.path}:${issue.line}:${issue.citationKey ?? ""}`}
+                    className={`rounded-2xl border px-2 py-1.5 text-[11px] leading-4 ${
+                      issue.severity === "error"
+                        ? "border-[rgba(235,96,91,0.2)] bg-[rgba(235,96,91,0.08)] text-[#f1a29d]"
+                        : "border-[rgba(231,145,58,0.2)] bg-[rgba(231,145,58,0.08)] text-[#f3bf80]"
+                    }`}
+                  >
+                    <div className="font-medium">{issue.message}</div>
+                    <div className="mt-0.5 truncate text-[10px] text-[var(--tf-text-muted)]">
+                      {issue.path}:{issue.line}
+                    </div>
+                  </div>
+                ))}
+              </div>
+            ) : null}
+
+            <div className="mt-2 space-y-1">
+              {bibliography.entries.length > 0 ? (
+                bibliography.entries.slice(0, 4).map((entry) => (
+                  <div
+                    key={`${entry.path}:${entry.citationKey}`}
+                    className="rounded-2xl border border-[rgba(104,184,132,0.18)] bg-[rgba(104,184,132,0.06)] px-2 py-1.5"
+                  >
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="truncate font-mono text-[11px] text-[#b9e6c6]">
+                        {entry.citationKey}
+                      </span>
+                      <span className="shrink-0 text-[9px] uppercase tracking-[0.14em] text-[var(--tf-text-muted)]">
+                        {entry.entryType}
+                      </span>
+                    </div>
+                    <div className="mt-0.5 truncate text-[10px] text-[var(--tf-text-soft)]">
+                      {entry.title ?? formatCitationEntry(entry)}
+                    </div>
+                    <div className="mt-0.5 truncate text-[10px] text-[var(--tf-text-muted)]">
+                      {formatCitationEntry(entry)}
+                    </div>
+                  </div>
+                ))
+              ) : (
+                <div className="rounded-2xl border border-dashed border-[var(--tf-border)] px-2 py-1.5 text-[11px] text-[var(--tf-text-soft)]">
+                  Add a `.bib` file to index citation keys.
+                </div>
+              )}
+            </div>
+          </div>
+        </section>
+
+        <section className={activeTab === "git" ? "shrink-0" : "hidden"}>
           <div className="mb-1.5 flex items-center justify-between text-[10px] uppercase tracking-[0.18em] text-[var(--tf-text-muted)]">
             <span>Git</span>
             <span>
@@ -831,6 +1088,30 @@ export default function Sidebar() {
                   >
                     Checkout
                   </button>
+                  <button
+                    type="button"
+                    onClick={() => void fetchGitRepository()}
+                    disabled={git.remotes.length === 0}
+                    className="rounded-full border border-[var(--tf-border)] bg-white/[0.03] px-2.5 py-0.5 text-[9px] font-medium uppercase tracking-[0.14em] text-[var(--tf-text)] transition hover:border-[var(--tf-border-strong)] hover:bg-white/[0.06] disabled:cursor-default disabled:opacity-45"
+                  >
+                    Fetch
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => void pullGitRepository()}
+                    disabled={git.remotes.length === 0}
+                    className="rounded-full border border-[rgba(132,184,255,0.22)] bg-[rgba(132,184,255,0.08)] px-2.5 py-0.5 text-[9px] font-medium uppercase tracking-[0.14em] text-[#b7d6ff] transition hover:bg-[rgba(132,184,255,0.14)] disabled:cursor-default disabled:opacity-45"
+                  >
+                    Pull
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => void pushGitRepository()}
+                    disabled={git.remotes.length === 0}
+                    className="rounded-full border border-[rgba(104,184,132,0.22)] bg-[rgba(104,184,132,0.08)] px-2.5 py-0.5 text-[9px] font-medium uppercase tracking-[0.14em] text-[#b9e6c6] transition hover:bg-[rgba(104,184,132,0.14)] disabled:cursor-default disabled:opacity-45"
+                  >
+                    Push
+                  </button>
                 </div>
 
                 <div className="mt-2 flex flex-wrap gap-1 text-[10px] uppercase tracking-[0.16em] text-[var(--tf-text-muted)]">
@@ -853,6 +1134,30 @@ export default function Sidebar() {
                       Behind {git.behind}
                     </span>
                   ) : null}
+                  <span className="rounded-full border border-[var(--tf-border)] bg-[rgba(255,255,255,0.03)] px-1.5 py-0.5">
+                    {git.remotes.length} remote{git.remotes.length === 1 ? "" : "s"}
+                  </span>
+                </div>
+
+                <div className="mt-3 grid gap-1.5">
+                  <label className="text-[10px] uppercase tracking-[0.16em] text-[var(--tf-text-muted)]">
+                    Branch switch
+                  </label>
+                  <select
+                    value={git.currentBranch ?? ""}
+                    onChange={(event) => switchGitBranch(event.target.value)}
+                    className="w-full rounded-2xl border border-[var(--tf-border)] bg-[rgba(9,12,18,0.7)] px-2.5 py-1.5 text-[12px] text-[var(--tf-text)] outline-none transition hover:border-[var(--tf-border-strong)]"
+                  >
+                    <option value="">Detached HEAD</option>
+                    {git.branches
+                      .filter((branch) => !branch.remote)
+                      .map((branch) => (
+                        <option key={branch.name} value={branch.name}>
+                          {branch.name}
+                          {branch.upstream ? ` -> ${branch.upstream}` : ""}
+                        </option>
+                      ))}
+                  </select>
                 </div>
 
                 <div className="mt-3 grid gap-2">
@@ -869,6 +1174,13 @@ export default function Sidebar() {
                           >
                             <div>{formatGitChange(change)}</div>
                             <div className="mt-1 flex gap-1">
+                              <button
+                                type="button"
+                                onClick={() => openDiff(change, "staged")}
+                                className="rounded-full border border-[rgba(255,255,255,0.1)] px-2 py-0.5 text-[9px] uppercase tracking-[0.14em] text-[var(--tf-text)] transition hover:bg-white/[0.08]"
+                              >
+                                Diff
+                              </button>
                               <button
                                 type="button"
                                 onClick={() => void unstageGitPaths([change.path])}
@@ -902,6 +1214,13 @@ export default function Sidebar() {
                             <div className="mt-1 flex gap-1">
                               <button
                                 type="button"
+                                onClick={() => openDiff(change, "unstaged")}
+                                className="rounded-full border border-[rgba(255,255,255,0.1)] px-2 py-0.5 text-[9px] uppercase tracking-[0.14em] text-[var(--tf-text)] transition hover:bg-white/[0.08]"
+                              >
+                                Diff
+                              </button>
+                              <button
+                                type="button"
                                 onClick={() => void stageGitPaths([change.path])}
                                 className="rounded-full border border-[rgba(255,255,255,0.1)] px-2 py-0.5 text-[9px] uppercase tracking-[0.14em] text-[var(--tf-text)] transition hover:bg-white/[0.08]"
                               >
@@ -929,12 +1248,45 @@ export default function Sidebar() {
                     </div>
                   </div>
                 </div>
+
+                <div className="mt-3">
+                  <div className="mb-1 text-[10px] uppercase tracking-[0.16em] text-[var(--tf-text-muted)]">
+                    History
+                  </div>
+                  <div className="space-y-1">
+                    {git.commits.length > 0 ? (
+                      git.commits.slice(0, 5).map((commit) => (
+                        <div
+                          key={commit.hash}
+                          className="rounded-2xl border border-[var(--tf-border)] bg-[rgba(255,255,255,0.025)] px-2 py-1.5"
+                          title={commit.hash}
+                        >
+                          <div className="flex items-center justify-between gap-2">
+                            <span className="truncate text-[11px] font-medium text-[var(--tf-text)]">
+                              {commit.subject}
+                            </span>
+                            <span className="shrink-0 font-mono text-[10px] text-[#f3bf80]">
+                              {commit.shortHash}
+                            </span>
+                          </div>
+                          <div className="mt-0.5 truncate text-[10px] text-[var(--tf-text-soft)]">
+                            {commit.authorName} - {commit.relativeDate}
+                          </div>
+                        </div>
+                      ))
+                    ) : (
+                      <div className="rounded-2xl border border-dashed border-[var(--tf-border)] px-2 py-1.5 text-[11px] text-[var(--tf-text-soft)]">
+                        No commits yet.
+                      </div>
+                    )}
+                  </div>
+                </div>
               </>
             ) : null}
           </div>
         </section>
 
-        <section className="shrink-0">
+        <section className={activeTab === "output" ? "shrink-0" : "hidden"}>
           <div className="mb-1.5 flex items-center justify-between text-[10px] uppercase tracking-[0.18em] text-[var(--tf-text-muted)]">
             <span>Build outputs</span>
             <span>{generatedFiles.length} files</span>
@@ -958,7 +1310,15 @@ export default function Sidebar() {
             ))}
           </div>
         </section>
+        </div>
       </div>
+      <GitDiffOverlay
+        diff={gitDiff.diff}
+        error={gitDiff.error}
+        isLoading={gitDiff.isLoading}
+        onClose={closeGitDiff}
+        onRefresh={() => void refreshGitDiff()}
+      />
     </aside>
   );
 }
