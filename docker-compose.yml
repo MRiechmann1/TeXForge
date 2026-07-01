@@ -1,0 +1,11 @@
+services:
+  texforge:
+    build: ./app
+    ports:
+      - "3000:3000"
+    volumes:
+      - ./workspace:/workspace
+      - ./app:/app
+      - /app/node_modules
+    environment:
+      WORKSPACE_DIR: /workspace

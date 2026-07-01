@@ -1,0 +1,138 @@
+# TeXForge Roadmap
+
+## Product Assessment
+
+The current repository already proves the most important architectural bet: a browser UI can drive a local LaTeX workspace through Next.js route handlers and native CLI tools.
+
+What it does well now:
+
+- End-to-end edit, compile, preview loop
+- Simple Dockerized setup
+- Clear separation between UI and backend routes
+- A practical starting point for a local-first workflow
+
+What it lacks right now:
+
+- No persistent app state model for files, builds, Git, and settings
+- No repository introspection or Git actions
+- No bibliography index or citation workflow
+- No proper PDF engine beyond an iframe
+- No project discovery, multi-file navigation, or compile target selection
+- No hardening around security, path access, and process orchestration
+
+## Recommended Delivery Phases
+
+### 1. Foundation Hardening
+
+Goal: turn the demo into a stable local alpha.
+
+Steps:
+
+1. Introduce a shared client-side workspace store for files, compile status, logs, and UI panels.
+2. Expand the file API to support directory creation, rename, delete, and multi-file navigation.
+3. Add route-level validation and explicit error handling for all filesystem and process actions.
+4. Define a project config file such as `texforge.json` for main entrypoint, bibliography sources, and build settings.
+5. Add integration tests around file read/write, compile success, and compile failure cases.
+
+### 2. Workspace Manager
+
+Goal: make project navigation feel like an actual editor.
+
+Steps:
+
+1. Build a real file tree with folders, expansion state, and inline actions.
+2. Add tabs for open files and preserve editor state per file.
+3. Support search across files and fuzzy file-open behavior.
+4. Add recent projects and workspace switching.
+5. Persist panel sizes and UI preferences locally.
+
+### 3. Compilation Engine
+
+Goal: make builds reliable, fast, and inspectable.
+
+Steps:
+
+1. Move compile execution into a dedicated service layer instead of a thin route handler.
+2. Support configurable root files instead of assuming `main.tex`.
+3. Parse `latexmk` output into structured diagnostics with file and line references.
+4. Add cancel, retry, auto-compile, and debounce behavior.
+5. Surface warnings, errors, and unresolved references directly in the editor UI.
+
+### 4. PDF Engine
+
+Goal: replace the passive preview with a true document panel.
+
+Steps:
+
+1. Replace the iframe with a PDF.js viewer component.
+2. Add zoom, page navigation, search, and fit controls.
+3. Store preview state between recompiles.
+4. Implement SyncTeX for source-to-preview and preview-to-source jumps.
+5. Add click-to-error navigation from diagnostics into both source and preview.
+
+### 5. Git Engine
+
+Goal: make Git a core workflow instead of an external tool.
+
+Steps:
+
+1. Detect whether the workspace is a Git repository and surface status immediately.
+2. Implement status, staged changes, unstaged changes, and branch metadata.
+3. Add commit, discard, stage, unstage, and checkout actions.
+4. Build a diff viewer for text files.
+5. Add pull, push, fetch, history, and branch switching with safe confirmations.
+
+### 6. Bibliography Engine
+
+Goal: make citation workflows feel native.
+
+Steps:
+
+1. Detect `.bib` files and index entries into a searchable cache.
+2. Add citation search in the command palette.
+3. Insert citation keys into the active editor at the cursor.
+4. Validate missing or duplicate keys and malformed bibliography entries.
+5. Add Better BibTeX export watching and optional Zotero API integration later.
+
+### 7. Command Palette
+
+Goal: centralize actions so the UI stays clean while remaining powerful.
+
+Steps:
+
+1. Expand the current palette into searchable commands and project actions.
+2. Add file-open, compile, Git, citation, and navigation commands.
+3. Support keyboard-first execution and ranked fuzzy results.
+4. Group commands by context such as editor, preview, Git, and bibliography.
+5. Add extension points so future features can register commands cleanly.
+
+### 8. Infrastructure And Release
+
+Goal: make the project easy to run and contribute to.
+
+Steps:
+
+1. Split Docker images for development and production.
+2. Pin TeX Live dependencies more intentionally to control image size.
+3. Add health checks and startup validation.
+4. Write contributor docs and architecture docs for frontend, routes, and services.
+5. Set up CI for linting, type-checking, and route-level tests.
+
+## Best Next Move
+
+If you want the fastest path from "better-looking demo" to "credible alpha", build these next in order:
+
+1. Shared workspace state and multi-file support
+2. Structured compile diagnostics
+3. PDF.js-based preview
+4. Git status and commit flow
+5. Bibliography search and citation insertion
+
+## Far future plans
+
+1. Multi Collaboration
+2. Review/Comments
+3. Zip/Template upload 
+4. File upload and Source download
+5. Export as md
+6. load from git repo (online)
