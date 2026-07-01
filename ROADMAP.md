@@ -136,3 +136,4 @@ If you want the fastest path from "better-looking demo" to "credible alpha", bui
 4. File upload and Source download
 5. Export as md
 6. load from git repo (online)
+7. Git problem -> user muss angegeben sein
