@@ -3,33 +3,54 @@ import { NextRequest, NextResponse } from "next/server";
 import {
   handleRouteError,
   parseJsonBody,
+  readLiteral,
   readOptionalString,
+  requireString,
 } from "@/lib/server/api";
 import {
   ACTIVE_WORKSPACE_COOKIE,
+  archiveWorkspaceProject,
   assertWorkspaceEntry,
+  createWorkspaceProject,
+  createWorkspaceCatalog,
+  deleteWorkspaceProject,
+  importWorkspaceProject,
   listWorkspaceProjects,
   normalizeWorkspacePath,
+  resolvePreferredActiveWorkspacePath,
+  renameWorkspaceProject,
   resolveActiveWorkspaceRoot,
   resolveWorkspacePath,
+  touchWorkspaceLastOpened,
 } from "@/lib/server/workspace";
-import type { WorkspaceProject } from "@/lib/workspace/types";
+import type { WorkspaceCatalog, WorkspaceProjectTemplate } from "@/lib/workspace/types";
 
 type WorkspaceResponse = {
-  currentWorkspacePath: string;
+  catalog: WorkspaceCatalog;
   ok: true;
-  workspaces: WorkspaceProject[];
 };
+
+const WORKSPACE_ACTIONS = ["archive", "create", "delete", "import", "rename", "switch"] as const;
+const PROJECT_TEMPLATES = ["article", "beamer", "empty", "report"] as const;
 
 export async function GET(req: NextRequest) {
   try {
     const { workspacePath } = resolveActiveWorkspaceRoot(req.cookies);
-    const workspaces = await listWorkspaceProjects(workspacePath);
+    const discoveredProjects = await listWorkspaceProjects(workspacePath);
+    const activeWorkspacePath = resolvePreferredActiveWorkspacePath(
+      workspacePath,
+      discoveredProjects
+    );
+
+    await touchWorkspaceLastOpened(activeWorkspacePath);
+    const projects = await listWorkspaceProjects(activeWorkspacePath);
 
     return NextResponse.json<WorkspaceResponse>({
-      currentWorkspacePath: workspacePath,
+      catalog: createWorkspaceCatalog({
+        activeWorkspacePath,
+        projects,
+      }),
       ok: true,
-      workspaces,
     });
   } catch (error) {
     return handleRouteError(error, "Unable to read available workspaces.");
@@ -39,23 +60,82 @@ export async function GET(req: NextRequest) {
 export async function POST(req: NextRequest) {
   try {
     const body = await parseJsonBody(req);
-    const requestedWorkspacePath = normalizeWorkspacePath(
-      readOptionalString(body, "path") ?? "",
-      { allowEmpty: true }
-    );
-    const { resolvedPath } = resolveWorkspacePath(requestedWorkspacePath, {
-      allowEmpty: true,
-    });
-    await assertWorkspaceEntry("", "directory", {
-      allowEmpty: true,
-      workspaceRoot: resolvedPath,
-    });
+    const action = readLiteral(body, "action", WORKSPACE_ACTIONS, "switch");
+    const currentActiveWorkspacePath =
+      resolveActiveWorkspaceRoot(req.cookies).workspacePath;
+    let requestedWorkspacePath = "";
 
-    const workspaces = await listWorkspaceProjects(requestedWorkspacePath);
+    if (action === "create") {
+      const createdProject = await createWorkspaceProject({
+        projectName: readOptionalString(body, "projectName"),
+        projectPath: requireString(body, "path"),
+        template: readLiteral(
+          body,
+          "template",
+          PROJECT_TEMPLATES
+        ) as WorkspaceProjectTemplate,
+      });
+      requestedWorkspacePath = createdProject.path;
+    } else if (action === "import") {
+      const importedProject = await importWorkspaceProject({
+        projectName: readOptionalString(body, "projectName"),
+        projectPath: requireString(body, "path"),
+      });
+      requestedWorkspacePath = importedProject.path;
+    } else if (action === "rename") {
+      const currentWorkspacePath = normalizeWorkspacePath(requireString(body, "path"));
+      const renamedProject = await renameWorkspaceProject({
+        nextProjectPath: requireString(body, "nextPath"),
+        projectPath: currentWorkspacePath,
+      });
+      requestedWorkspacePath =
+        currentWorkspacePath === currentActiveWorkspacePath
+          ? renamedProject.nextPath
+          : currentActiveWorkspacePath;
+    } else if (action === "archive") {
+      const currentWorkspacePath = normalizeWorkspacePath(requireString(body, "path"));
+      await archiveWorkspaceProject(currentWorkspacePath);
+      requestedWorkspacePath =
+        currentWorkspacePath === currentActiveWorkspacePath
+          ? ""
+          : currentActiveWorkspacePath;
+    } else if (action === "delete") {
+      const currentWorkspacePath = normalizeWorkspacePath(requireString(body, "path"));
+      await deleteWorkspaceProject({
+        confirmationPath: requireString(body, "confirmationPath"),
+        projectPath: currentWorkspacePath,
+      });
+      requestedWorkspacePath =
+        currentWorkspacePath === currentActiveWorkspacePath
+          ? ""
+          : currentActiveWorkspacePath;
+    } else {
+      requestedWorkspacePath = normalizeWorkspacePath(
+        readOptionalString(body, "path") ?? "",
+        { allowEmpty: true }
+      );
+      const { resolvedPath } = resolveWorkspacePath(requestedWorkspacePath, {
+        allowEmpty: true,
+      });
+      await assertWorkspaceEntry("", "directory", {
+        allowEmpty: true,
+        workspaceRoot: resolvedPath,
+      });
+    }
+
+    const discoveredProjects = await listWorkspaceProjects(requestedWorkspacePath);
+    const activeWorkspacePath = resolvePreferredActiveWorkspacePath(
+      requestedWorkspacePath,
+      discoveredProjects
+    );
+    await touchWorkspaceLastOpened(activeWorkspacePath);
+    const projects = await listWorkspaceProjects(activeWorkspacePath);
     const response = NextResponse.json<WorkspaceResponse>({
-      currentWorkspacePath: requestedWorkspacePath,
+      catalog: createWorkspaceCatalog({
+        activeWorkspacePath,
+        projects,
+      }),
       ok: true,
-      workspaces,
     });
 
     response.cookies.set({
@@ -64,11 +144,11 @@ export async function POST(req: NextRequest) {
       name: ACTIVE_WORKSPACE_COOKIE,
       path: "/",
       sameSite: "lax",
-      value: requestedWorkspacePath,
+      value: activeWorkspacePath,
     });
 
     return response;
   } catch (error) {
-    return handleRouteError(error, "Unable to switch workspace.");
+    return handleRouteError(error, "Unable to update the active workspace.");
   }
 }

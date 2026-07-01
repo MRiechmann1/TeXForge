@@ -1,12 +1,20 @@
-import { readFile, readdir, stat } from "fs/promises";
+import { mkdir, readFile, readdir, rename, rm, stat, writeFile } from "fs/promises";
 import path from "path";
 import type { NextRequest } from "next/server";
 
 import { RouteError } from "@/lib/server/api";
+import {
+  DEFAULT_TEXFORGE_CONFIG,
+  TEXFORGE_CONFIG_PATH,
+} from "@/lib/project/config";
 import type {
+  MountedProjectsRoot,
   WorkspaceEntry,
+  WorkspaceEntryFileState,
   WorkspaceFile,
+  WorkspaceCatalog,
   WorkspaceProject,
+  WorkspaceProjectTemplate,
   WorkspaceSearchMatch,
 } from "@/lib/workspace/types";
 
@@ -27,7 +35,12 @@ const DEFAULT_SEARCH_LIMIT = 24;
 const MAX_SEARCH_FILE_SIZE = 512 * 1024;
 const MAX_MATCHES_PER_FILE = 5;
 const MAX_WORKSPACE_DISCOVERY_DEPTH = 3;
+const INTERNAL_WORKSPACE_DIRECTORY = ".texforge";
+const WORKSPACE_ARCHIVE_DIRECTORY = ".texforge-archive";
+const WORKSPACE_REGISTRY_FILE = "workspaces.json";
 const IGNORED_DISCOVERY_DIRECTORIES = new Set([
+  INTERNAL_WORKSPACE_DIRECTORY,
+  WORKSPACE_ARCHIVE_DIRECTORY,
   ".git",
   ".next",
   "build",
@@ -44,8 +57,23 @@ type WorkspacePathOptions = {
 };
 
 type PartialTexforgeConfig = {
+  bibliography?: unknown;
   mainFile?: unknown;
   projectName?: unknown;
+};
+
+type WorkspaceProjectScaffold = {
+  files: Record<string, string>;
+  projectName: string;
+};
+
+type PartialBibliographyConfig = {
+  sources?: unknown;
+};
+
+type WorkspaceRegistry = {
+  lastOpenedAtByPath: Record<string, string>;
+  schemaVersion: 1;
 };
 
 export function normalizeWorkspacePath(
@@ -114,6 +142,304 @@ export function resolveActiveWorkspaceRoot(cookies?: CookieReader) {
   };
 }
 
+export function readMountedProjectsRoot(): MountedProjectsRoot {
+  return {
+    name: path.basename(WORKSPACE_ROOT) || "workspace",
+  };
+}
+
+export function createWorkspaceCatalog(options: {
+  activeWorkspacePath: string;
+  projects: WorkspaceProject[];
+}): WorkspaceCatalog {
+  return {
+    activeWorkspace: {
+      path: options.activeWorkspacePath,
+    },
+    mountedProjectsRoot: readMountedProjectsRoot(),
+    projects: options.projects,
+  };
+}
+
+export function resolvePreferredActiveWorkspacePath(
+  preferredWorkspacePath: string,
+  projects: WorkspaceProject[]
+) {
+  const normalizedPreferredPath = normalizeWorkspacePath(preferredWorkspacePath, {
+    allowEmpty: true,
+  });
+  const preferredProject = projects.find(
+    (project) => project.path === normalizedPreferredPath
+  );
+
+  if (preferredProject) {
+    return preferredProject.path;
+  }
+
+  const openableProjects = projects
+    .filter((project) => project.entryFileState === "ready")
+    .sort((left, right) => {
+      if (left.lastOpenedAt && right.lastOpenedAt) {
+        return right.lastOpenedAt.localeCompare(left.lastOpenedAt);
+      }
+
+      if (left.lastOpenedAt) {
+        return -1;
+      }
+
+      if (right.lastOpenedAt) {
+        return 1;
+      }
+
+      return left.path.localeCompare(right.path);
+    });
+
+  return openableProjects[0]?.path ?? "";
+}
+
+export async function touchWorkspaceLastOpened(workspacePath: string) {
+  const registry = await readWorkspaceRegistry();
+
+  registry.lastOpenedAtByPath[normalizeWorkspacePath(workspacePath, { allowEmpty: true })] =
+    new Date().toISOString();
+
+  await writeWorkspaceRegistry(registry);
+  return registry;
+}
+
+export async function renameWorkspaceRegistryEntry(
+  currentWorkspacePath: string,
+  nextWorkspacePath: string
+) {
+  const registry = await readWorkspaceRegistry();
+  const normalizedCurrentPath = normalizeWorkspacePath(currentWorkspacePath, {
+    allowEmpty: true,
+  });
+  const normalizedNextPath = normalizeWorkspacePath(nextWorkspacePath, {
+    allowEmpty: true,
+  });
+  const lastOpenedAt = registry.lastOpenedAtByPath[normalizedCurrentPath];
+
+  if (lastOpenedAt) {
+    registry.lastOpenedAtByPath[normalizedNextPath] = lastOpenedAt;
+    delete registry.lastOpenedAtByPath[normalizedCurrentPath];
+    await writeWorkspaceRegistry(registry);
+  }
+}
+
+export async function removeWorkspaceRegistryEntry(workspacePath: string) {
+  const registry = await readWorkspaceRegistry();
+  const normalizedWorkspacePath = normalizeWorkspacePath(workspacePath, {
+    allowEmpty: true,
+  });
+
+  if (normalizedWorkspacePath in registry.lastOpenedAtByPath) {
+    delete registry.lastOpenedAtByPath[normalizedWorkspacePath];
+    await writeWorkspaceRegistry(registry);
+  }
+}
+
+export async function createWorkspaceProject(options: {
+  projectName?: string;
+  projectPath: string;
+  template: WorkspaceProjectTemplate;
+}) {
+  const normalizedProjectPath = normalizeWorkspacePath(options.projectPath);
+  const { resolvedPath } = resolveWorkspacePath(normalizedProjectPath);
+
+  try {
+    await assertWorkspaceEntry(normalizedProjectPath);
+    throw new RouteError("That project path already exists.", {
+      code: "PATH_EXISTS",
+      status: 409,
+    });
+  } catch (error) {
+    if (!(error instanceof RouteError) || error.code !== "PATH_NOT_FOUND") {
+      throw error;
+    }
+  }
+
+  const scaffold = createWorkspaceProjectScaffold({
+    projectName:
+      options.projectName?.trim() ||
+      normalizedProjectPath.split("/").at(-1) ||
+      DEFAULT_TEXFORGE_CONFIG.projectName,
+    template: options.template,
+  });
+
+  await mkdir(resolvedPath, { recursive: true });
+
+  await Promise.all(
+    Object.entries(scaffold.files).map(async ([relativePath, content]) => {
+      const filePath = path.join(resolvedPath, relativePath);
+      await mkdir(path.dirname(filePath), { recursive: true });
+      await writeFile(filePath, content, "utf8");
+    })
+  );
+
+  return {
+    path: normalizedProjectPath,
+    projectName: scaffold.projectName,
+  };
+}
+
+export async function importWorkspaceProject(options: {
+  projectName?: string;
+  projectPath: string;
+}) {
+  const normalizedProjectPath = normalizeWorkspacePath(options.projectPath);
+  const { resolvedPath } = await assertWorkspaceEntry(
+    normalizedProjectPath,
+    "directory"
+  );
+  const directoryEntries = await readdir(resolvedPath, { withFileTypes: true });
+  const fileEntries = directoryEntries.filter((entry) => entry.isFile());
+  const configExists = fileEntries.some((entry) => entry.name === TEXFORGE_CONFIG_PATH);
+  const texFiles = fileEntries
+    .filter((entry) => path.extname(entry.name).toLowerCase() === ".tex")
+    .map((entry) => entry.name)
+    .sort((left, right) => left.localeCompare(right));
+
+  if (texFiles.length === 0 && !configExists) {
+    throw new RouteError(
+      "The selected folder does not contain a LaTeX entry file to import.",
+      {
+        code: "MISSING_TEX_ENTRY",
+        status: 400,
+      }
+    );
+  }
+
+  if (!configExists) {
+    const mainFile = texFiles.includes(DEFAULT_MAIN_TEX)
+      ? DEFAULT_MAIN_TEX
+      : texFiles[0];
+    const bibliographySources = fileEntries
+      .filter((entry) => path.extname(entry.name).toLowerCase() === ".bib")
+      .map((entry) => entry.name)
+      .sort((left, right) => left.localeCompare(right));
+    const config = {
+      ...DEFAULT_TEXFORGE_CONFIG,
+      bibliography: {
+        sources: bibliographySources,
+      },
+      mainFile,
+      projectName:
+        options.projectName?.trim() ||
+        normalizedProjectPath.split("/").at(-1) ||
+        DEFAULT_TEXFORGE_CONFIG.projectName,
+    };
+
+    await writeFile(
+      path.join(resolvedPath, TEXFORGE_CONFIG_PATH),
+      `${JSON.stringify(config, null, 2)}\n`,
+      "utf8"
+    );
+  }
+
+  const projectInfo = await readWorkspaceProjectInfo(
+    normalizedProjectPath,
+    resolvedPath,
+    true,
+    texFiles[0] ?? null,
+    await readWorkspaceRegistry()
+  );
+
+  return {
+    path: normalizedProjectPath,
+    projectName: projectInfo.projectName,
+  };
+}
+
+export async function renameWorkspaceProject(options: {
+  nextProjectPath: string;
+  projectPath: string;
+}) {
+  const normalizedProjectPath = normalizeWorkspacePath(options.projectPath);
+  const normalizedNextProjectPath = normalizeWorkspacePath(options.nextProjectPath);
+  assertMutableProjectPath(normalizedProjectPath, "renamed");
+  assertMutableProjectPath(normalizedNextProjectPath, "used as a destination");
+
+  assertRenameTarget(normalizedProjectPath, normalizedNextProjectPath);
+
+  const currentProject = await assertWorkspaceEntry(
+    normalizedProjectPath,
+    "directory"
+  );
+  const nextProject = resolveWorkspacePath(normalizedNextProjectPath);
+
+  try {
+    await assertWorkspaceEntry(normalizedNextProjectPath, undefined);
+    throw new RouteError("That destination already exists.", {
+      code: "PATH_EXISTS",
+      status: 409,
+    });
+  } catch (error) {
+    if (!(error instanceof RouteError) || error.code !== "PATH_NOT_FOUND") {
+      throw error;
+    }
+  }
+
+  await mkdir(path.dirname(nextProject.resolvedPath), { recursive: true });
+  await rename(currentProject.resolvedPath, nextProject.resolvedPath);
+  await renameWorkspaceRegistryEntry(
+    normalizedProjectPath,
+    normalizedNextProjectPath
+  );
+
+  return {
+    nextPath: normalizedNextProjectPath,
+    path: normalizedProjectPath,
+  };
+}
+
+export async function archiveWorkspaceProject(projectPath: string) {
+  const normalizedProjectPath = normalizeWorkspacePath(projectPath);
+  assertMutableProjectPath(normalizedProjectPath, "archived");
+
+  const currentProject = await assertWorkspaceEntry(normalizedProjectPath, "directory");
+  const archiveDirectory = path.join(WORKSPACE_ROOT, WORKSPACE_ARCHIVE_DIRECTORY);
+  const archiveBaseName = normalizedProjectPath.split("/").at(-1) ?? "project";
+  const archiveTargetName = `${new Date()
+    .toISOString()
+    .replace(/[:.]/g, "-")}-${archiveBaseName}`;
+  const archiveTarget = path.join(archiveDirectory, archiveTargetName);
+
+  await mkdir(archiveDirectory, { recursive: true });
+  await rename(currentProject.resolvedPath, archiveTarget);
+  await removeWorkspaceRegistryEntry(normalizedProjectPath);
+
+  return {
+    archivedPath: normalizedProjectPath,
+    archivePath: `${WORKSPACE_ARCHIVE_DIRECTORY}/${archiveTargetName}`,
+  };
+}
+
+export async function deleteWorkspaceProject(options: {
+  confirmationPath: string;
+  projectPath: string;
+}) {
+  const normalizedProjectPath = normalizeWorkspacePath(options.projectPath);
+  const normalizedConfirmationPath = normalizeWorkspacePath(options.confirmationPath);
+
+  assertMutableProjectPath(normalizedProjectPath, "deleted");
+
+  if (normalizedProjectPath !== normalizedConfirmationPath) {
+    throw new RouteError("Project deletion confirmation did not match the target path.", {
+      code: "CONFIRMATION_MISMATCH",
+      status: 400,
+    });
+  }
+
+  const currentProject = await assertWorkspaceEntry(normalizedProjectPath, "directory");
+  await rm(currentProject.resolvedPath, { force: false, recursive: true });
+  await removeWorkspaceRegistryEntry(normalizedProjectPath);
+
+  return {
+    deletedPath: normalizedProjectPath,
+  };
+}
+
 export async function assertWorkspaceEntry(
   inputPath: string,
   expectedKind?: PathKind,
@@ -159,7 +485,13 @@ export async function listWorkspaceEntries(
   directory = WORKSPACE_ROOT,
   prefix = ""
 ): Promise<WorkspaceEntry[]> {
-  const entries = await readdir(directory, { withFileTypes: true });
+  const entries = (await readdir(directory, { withFileTypes: true })).filter((entry) => {
+    if (entry.isDirectory() && entry.name === INTERNAL_WORKSPACE_DIRECTORY) {
+      return false;
+    }
+
+    return true;
+  });
   const nestedEntries = await Promise.all(
     entries.map(async (entry) => {
       const relativePath = prefix ? `${prefix}/${entry.name}` : entry.name;
@@ -287,12 +619,20 @@ export async function listWorkspaceProjects(
   currentWorkspacePath = ""
 ): Promise<WorkspaceProject[]> {
   const discoveredProjects = new Map<string, WorkspaceProject>();
+  const registry = await readWorkspaceRegistry();
 
-  await visitWorkspaceProjects("", WORKSPACE_ROOT, 0, discoveredProjects);
+  await visitWorkspaceProjects("", WORKSPACE_ROOT, 0, discoveredProjects, registry);
 
   if (!discoveredProjects.has("")) {
     discoveredProjects.set("", {
+      bibliographySources: [],
+      entryFileState: "missing",
       hasConfig: false,
+      hasGitRepository: await detectGitRepository(WORKSPACE_ROOT),
+      lastOpenedAt:
+        registry.lastOpenedAtByPath[
+          normalizeWorkspacePath("", { allowEmpty: true })
+        ] ?? null,
       mainFile: null,
       path: "",
       projectName: path.basename(WORKSPACE_ROOT) || "Workspace root",
@@ -316,12 +656,13 @@ async function visitWorkspaceProjects(
   workspacePath: string,
   directoryPath: string,
   depth: number,
-  discoveredProjects: Map<string, WorkspaceProject>
+  discoveredProjects: Map<string, WorkspaceProject>,
+  registry: WorkspaceRegistry
 ) {
   const directoryEntries = await readdir(directoryPath, { withFileTypes: true });
   const fileEntries = directoryEntries.filter((entry) => entry.isFile());
   const childDirectories = directoryEntries.filter((entry) => entry.isDirectory());
-  const configEntry = fileEntries.find((entry) => entry.name === "texforge.json");
+  const configEntry = fileEntries.find((entry) => entry.name === TEXFORGE_CONFIG_PATH);
   const texEntry =
     fileEntries.find((entry) => entry.name === DEFAULT_MAIN_TEX) ??
     fileEntries.find((entry) => path.extname(entry.name).toLowerCase() === ".tex");
@@ -331,7 +672,8 @@ async function visitWorkspaceProjects(
       workspacePath,
       directoryPath,
       Boolean(configEntry),
-      texEntry?.name ?? null
+      texEntry?.name ?? null,
+      registry
     );
     discoveredProjects.set(workspacePath, projectInfo);
   }
@@ -357,7 +699,8 @@ async function visitWorkspaceProjects(
           nextWorkspacePath,
           nextDirectoryPath,
           depth + 1,
-          discoveredProjects
+          discoveredProjects,
+          registry
         );
       })
   );
@@ -367,14 +710,27 @@ async function readWorkspaceProjectInfo(
   workspacePath: string,
   workspaceRoot: string,
   hasConfig: boolean,
-  mainFileHint: string | null
+  mainFileHint: string | null,
+  registry: WorkspaceRegistry
 ): Promise<WorkspaceProject> {
   const defaultProjectName =
     workspacePath.split("/").at(-1) || path.basename(WORKSPACE_ROOT) || "Workspace root";
+  const directoryEntries = await readdir(workspaceRoot, { withFileTypes: true });
+  const fileEntries = directoryEntries.filter((entry) => entry.isFile());
+  const inferredBibliographySources = fileEntries
+    .filter((entry) => path.extname(entry.name).toLowerCase() === ".bib")
+    .map((entry) => entry.name)
+    .sort((left, right) => left.localeCompare(right));
+  const hasGitRepository = await detectGitRepository(workspaceRoot);
+  const lastOpenedAt = registry.lastOpenedAtByPath[workspacePath] ?? null;
 
   if (!hasConfig) {
     return {
+      bibliographySources: inferredBibliographySources,
+      entryFileState: mainFileHint ? "ready" : "missing",
       hasConfig: false,
+      hasGitRepository,
+      lastOpenedAt,
       mainFile: mainFileHint ?? DEFAULT_MAIN_TEX,
       path: workspacePath,
       projectName: defaultProjectName,
@@ -382,7 +738,10 @@ async function readWorkspaceProjectInfo(
   }
 
   try {
-    const rawConfig = await readFile(path.join(workspaceRoot, "texforge.json"), "utf8");
+    const rawConfig = await readFile(
+      path.join(workspaceRoot, TEXFORGE_CONFIG_PATH),
+      "utf8"
+    );
     const parsedConfig = JSON.parse(rawConfig) as PartialTexforgeConfig;
     const projectName =
       typeof parsedConfig.projectName === "string" &&
@@ -394,19 +753,270 @@ async function readWorkspaceProjectInfo(
       parsedConfig.mainFile.trim().length > 0
         ? normalizeWorkspacePath(parsedConfig.mainFile)
         : DEFAULT_MAIN_TEX;
+    const bibliographySources = readBibliographySources(
+      parsedConfig.bibliography,
+      inferredBibliographySources
+    );
+    const entryFileState = await readEntryFileState(workspaceRoot, mainFile);
 
     return {
+      bibliographySources,
+      entryFileState,
       hasConfig: true,
+      hasGitRepository,
+      lastOpenedAt,
       mainFile,
       path: workspacePath,
       projectName,
     };
   } catch {
     return {
+      bibliographySources: inferredBibliographySources,
+      entryFileState: "invalid",
       hasConfig: true,
+      hasGitRepository,
+      lastOpenedAt,
       mainFile: DEFAULT_MAIN_TEX,
       path: workspacePath,
       projectName: defaultProjectName,
     };
   }
+}
+
+function createWorkspaceProjectScaffold(options: {
+  projectName: string;
+  template: WorkspaceProjectTemplate;
+}): WorkspaceProjectScaffold {
+  const bibliographyEnabled = options.template !== "empty";
+  const bibliographySources = bibliographyEnabled ? ["references.bib"] : [];
+  const config = {
+    ...DEFAULT_TEXFORGE_CONFIG,
+    bibliography: {
+      sources: bibliographySources,
+    },
+    projectName: options.projectName,
+  };
+  const files: Record<string, string> = {
+    "main.tex": createTemplateMainFile(options.template, bibliographyEnabled),
+    [TEXFORGE_CONFIG_PATH]: `${JSON.stringify(config, null, 2)}\n`,
+  };
+
+  if (bibliographyEnabled) {
+    files["references.bib"] = `% Add bibliography entries here for ${options.projectName}.\n`;
+  }
+
+  return {
+    files,
+    projectName: options.projectName,
+  };
+}
+
+async function readWorkspaceRegistry(): Promise<WorkspaceRegistry> {
+  const registryPath = path.join(
+    WORKSPACE_ROOT,
+    INTERNAL_WORKSPACE_DIRECTORY,
+    WORKSPACE_REGISTRY_FILE
+  );
+
+  try {
+    const rawRegistry = await readFile(registryPath, "utf8");
+    const parsedRegistry = JSON.parse(rawRegistry) as {
+      lastOpenedAtByPath?: unknown;
+      schemaVersion?: unknown;
+    };
+
+    return {
+      lastOpenedAtByPath:
+        parsedRegistry.lastOpenedAtByPath &&
+        typeof parsedRegistry.lastOpenedAtByPath === "object"
+          ? Object.fromEntries(
+              Object.entries(parsedRegistry.lastOpenedAtByPath).filter(
+                ([entryPath, value]) =>
+                  typeof entryPath === "string" && typeof value === "string"
+              )
+            )
+          : {},
+      schemaVersion: 1,
+    };
+  } catch {
+    return {
+      lastOpenedAtByPath: {},
+      schemaVersion: 1,
+    };
+  }
+}
+
+async function writeWorkspaceRegistry(registry: WorkspaceRegistry) {
+  const registryDirectory = path.join(WORKSPACE_ROOT, INTERNAL_WORKSPACE_DIRECTORY);
+  await mkdir(registryDirectory, { recursive: true });
+  await writeFile(
+    path.join(registryDirectory, WORKSPACE_REGISTRY_FILE),
+    `${JSON.stringify(registry, null, 2)}\n`,
+    "utf8"
+  );
+}
+
+function readBibliographySources(
+  rawBibliography: unknown,
+  fallbackSources: string[]
+) {
+  if (typeof rawBibliography !== "object" || rawBibliography === null) {
+    return fallbackSources;
+  }
+
+  const bibliography = rawBibliography as PartialBibliographyConfig;
+
+  if (!Array.isArray(bibliography.sources)) {
+    return fallbackSources;
+  }
+
+  const normalizedSources = bibliography.sources
+    .filter((source): source is string => typeof source === "string")
+    .map((source) => source.trim())
+    .filter(Boolean)
+    .map((source) => normalizeWorkspacePath(source));
+
+  return normalizedSources.length > 0 ? normalizedSources : fallbackSources;
+}
+
+async function readEntryFileState(
+  workspaceRoot: string,
+  mainFile: string | null
+): Promise<WorkspaceEntryFileState> {
+  if (!mainFile) {
+    return "missing";
+  }
+
+  try {
+    const { resolvedPath } = resolveWorkspacePath(mainFile, { workspaceRoot });
+    const mainFileStats = await stat(resolvedPath);
+    return mainFileStats.isFile() ? "ready" : "invalid";
+  } catch {
+    return "missing";
+  }
+}
+
+async function detectGitRepository(directoryPath: string) {
+  let currentPath = directoryPath;
+
+  while (true) {
+    try {
+      const gitDirectoryStats = await stat(path.join(currentPath, ".git"));
+
+      if (gitDirectoryStats.isDirectory() || gitDirectoryStats.isFile()) {
+        return true;
+      }
+    } catch {}
+
+    if (currentPath === WORKSPACE_ROOT) {
+      return false;
+    }
+
+    const nextPath = path.dirname(currentPath);
+
+    if (
+      nextPath === currentPath ||
+      path.relative(WORKSPACE_ROOT, nextPath).startsWith("..")
+    ) {
+      return false;
+    }
+
+    currentPath = nextPath;
+  }
+}
+
+function assertMutableProjectPath(projectPath: string, action: string) {
+  if (!projectPath) {
+    throw new RouteError(`The workspace root cannot be ${action}.`, {
+      code: "INVALID_PATH",
+      status: 400,
+    });
+  }
+
+  const topLevelSegment = projectPath.split("/")[0] ?? "";
+
+  if (
+    topLevelSegment === INTERNAL_WORKSPACE_DIRECTORY ||
+    topLevelSegment === WORKSPACE_ARCHIVE_DIRECTORY
+  ) {
+    throw new RouteError(`Internal TeXForge directories cannot be ${action}.`, {
+      code: "PROTECTED_PATH",
+      status: 403,
+    });
+  }
+}
+
+function createTemplateMainFile(
+  template: WorkspaceProjectTemplate,
+  bibliographyEnabled: boolean
+) {
+  const bibliographyLines = bibliographyEnabled
+    ? ["", "\\printbibliography"]
+    : [];
+
+  if (template === "beamer") {
+    return [
+      "\\documentclass{beamer}",
+      "\\usetheme{Madrid}",
+      bibliographyEnabled ? "\\usepackage[backend=biber]{biblatex}" : "",
+      bibliographyEnabled ? "\\addbibresource{references.bib}" : "",
+      "",
+      "\\title{TeXForge Presentation}",
+      "\\author{Author Name}",
+      "\\date{\\today}",
+      "",
+      "\\begin{document}",
+      "",
+      "\\begin{frame}",
+      "  \\titlepage",
+      "\\end{frame}",
+      "",
+      "\\begin{frame}{Introduction}",
+      "  Welcome to your new TeXForge project.",
+      "\\end{frame}",
+      ...bibliographyLines.map((line) =>
+        line.length > 0 ? `\\begin{frame}{References}\n  ${line}\n\\end{frame}` : line
+      ),
+      "",
+      "\\end{document}",
+      "",
+    ]
+      .filter((line, index, collection) => {
+        if (line !== "") {
+          return true;
+        }
+
+        return collection[index - 1] !== "";
+      })
+      .join("\n");
+  }
+
+  const documentClass = template === "report" ? "report" : "article";
+
+  return [
+    `\\documentclass{${documentClass}}`,
+    bibliographyEnabled ? "\\usepackage[backend=biber]{biblatex}" : "",
+    bibliographyEnabled ? "\\addbibresource{references.bib}" : "",
+    "",
+    "\\title{TeXForge Project}",
+    "\\author{Author Name}",
+    "\\date{\\today}",
+    "",
+    "\\begin{document}",
+    "\\maketitle",
+    "",
+    "Welcome to your new TeXForge project.",
+    ...bibliographyLines,
+    "",
+    "\\end{document}",
+    "",
+  ]
+    .filter((line, index, collection) => {
+      if (line !== "") {
+        return true;
+      }
+
+      return collection[index - 1] !== "";
+    })
+    .join("\n");
 }

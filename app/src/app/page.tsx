@@ -13,6 +13,7 @@ import CommandPalette from "@/components/CommandPalette";
 import Console from "@/components/Console";
 import Editor from "@/components/Editor";
 import PdfViewer from "@/components/PdfViewer";
+import ProjectSwitcher from "@/components/ProjectSwitcher";
 import Sidebar from "@/components/Sidebar";
 import Topbar from "@/components/Topbar";
 import {
@@ -220,6 +221,7 @@ function WorkspaceShell() {
   return (
     <div className="h-screen overflow-hidden bg-[var(--tf-page)] text-[var(--tf-text)]">
       <CommandPalette />
+      <ProjectSwitcher />
 
       <div className="relative flex h-full flex-col px-2 py-2 md:px-3 md:py-3">
         <div className="flex min-h-0 flex-1 flex-col overflow-hidden">

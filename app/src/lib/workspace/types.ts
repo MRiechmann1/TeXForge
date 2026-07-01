@@ -76,12 +76,38 @@ export type BibliographyIndex = {
   totalIssues: number;
 };
 
+export type WorkspaceEntryFileState = "invalid" | "missing" | "ready";
+
 export type WorkspaceProject = {
+  bibliographySources: string[];
+  entryFileState: WorkspaceEntryFileState;
   hasConfig: boolean;
+  hasGitRepository: boolean;
+  lastOpenedAt: string | null;
   mainFile: string | null;
   path: string;
   projectName: string;
 };
+
+export type MountedProjectsRoot = {
+  name: string;
+};
+
+export type ActiveWorkspace = {
+  path: string;
+};
+
+export type WorkspaceCatalog = {
+  activeWorkspace: ActiveWorkspace;
+  mountedProjectsRoot: MountedProjectsRoot;
+  projects: WorkspaceProject[];
+};
+
+export type WorkspaceProjectTemplate =
+  | "article"
+  | "beamer"
+  | "empty"
+  | "report";
 
 export type GitChangeKind =
   | "added"

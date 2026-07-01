@@ -15,6 +15,7 @@ import {
 import type {
   BibliographyEntry,
   WorkspaceSearchMatch,
+  WorkspaceProject,
 } from "@/lib/workspace/types";
 
 type PaletteItem = {
@@ -238,6 +239,29 @@ function createCitationMeta(entry: BibliographyEntry) {
   return `${author}, ${year}${venue} (${entry.path}:${entry.line})`;
 }
 
+function createWorkspaceMeta(workspace: WorkspaceProject) {
+  const metadata = [
+    workspace.path || "workspace root",
+    workspace.mainFile ? `main ${workspace.mainFile}` : "no main file",
+    workspace.hasGitRepository ? "git" : "no git",
+    `${workspace.bibliographySources.length} bib`,
+    workspace.entryFileState,
+  ];
+
+  if (workspace.lastOpenedAt) {
+    metadata.push(
+      `opened ${new Intl.DateTimeFormat(undefined, {
+        day: "2-digit",
+        hour: "2-digit",
+        minute: "2-digit",
+        month: "short",
+      }).format(new Date(workspace.lastOpenedAt))}`
+    );
+  }
+
+  return metadata.join(" • ");
+}
+
 function PaletteDialog({ mode }: { mode: CommandPaletteMode }) {
   const {
     activeFile,
@@ -259,9 +283,12 @@ function PaletteDialog({ mode }: { mode: CommandPaletteMode }) {
       commitGitChanges,
       createDirectory,
       createFile,
+      createWorkspaceProject,
+      importWorkspaceProject,
       fetchGitRepository,
       insertCitationKey,
       openCommandPalette,
+      openProjectSwitcher,
       openFile,
       openFileAtPosition,
       pullGitRepository,
@@ -377,6 +404,94 @@ function PaletteDialog({ mode }: { mode: CommandPaletteMode }) {
         searchText: "new directory folder",
         section: "Editor",
         shortcut: "New",
+      }),
+      createPaletteItem({
+        action: () => openProjectSwitcher(),
+        id: "command-open-project-switcher",
+        label: "Open project switcher",
+        meta: "Browse and manage local TeXForge projects",
+        priority: 52,
+        searchText: "projects workspace switcher create import rename archive",
+        section: "Workspace",
+        shortcut: "Projects",
+      }),
+      createPaletteItem({
+        action: () => {
+          const projectPath = window.prompt("New project path", "projects/new-paper");
+
+          if (!projectPath) {
+            return;
+          }
+
+          const projectName = window.prompt("Project name", "New Paper");
+          const templateInput = window.prompt(
+            "Template (empty, article, report, beamer)",
+            "article"
+          );
+
+          if (!templateInput) {
+            return;
+          }
+
+          const normalizedTemplate = templateInput.trim().toLowerCase();
+
+          if (
+            normalizedTemplate !== "empty" &&
+            normalizedTemplate !== "article" &&
+            normalizedTemplate !== "report" &&
+            normalizedTemplate !== "beamer"
+          ) {
+            window.alert(
+              "Template must be one of: empty, article, report, beamer."
+            );
+            return;
+          }
+
+          const template = normalizedTemplate as
+            | "article"
+            | "beamer"
+            | "empty"
+            | "report";
+
+          void createWorkspaceProject({
+            path: projectPath,
+            projectName: projectName ?? undefined,
+            template,
+          });
+        },
+        id: "command-create-project",
+        label: "Create project",
+        meta: "Create a new workspace project from a starter template",
+        priority: 36,
+        searchText: "new project workspace article report beamer template",
+        section: "Editor",
+        shortcut: "Project",
+      }),
+      createPaletteItem({
+        action: () => {
+          const projectPath = window.prompt(
+            "Existing project path",
+            "projects/existing-paper"
+          );
+
+          if (!projectPath) {
+            return;
+          }
+
+          const projectName = window.prompt("Project name override (optional)", "");
+
+          void importWorkspaceProject({
+            path: projectPath,
+            projectName: projectName?.trim() ? projectName : undefined,
+          });
+        },
+        id: "command-import-project",
+        label: "Import project",
+        meta: "Register an existing folder inside the mounted projects root",
+        priority: 35,
+        searchText: "import existing project folder workspace tex latex",
+        section: "Editor",
+        shortcut: "Import",
       }),
     ];
 
@@ -631,6 +746,8 @@ function PaletteDialog({ mode }: { mode: CommandPaletteMode }) {
     commitGitChanges,
     createDirectory,
     createFile,
+    createWorkspaceProject,
+    importWorkspaceProject,
     bibliography.totalEntries,
     fetchGitRepository,
     git.ahead,
@@ -641,6 +758,7 @@ function PaletteDialog({ mode }: { mode: CommandPaletteMode }) {
     git.stagedChanges.length,
     git.unstagedChanges.length,
     openCommandPalette,
+    openProjectSwitcher,
     openFile,
     project.config,
     project.configPath,
@@ -748,10 +866,15 @@ function PaletteDialog({ mode }: { mode: CommandPaletteMode }) {
         action: () => void switchWorkspace(workspace.path),
         id: `workspace-${workspace.path || "__root__"}`,
         label: workspace.projectName,
-        meta: workspace.path || "workspace root",
-        priority: workspace.hasConfig ? 8 : 0,
+        meta: createWorkspaceMeta(workspace),
+        priority:
+          (workspace.hasConfig ? 8 : 0) +
+          (workspace.entryFileState === "ready" ? 4 : 0) +
+          (workspace.hasGitRepository ? 2 : 0),
         searchText: `${workspace.projectName} ${workspace.path} ${
           workspace.mainFile ?? ""
+        } ${workspace.bibliographySources.join(" ")} ${workspace.entryFileState} ${
+          workspace.hasGitRepository ? "git repository" : "no git"
         }`,
         section: "Projects",
         shortcut: "Switch",

@@ -106,7 +106,22 @@ Steps:
 4. Group commands by context such as editor, preview, Git, and bibliography.
 5. Add extension points so future features can register commands cleanly.
 
-### 8. Infrastructure And Release
+### 8. Multi-Project Workspace Flow
+
+Goal: let TeXForge manage many local projects inside one mounted projects root while keeping one active project open at a time.
+
+Steps:
+
+1. Formalize the distinction between mounted projects root, discovered projects, and active workspace in the server and client types.
+2. Add project creation APIs for empty projects and starter templates such as article, report, and beamer.
+3. Add project import and registration flows for existing folders already present inside the mounted root.
+4. Expand workspace discovery to support richer metadata such as last opened time, detected Git repo, bibliography sources, and entry file health.
+5. Build a dedicated project switcher view with create, open, rename, and archive actions.
+6. Add startup behavior that reopens the last active project and falls back to a project picker when no valid project exists.
+7. Add safe project deletion and archive flows with explicit confirmation and filesystem guards.
+8. Add docs and Compose examples for changing the mounted projects root on the host machine.
+
+### 9. Infrastructure And Release
 
 Goal: make the project easy to run and contribute to.
 

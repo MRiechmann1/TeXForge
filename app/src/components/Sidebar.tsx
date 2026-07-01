@@ -25,6 +25,7 @@ import type {
   GitFileDiff,
   WorkspaceDirectory,
   WorkspaceFile,
+  WorkspaceProject,
 } from "@/lib/workspace/types";
 
 const EXPANDED_DIRECTORIES_STORAGE_KEY = "texforge.expanded-directories";
@@ -59,6 +60,35 @@ function formatBytes(size: number) {
   }
 
   return `${(size / (1024 * 1024)).toFixed(1)} MB`;
+}
+
+function formatProjectLastOpened(value: string | null) {
+  if (!value) {
+    return "Not opened yet";
+  }
+
+  return new Intl.DateTimeFormat(undefined, {
+    day: "2-digit",
+    hour: "2-digit",
+    minute: "2-digit",
+    month: "short",
+  }).format(new Date(value));
+}
+
+function createProjectStatusLabel(project: WorkspaceProject | null) {
+  if (!project) {
+    return "No project selected";
+  }
+
+  if (project.entryFileState === "ready") {
+    return "Entry file ready";
+  }
+
+  if (project.entryFileState === "invalid") {
+    return "Project config needs attention";
+  }
+
+  return "Entry file missing";
 }
 
 function buildTree(
@@ -568,6 +598,7 @@ export default function Sidebar() {
     git,
     gitDiff,
     generatedFiles,
+    mountedProjectsRoot,
     sourceFiles,
     workspacePath,
     workspaces,
@@ -577,6 +608,7 @@ export default function Sidebar() {
       commitGitChanges,
       createDirectory,
       createFile,
+      openProjectSwitcher,
       discardGitPaths,
       deleteEntry,
       fetchGitRepository,
@@ -620,6 +652,10 @@ export default function Sidebar() {
   const diagnosticSummaryMap = useMemo(
     () => createDiagnosticSummaryMap(directories, diagnostics),
     [diagnostics, directories]
+  );
+  const currentWorkspace = useMemo(
+    () => workspaces.find((workspace) => workspace.path === workspacePath) ?? null,
+    [workspacePath, workspaces]
   );
   const totalErrorCount = diagnostics.filter(
     (diagnostic) => diagnostic.severity === "error"
@@ -827,11 +863,19 @@ export default function Sidebar() {
               Explorer
             </div>
             <div className="mt-0.5 truncate text-[13px] font-medium text-[var(--tf-text)]">
-              {workspacePath || "workspace root"}
+              {workspacePath || mountedProjectsRoot.name}
             </div>
           </div>
 
           <div className="flex shrink-0 gap-1">
+            <button
+              type="button"
+              onClick={openProjectSwitcher}
+              className="flex h-7 items-center justify-center rounded-lg border border-[var(--tf-border)] bg-white/[0.03] px-2 text-[10px] font-medium uppercase tracking-[0.14em] text-[var(--tf-text)] transition hover:border-[var(--tf-border-strong)] hover:bg-white/[0.06]"
+              title="Open project switcher"
+            >
+              Projects
+            </button>
             <button
               type="button"
               onClick={() => promptForFile()}
@@ -866,6 +910,33 @@ export default function Sidebar() {
             </option>
           ))}
         </select>
+        <div className="mt-2 space-y-1.5 rounded-[10px] border border-[var(--tf-border)] bg-white/[0.02] px-2 py-2">
+          <div className="flex flex-wrap items-center gap-1 text-[9px] uppercase tracking-[0.14em] text-[var(--tf-text-muted)]">
+            <span
+              className={`rounded-full border px-1.5 py-0.5 ${
+                currentWorkspace?.entryFileState === "ready"
+                  ? "border-[rgba(104,184,132,0.22)] bg-[rgba(104,184,132,0.08)] text-[#b9e6c6]"
+                  : currentWorkspace?.entryFileState === "invalid"
+                    ? "border-[rgba(231,145,58,0.24)] bg-[rgba(231,145,58,0.1)] text-[#f3bf80]"
+                    : "border-[rgba(235,96,91,0.22)] bg-[rgba(235,96,91,0.08)] text-[#f1a29d]"
+              }`}
+            >
+              {createProjectStatusLabel(currentWorkspace)}
+            </span>
+            <span className="rounded-full border border-[var(--tf-border)] bg-white/[0.03] px-1.5 py-0.5">
+              {currentWorkspace?.hasGitRepository ? "Git repo" : "No Git"}
+            </span>
+            <span className="rounded-full border border-[var(--tf-border)] bg-white/[0.03] px-1.5 py-0.5">
+              {currentWorkspace?.bibliographySources.length ?? 0} bib
+            </span>
+          </div>
+          <div className="text-[10px] leading-4 text-[var(--tf-text-soft)]">
+            Main file: {currentWorkspace?.mainFile ?? "not configured"}
+          </div>
+          <div className="truncate text-[10px] leading-4 text-[var(--tf-text-muted)]">
+            Last opened: {formatProjectLastOpened(currentWorkspace?.lastOpenedAt ?? null)}
+          </div>
+        </div>
       </div>
 
       <div className="flex min-h-0 flex-1 flex-col px-2 py-2">

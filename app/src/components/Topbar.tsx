@@ -27,7 +27,13 @@ export default function Topbar() {
     isSaving,
     project,
     workspacePath,
-    actions: { cancelCompile, compileProject, openCommandPalette, saveActiveFile },
+    actions: {
+      cancelCompile,
+      compileProject,
+      openCommandPalette,
+      openProjectSwitcher,
+      saveActiveFile,
+    },
   } = useWorkspace();
 
   return (
@@ -75,6 +81,14 @@ export default function Topbar() {
             }`}
           >
             {compileState === "running" ? "Cancel" : "Compile PDF"}
+          </button>
+
+          <button
+            type="button"
+            onClick={openProjectSwitcher}
+            className="rounded-lg border border-[var(--tf-border)] bg-white/[0.03] px-3 py-1 text-xs font-medium text-[var(--tf-text)] transition hover:border-[var(--tf-border-strong)] hover:bg-white/[0.06]"
+          >
+            Projects
           </button>
 
           <button

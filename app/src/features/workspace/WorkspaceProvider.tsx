@@ -17,6 +17,8 @@ import {
   type TexforgeConfig,
 } from "@/lib/project/config";
 import type {
+  MountedProjectsRoot,
+  WorkspaceCatalog,
   BibliographyIndex,
   CompileDiagnostic,
   GitDiffScope,
@@ -67,11 +69,6 @@ type ProjectConfigState = {
   exists: boolean;
 };
 
-type WorkspaceCatalogState = {
-  currentWorkspacePath: string;
-  workspaces: WorkspaceProject[];
-};
-
 type WorkspaceContextValue = {
   activeFile: string;
   autoCompileEnabled: boolean;
@@ -105,11 +102,13 @@ type WorkspaceContextValue = {
   previewPdfFile: string;
   recentWorkspaces: WorkspaceProject[];
   sourceFiles: WorkspaceFile[];
+  mountedProjectsRoot: MountedProjectsRoot;
   workspacePath: string;
   workspaces: WorkspaceProject[];
   ui: {
     commandPaletteOpen: boolean;
     commandPaletteMode: CommandPaletteMode;
+    projectSwitcherOpen: boolean;
     pendingCitationInsert: CitationInsertRequest | null;
     editorJumpTarget: EditorJumpTarget | null;
     isCompactLayout: boolean;
@@ -124,16 +123,32 @@ type WorkspaceContextValue = {
     clearPreviewJumpTarget: () => void;
     closeActiveFile: (filePath: string) => Promise<void>;
     closeCommandPalette: () => void;
+    closeProjectSwitcher: () => void;
     compileProject: () => Promise<void>;
     commitGitChanges: (message: string) => Promise<boolean>;
     createDirectory: (directoryPath: string) => Promise<boolean>;
     createFile: (filePath: string, initialContent?: string) => Promise<boolean>;
+    createWorkspaceProject: (input: {
+      path: string;
+      projectName?: string;
+      template: "article" | "beamer" | "empty" | "report";
+    }) => Promise<boolean>;
+    importWorkspaceProject: (input: {
+      path: string;
+      projectName?: string;
+    }) => Promise<boolean>;
+    archiveWorkspaceProject: (workspacePath: string) => Promise<boolean>;
+    deleteWorkspaceProject: (
+      workspacePath: string,
+      confirmationPath: string
+    ) => Promise<boolean>;
     checkoutGitReference: (reference: string) => Promise<boolean>;
     discardGitPaths: (paths: string[]) => Promise<boolean>;
     deleteEntry: (entryPath: string) => Promise<boolean>;
     fetchGitRepository: () => Promise<boolean>;
     insertCitationKey: (citationKey: string) => boolean;
     openCommandPalette: (mode?: CommandPaletteMode) => void;
+    openProjectSwitcher: () => void;
     openFile: (filePath: string) => Promise<void>;
     openFileAtPosition: (
       filePath: string,
@@ -146,7 +161,11 @@ type WorkspaceContextValue = {
     refreshGitDiff: () => Promise<boolean>;
     refreshGitRepository: () => Promise<GitRepositoryState>;
     refreshProjectConfig: () => Promise<ProjectConfigState>;
-    refreshWorkspaces: () => Promise<WorkspaceCatalogState>;
+    refreshWorkspaces: () => Promise<WorkspaceCatalog>;
+    renameWorkspaceProject: (
+      workspacePath: string,
+      nextWorkspacePath: string
+    ) => Promise<boolean>;
     renameEntry: (entryPath: string, nextPath: string) => Promise<boolean>;
     revealPreviewPositionInSource: (location: {
       page: number;
@@ -168,6 +187,7 @@ type WorkspaceContextValue = {
     switchWorkspace: (workspacePath: string) => Promise<boolean>;
     setContent: (value: string) => void;
     toggleCommandPalette: () => void;
+    toggleProjectSwitcher: () => void;
     unstageGitPaths: (paths: string[]) => Promise<boolean>;
   };
 };
@@ -204,8 +224,7 @@ type BibliographyResponse = {
 };
 
 type WorkspaceCatalogResponse = {
-  currentWorkspacePath?: string;
-  workspaces?: WorkspaceProject[];
+  catalog?: WorkspaceCatalog;
 };
 
 type MutationResponse = {
@@ -261,6 +280,9 @@ const DEFAULT_PROJECT_CONFIG: ProjectConfigState = {
   configPath: "texforge.json",
   exists: false,
 };
+const DEFAULT_MOUNTED_PROJECTS_ROOT: MountedProjectsRoot = {
+  name: "workspace",
+};
 const DEFAULT_GIT_STATE: GitRepositoryState = {
   ahead: 0,
   behind: 0,
@@ -284,6 +306,110 @@ const DEFAULT_BIBLIOGRAPHY_INDEX: BibliographyIndex = {
   totalIssues: 0,
 };
 
+function parseWorkspaceProject(value: unknown): WorkspaceProject | null {
+  if (typeof value !== "object" || value === null) {
+    return null;
+  }
+
+  const entry = value as Record<string, unknown>;
+
+  if (
+    typeof entry.path !== "string" ||
+    typeof entry.projectName !== "string" ||
+    typeof entry.hasConfig !== "boolean"
+  ) {
+    return null;
+  }
+
+  return {
+    bibliographySources: Array.isArray(entry.bibliographySources)
+      ? entry.bibliographySources.filter(
+          (source): source is string => typeof source === "string"
+        )
+      : [],
+    entryFileState:
+      entry.entryFileState === "invalid" ||
+      entry.entryFileState === "missing" ||
+      entry.entryFileState === "ready"
+        ? entry.entryFileState
+        : "missing",
+    hasConfig: entry.hasConfig,
+    hasGitRepository: entry.hasGitRepository === true,
+    lastOpenedAt:
+      typeof entry.lastOpenedAt === "string" ? entry.lastOpenedAt : null,
+    mainFile: typeof entry.mainFile === "string" ? entry.mainFile : null,
+    path: entry.path,
+    projectName: entry.projectName,
+  };
+}
+
+function parseWorkspaceCatalog(value: unknown): WorkspaceCatalog {
+  if (typeof value !== "object" || value === null) {
+    return {
+      activeWorkspace: { path: "" },
+      mountedProjectsRoot: DEFAULT_MOUNTED_PROJECTS_ROOT,
+      projects: [],
+    };
+  }
+
+  const entry = value as Record<string, unknown>;
+  const activeWorkspace =
+    typeof entry.activeWorkspace === "object" && entry.activeWorkspace !== null
+      ? (entry.activeWorkspace as Record<string, unknown>)
+      : null;
+  const mountedProjectsRoot =
+    typeof entry.mountedProjectsRoot === "object" &&
+    entry.mountedProjectsRoot !== null
+      ? (entry.mountedProjectsRoot as Record<string, unknown>)
+      : null;
+
+  if (
+    !activeWorkspace ||
+    typeof activeWorkspace.path !== "string" ||
+    !mountedProjectsRoot ||
+    typeof mountedProjectsRoot.name !== "string" ||
+    !Array.isArray(entry.projects)
+  ) {
+    return {
+      activeWorkspace: { path: "" },
+      mountedProjectsRoot: DEFAULT_MOUNTED_PROJECTS_ROOT,
+      projects: [],
+    };
+  }
+
+  return {
+    activeWorkspace: {
+      path: activeWorkspace.path,
+    },
+    mountedProjectsRoot: {
+      name: mountedProjectsRoot.name,
+    },
+    projects: entry.projects
+      .map((workspace) => parseWorkspaceProject(workspace))
+      .filter((workspace): workspace is WorkspaceProject => workspace !== null),
+  };
+}
+
+function findWorkspaceProject(
+  catalog: WorkspaceCatalog,
+  workspacePath: string
+) {
+  return catalog.projects.find((workspace) => workspace.path === workspacePath) ?? null;
+}
+
+function shouldAutoOpenProjectSwitcher(catalog: WorkspaceCatalog) {
+  const activeWorkspace = findWorkspaceProject(
+    catalog,
+    catalog.activeWorkspace.path
+  );
+
+  if (!activeWorkspace) {
+    return true;
+  }
+
+  return activeWorkspace.entryFileState !== "ready";
+}
+
 function readStoredRecentWorkspaces() {
   if (typeof window === "undefined") {
     return [] as WorkspaceProject[];
@@ -303,24 +429,8 @@ function readStoredRecentWorkspaces() {
     }
 
     return parsedValue
-      .filter((entry): entry is WorkspaceProject => {
-        return (
-          typeof entry === "object" &&
-          entry !== null &&
-          "path" in entry &&
-          typeof entry.path === "string" &&
-          "projectName" in entry &&
-          typeof entry.projectName === "string" &&
-          "hasConfig" in entry &&
-          typeof entry.hasConfig === "boolean"
-        );
-      })
-      .map((entry) => ({
-        hasConfig: entry.hasConfig,
-        mainFile: typeof entry.mainFile === "string" ? entry.mainFile : null,
-        path: entry.path,
-        projectName: entry.projectName,
-      }));
+      .map((entry) => parseWorkspaceProject(entry))
+      .filter((entry): entry is WorkspaceProject => entry !== null);
   } catch {
     return [];
   }
@@ -474,6 +584,9 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
   const [previewPdfFile, setPreviewPdfFile] = useState(
     DEFAULT_PROJECT_CONFIG.config.build.pdfFile
   );
+  const [mountedProjectsRoot, setMountedProjectsRoot] = useState<MountedProjectsRoot>(
+    DEFAULT_MOUNTED_PROJECTS_ROOT
+  );
   const [project, setProject] = useState<ProjectConfigState>(
     DEFAULT_PROJECT_CONFIG
   );
@@ -494,6 +607,7 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
   const [commandPaletteOpen, setCommandPaletteOpen] = useState(false);
   const [commandPaletteMode, setCommandPaletteMode] =
     useState<CommandPaletteMode>("all");
+  const [projectSwitcherOpen, setProjectSwitcherOpen] = useState(false);
   const [pendingCitationInsert, setPendingCitationInsert] =
     useState<CitationInsertRequest | null>(null);
   const [editorJumpTarget, setEditorJumpTarget] =
@@ -586,19 +700,13 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
     try {
       const response = await fetch("/api/workspace", { cache: "no-store" });
       const data = await readJsonOrThrow<WorkspaceCatalogResponse>(response);
-      const nextWorkspaces = Array.isArray(data.workspaces) ? data.workspaces : [];
-      const currentWorkspacePath =
-        typeof data.currentWorkspacePath === "string"
-          ? data.currentWorkspacePath
-          : "";
+      const nextCatalog = parseWorkspaceCatalog(data.catalog);
 
-      setWorkspacePath(currentWorkspacePath);
-      setWorkspaces(nextWorkspaces);
+      setWorkspacePath(nextCatalog.activeWorkspace.path);
+      setMountedProjectsRoot(nextCatalog.mountedProjectsRoot);
+      setWorkspaces(nextCatalog.projects);
 
-      return {
-        currentWorkspacePath,
-        workspaces: nextWorkspaces,
-      };
+      return nextCatalog;
     } catch (error) {
       setLog(
         error instanceof Error
@@ -607,8 +715,11 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
       );
 
       return {
-        currentWorkspacePath: workspacePath,
-        workspaces,
+        activeWorkspace: {
+          path: workspacePath,
+        },
+        mountedProjectsRoot,
+        projects: workspaces,
       };
     }
   }
@@ -1065,13 +1176,13 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
   }
 
   async function loadCurrentWorkspace(
-    workspaceCatalog?: WorkspaceCatalogState
+    workspaceCatalog?: WorkspaceCatalog
   ) {
     const nextProject = await refreshProjectConfig();
     const nextEntries = await refreshFiles();
     const currentWorkspace =
-      workspaceCatalog?.workspaces.find(
-        (workspace) => workspace.path === workspaceCatalog.currentWorkspacePath
+      workspaceCatalog?.projects.find(
+        (workspace) => workspace.path === workspaceCatalog.activeWorkspace.path
       ) ??
       workspaces.find((workspace) => workspace.path === workspacePath) ??
       null;
@@ -1128,22 +1239,265 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
         body: JSON.stringify({ path: normalizedWorkspacePath }),
       });
       const data = await readJsonOrThrow<WorkspaceCatalogResponse>(response);
-      const workspaceCatalog = {
-        currentWorkspacePath:
-          typeof data.currentWorkspacePath === "string"
-            ? data.currentWorkspacePath
-            : "",
-        workspaces: Array.isArray(data.workspaces) ? data.workspaces : [],
-      };
+      const workspaceCatalog = parseWorkspaceCatalog(data.catalog);
 
-      setWorkspacePath(workspaceCatalog.currentWorkspacePath);
-      setWorkspaces(workspaceCatalog.workspaces);
+      setWorkspacePath(workspaceCatalog.activeWorkspace.path);
+      setMountedProjectsRoot(workspaceCatalog.mountedProjectsRoot);
+      setWorkspaces(workspaceCatalog.projects);
+      setProjectSwitcherOpen(false);
       resetWorkspaceView();
       await loadCurrentWorkspace(workspaceCatalog);
       return true;
     } catch (error) {
       setLog(
         error instanceof Error ? error.message : "Unable to switch workspace."
+      );
+      return false;
+    }
+  }
+
+  async function createWorkspaceProject(input: {
+    path: string;
+    projectName?: string;
+    template: "article" | "beamer" | "empty" | "report";
+  }) {
+    const normalizedWorkspacePath = normalizeClientPath(input.path);
+
+    if (!normalizedWorkspacePath) {
+      setLog("A project path is required.");
+      return false;
+    }
+
+    if (
+      dirtyOpenFiles.length > 0 &&
+      !window.confirm("Create and switch projects, discarding unsaved tab changes?")
+    ) {
+      return false;
+    }
+
+    try {
+      const response = await fetch("/api/workspace", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          action: "create",
+          path: normalizedWorkspacePath,
+          projectName: input.projectName,
+          template: input.template,
+        }),
+      });
+      const data = await readJsonOrThrow<WorkspaceCatalogResponse>(response);
+      const workspaceCatalog = parseWorkspaceCatalog(data.catalog);
+
+      setWorkspacePath(workspaceCatalog.activeWorkspace.path);
+      setMountedProjectsRoot(workspaceCatalog.mountedProjectsRoot);
+      setWorkspaces(workspaceCatalog.projects);
+      setProjectSwitcherOpen(false);
+      resetWorkspaceView();
+      await loadCurrentWorkspace(workspaceCatalog);
+      setLog(`Created project ${workspaceCatalog.activeWorkspace.path}.`);
+      return true;
+    } catch (error) {
+      setLog(
+        error instanceof Error ? error.message : "Unable to create the project."
+      );
+      return false;
+    }
+  }
+
+  async function importWorkspaceProject(input: {
+    path: string;
+    projectName?: string;
+  }) {
+    const normalizedWorkspacePath = normalizeClientPath(input.path);
+
+    if (!normalizedWorkspacePath) {
+      setLog("A project path is required.");
+      return false;
+    }
+
+    if (
+      dirtyOpenFiles.length > 0 &&
+      !window.confirm("Import and switch projects, discarding unsaved tab changes?")
+    ) {
+      return false;
+    }
+
+    try {
+      const response = await fetch("/api/workspace", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          action: "import",
+          path: normalizedWorkspacePath,
+          projectName: input.projectName,
+        }),
+      });
+      const data = await readJsonOrThrow<WorkspaceCatalogResponse>(response);
+      const workspaceCatalog = parseWorkspaceCatalog(data.catalog);
+
+      setWorkspacePath(workspaceCatalog.activeWorkspace.path);
+      setMountedProjectsRoot(workspaceCatalog.mountedProjectsRoot);
+      setWorkspaces(workspaceCatalog.projects);
+      setProjectSwitcherOpen(false);
+      resetWorkspaceView();
+      await loadCurrentWorkspace(workspaceCatalog);
+      setLog(`Imported project ${workspaceCatalog.activeWorkspace.path}.`);
+      return true;
+    } catch (error) {
+      setLog(
+        error instanceof Error ? error.message : "Unable to import the project."
+      );
+      return false;
+    }
+  }
+
+  async function renameWorkspaceProject(
+    currentWorkspacePath: string,
+    nextWorkspacePath: string
+  ) {
+    const normalizedCurrentPath = normalizeClientPath(currentWorkspacePath);
+    const normalizedNextPath = normalizeClientPath(nextWorkspacePath);
+
+    if (!normalizedCurrentPath || !normalizedNextPath) {
+      setLog("Both the current project path and the new project path are required.");
+      return false;
+    }
+
+    if (
+      normalizedCurrentPath === workspacePath &&
+      dirtyOpenFiles.length > 0 &&
+      !window.confirm("Rename the active project and discard unsaved tab changes?")
+    ) {
+      return false;
+    }
+
+    try {
+      const response = await fetch("/api/workspace", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          action: "rename",
+          nextPath: normalizedNextPath,
+          path: normalizedCurrentPath,
+        }),
+      });
+      const data = await readJsonOrThrow<WorkspaceCatalogResponse>(response);
+      const workspaceCatalog = parseWorkspaceCatalog(data.catalog);
+
+      setWorkspacePath(workspaceCatalog.activeWorkspace.path);
+      setMountedProjectsRoot(workspaceCatalog.mountedProjectsRoot);
+      setWorkspaces(workspaceCatalog.projects);
+
+      if (normalizedCurrentPath === workspacePath) {
+        resetWorkspaceView();
+        await loadCurrentWorkspace(workspaceCatalog);
+      }
+
+      setLog(`Renamed project to ${normalizedNextPath}.`);
+      return true;
+    } catch (error) {
+      setLog(
+        error instanceof Error ? error.message : "Unable to rename the project."
+      );
+      return false;
+    }
+  }
+
+  async function archiveWorkspaceProject(targetWorkspacePath: string) {
+    const normalizedWorkspacePath = normalizeClientPath(targetWorkspacePath);
+
+    if (!normalizedWorkspacePath) {
+      setLog("A project path is required.");
+      return false;
+    }
+
+    if (
+      normalizedWorkspacePath === workspacePath &&
+      dirtyOpenFiles.length > 0 &&
+      !window.confirm("Archive the active project and discard unsaved tab changes?")
+    ) {
+      return false;
+    }
+
+    try {
+      const response = await fetch("/api/workspace", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          action: "archive",
+          path: normalizedWorkspacePath,
+        }),
+      });
+      const data = await readJsonOrThrow<WorkspaceCatalogResponse>(response);
+      const workspaceCatalog = parseWorkspaceCatalog(data.catalog);
+
+      setWorkspacePath(workspaceCatalog.activeWorkspace.path);
+      setMountedProjectsRoot(workspaceCatalog.mountedProjectsRoot);
+      setWorkspaces(workspaceCatalog.projects);
+
+      if (normalizedWorkspacePath === workspacePath) {
+        resetWorkspaceView();
+        await loadCurrentWorkspace(workspaceCatalog);
+      }
+
+      setLog(`Archived project ${normalizedWorkspacePath}.`);
+      return true;
+    } catch (error) {
+      setLog(
+        error instanceof Error ? error.message : "Unable to archive the project."
+      );
+      return false;
+    }
+  }
+
+  async function deleteWorkspaceProject(
+    targetWorkspacePath: string,
+    confirmationPath: string
+  ) {
+    const normalizedWorkspacePath = normalizeClientPath(targetWorkspacePath);
+    const normalizedConfirmationPath = normalizeClientPath(confirmationPath);
+
+    if (!normalizedWorkspacePath || !normalizedConfirmationPath) {
+      setLog("A project path and confirmation path are required.");
+      return false;
+    }
+
+    if (
+      normalizedWorkspacePath === workspacePath &&
+      dirtyOpenFiles.length > 0 &&
+      !window.confirm("Delete the active project and discard unsaved tab changes?")
+    ) {
+      return false;
+    }
+
+    try {
+      const response = await fetch("/api/workspace", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          action: "delete",
+          confirmationPath: normalizedConfirmationPath,
+          path: normalizedWorkspacePath,
+        }),
+      });
+      const data = await readJsonOrThrow<WorkspaceCatalogResponse>(response);
+      const workspaceCatalog = parseWorkspaceCatalog(data.catalog);
+
+      setWorkspacePath(workspaceCatalog.activeWorkspace.path);
+      setMountedProjectsRoot(workspaceCatalog.mountedProjectsRoot);
+      setWorkspaces(workspaceCatalog.projects);
+
+      if (normalizedWorkspacePath === workspacePath) {
+        resetWorkspaceView();
+        await loadCurrentWorkspace(workspaceCatalog);
+      }
+
+      setLog(`Deleted project ${normalizedWorkspacePath}.`);
+      return true;
+    } catch (error) {
+      setLog(
+        error instanceof Error ? error.message : "Unable to delete the project."
       );
       return false;
     }
@@ -1875,6 +2229,7 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
       setAutoCompileEnabledState(readStoredAutoCompilePreference());
       setRecentWorkspacesState(readStoredRecentWorkspaces());
       const workspaceCatalog = await refreshWorkspaces();
+      setProjectSwitcherOpen(shouldAutoOpenProjectSwitcher(workspaceCatalog));
       await loadCurrentWorkspace(workspaceCatalog);
     })();
   });
@@ -1939,6 +2294,7 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
     lastSavedAt,
     lastSavedLabel: formatTimestamp(lastSavedAt),
     log,
+    mountedProjectsRoot,
     openFiles,
     pdfVersion,
     project,
@@ -1950,6 +2306,7 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
     ui: {
     commandPaletteOpen,
     commandPaletteMode,
+    projectSwitcherOpen,
     pendingCitationInsert,
     editorJumpTarget,
       isCompactLayout,
@@ -1972,10 +2329,15 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
         setCommandPaletteOpen(false);
         setCommandPaletteMode("all");
       },
+      closeProjectSwitcher: () => setProjectSwitcherOpen(false),
       compileProject,
       commitGitChanges,
       createDirectory,
       createFile,
+      createWorkspaceProject,
+      importWorkspaceProject,
+      archiveWorkspaceProject,
+      deleteWorkspaceProject,
       discardGitPaths,
       deleteEntry,
       fetchGitRepository,
@@ -1984,6 +2346,7 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
         setCommandPaletteMode(mode);
         setCommandPaletteOpen(true);
       },
+      openProjectSwitcher: () => setProjectSwitcherOpen(true),
       openFile,
       openFileAtPosition,
       pullGitRepository,
@@ -1994,6 +2357,7 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
       refreshGitRepository,
       refreshProjectConfig,
       refreshWorkspaces,
+      renameWorkspaceProject,
       renameEntry,
       revealPreviewPositionInSource,
       revealSourceInPreview,
@@ -2010,6 +2374,8 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
         setCommandPaletteMode("all");
         setCommandPaletteOpen((currentValue) => !currentValue);
       },
+      toggleProjectSwitcher: () =>
+        setProjectSwitcherOpen((currentValue) => !currentValue),
       unstageGitPaths,
     },
   };
