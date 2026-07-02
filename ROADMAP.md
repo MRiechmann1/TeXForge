@@ -152,3 +152,4 @@ If you want the fastest path from "better-looking demo" to "credible alpha", bui
 5. Export as md
 6. load from git repo (online)
 7. Git problem -> user muss angegeben sein
+8. Next: Import von zip file (template) und dann git

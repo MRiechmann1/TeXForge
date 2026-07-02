@@ -11,7 +11,7 @@ import {
   Upload,
   X,
 } from "lucide-react";
-import { useMemo, useState } from "react";
+import { useMemo, useState, type FormEvent } from "react";
 
 import { useWorkspace } from "@/features/workspace/WorkspaceProvider";
 import type { WorkspaceProject } from "@/lib/workspace/types";
@@ -59,31 +59,6 @@ function sortProjects(projects: WorkspaceProject[]) {
   });
 }
 
-function promptForProjectTemplate() {
-  const templateInput = window.prompt(
-    "Template (empty, article, report, beamer)",
-    "article"
-  );
-
-  if (!templateInput) {
-    return null;
-  }
-
-  const normalizedTemplate = templateInput.trim().toLowerCase();
-
-  if (
-    normalizedTemplate !== "empty" &&
-    normalizedTemplate !== "article" &&
-    normalizedTemplate !== "report" &&
-    normalizedTemplate !== "beamer"
-  ) {
-    window.alert("Template must be one of: empty, article, report, beamer.");
-    return null;
-  }
-
-  return normalizedTemplate as "article" | "beamer" | "empty" | "report";
-}
-
 export default function ProjectSwitcher() {
   const {
     mountedProjectsRoot,
@@ -98,10 +73,18 @@ export default function ProjectSwitcher() {
       deleteWorkspaceProject,
       importWorkspaceProject,
       renameWorkspaceProject,
+      requestConfirmation,
+      requestTextInput,
       switchWorkspace,
     },
   } = useWorkspace();
   const [query, setQuery] = useState("");
+  const [createFormOpen, setCreateFormOpen] = useState(false);
+  const [createProjectPath, setCreateProjectPath] = useState("projects/new-paper");
+  const [createProjectName, setCreateProjectName] = useState("New Paper");
+  const [createProjectTemplate, setCreateProjectTemplate] = useState<
+    "article" | "beamer" | "empty" | "report"
+  >("article");
 
   const normalizedQuery = query.trim().toLowerCase();
   const sortedProjects = useMemo(() => sortProjects(workspaces), [workspaces]);
@@ -123,35 +106,32 @@ export default function ProjectSwitcher() {
     return null;
   }
 
-  function createProject() {
-    const projectPath = window.prompt("New project path", "projects/new-paper");
-
-    if (!projectPath) {
-      return;
-    }
-
-    const projectName = window.prompt("Project name", "New Paper");
-    const template = promptForProjectTemplate();
-
-    if (!template) {
-      return;
-    }
-
+  function createProject(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
     void createWorkspaceProject({
-      path: projectPath,
-      projectName: projectName ?? undefined,
-      template,
+      path: createProjectPath,
+      projectName: createProjectName.trim() || undefined,
+      template: createProjectTemplate,
     });
+    setCreateFormOpen(false);
   }
 
-  function importProject() {
-    const projectPath = window.prompt("Existing project path", "projects/existing-paper");
+  async function importProject() {
+    const projectPath = await requestTextInput({
+      confirmLabel: "Next",
+      defaultValue: "projects/existing-paper",
+      title: "Existing project path",
+    });
 
     if (!projectPath) {
       return;
     }
 
-    const projectName = window.prompt("Project name override (optional)", "");
+    const projectName = await requestTextInput({
+      confirmLabel: "Import",
+      defaultValue: "",
+      title: "Project name override",
+    });
 
     void importWorkspaceProject({
       path: projectPath,
@@ -159,8 +139,12 @@ export default function ProjectSwitcher() {
     });
   }
 
-  function renameProject(project: WorkspaceProject) {
-    const nextPath = window.prompt("Rename project path", project.path);
+  async function renameProject(project: WorkspaceProject) {
+    const nextPath = await requestTextInput({
+      confirmLabel: "Rename",
+      defaultValue: project.path,
+      title: "Rename project path",
+    });
 
     if (!nextPath || nextPath === project.path) {
       return;
@@ -169,33 +153,39 @@ export default function ProjectSwitcher() {
     void renameWorkspaceProject(project.path, nextPath);
   }
 
-  function archiveProject(project: WorkspaceProject) {
-    if (
-      !window.confirm(
-        `Archive ${project.projectName}?\n\nThis moves it into the hidden archive area so it can be recovered later.`
-      )
-    ) {
+  async function archiveProject(project: WorkspaceProject) {
+    const confirmed = await requestConfirmation({
+      confirmLabel: "Archive",
+      message: "This moves it into the hidden archive area so it can be recovered later.",
+      title: `Archive ${project.projectName}?`,
+    });
+
+    if (!confirmed) {
       return;
     }
 
     void archiveWorkspaceProject(project.path);
   }
 
-  function deleteProject(project: WorkspaceProject) {
-    const confirmationPath = window.prompt(
-      `Type the full project path to permanently delete it:\n\n${project.path}`,
-      ""
-    );
+  async function deleteProject(project: WorkspaceProject) {
+    const confirmationPath = await requestTextInput({
+      confirmLabel: "Next",
+      message: `Type the full project path to permanently delete it: ${project.path}`,
+      title: "Confirm project path",
+    });
 
     if (!confirmationPath) {
       return;
     }
 
-    if (
-      !window.confirm(
-        `Permanently delete ${project.projectName}?\n\nThis removes the project folder from disk and cannot be undone by TeXForge.`
-      )
-    ) {
+    const confirmed = await requestConfirmation({
+      confirmLabel: "Delete",
+      danger: true,
+      message: "This removes the project folder from disk and cannot be undone by TeXForge.",
+      title: `Permanently delete ${project.projectName}?`,
+    });
+
+    if (!confirmed) {
       return;
     }
 
@@ -222,7 +212,7 @@ export default function ProjectSwitcher() {
             <div className="flex shrink-0 flex-wrap items-center gap-2">
               <button
                 type="button"
-                onClick={createProject}
+                onClick={() => setCreateFormOpen((currentValue) => !currentValue)}
                 className="inline-flex items-center gap-1.5 rounded-lg bg-[var(--tf-accent)] px-3 py-1.5 text-xs font-semibold text-[var(--tf-accent-ink)] transition hover:brightness-105"
               >
                 <Plus className="h-3.5 w-3.5" />
@@ -246,6 +236,62 @@ export default function ProjectSwitcher() {
               </button>
             </div>
           </div>
+
+          {createFormOpen ? (
+            <form
+              onSubmit={createProject}
+              className="mt-4 grid gap-2 rounded-[14px] border border-[var(--tf-border)] bg-[var(--tf-surface)] p-3 md:grid-cols-[1fr_1fr_auto_auto]"
+            >
+              <label className="grid gap-1 text-[10px] uppercase tracking-[0.14em] text-[var(--tf-text-muted)]">
+                Path
+                <input
+                  value={createProjectPath}
+                  onChange={(event) => setCreateProjectPath(event.target.value)}
+                  className="rounded-lg border border-[var(--tf-border)] bg-[rgba(9,12,18,0.72)] px-2 py-1.5 text-sm normal-case tracking-normal text-[var(--tf-text)] outline-none focus:border-[var(--tf-border-strong)]"
+                />
+              </label>
+              <label className="grid gap-1 text-[10px] uppercase tracking-[0.14em] text-[var(--tf-text-muted)]">
+                Name
+                <input
+                  value={createProjectName}
+                  onChange={(event) => setCreateProjectName(event.target.value)}
+                  className="rounded-lg border border-[var(--tf-border)] bg-[rgba(9,12,18,0.72)] px-2 py-1.5 text-sm normal-case tracking-normal text-[var(--tf-text)] outline-none focus:border-[var(--tf-border-strong)]"
+                />
+              </label>
+              <label className="grid gap-1 text-[10px] uppercase tracking-[0.14em] text-[var(--tf-text-muted)]">
+                Template
+                <select
+                  value={createProjectTemplate}
+                  onChange={(event) =>
+                    setCreateProjectTemplate(
+                      event.target.value as "article" | "beamer" | "empty" | "report"
+                    )
+                  }
+                  className="rounded-lg border border-[var(--tf-border)] bg-[rgba(9,12,18,0.72)] px-2 py-1.5 text-sm normal-case tracking-normal text-[var(--tf-text)] outline-none focus:border-[var(--tf-border-strong)]"
+                >
+                  <option value="article">Article</option>
+                  <option value="report">Report</option>
+                  <option value="beamer">Beamer</option>
+                  <option value="empty">Empty</option>
+                </select>
+              </label>
+              <div className="flex items-end gap-2">
+                <button
+                  type="submit"
+                  className="rounded-lg bg-[var(--tf-accent)] px-3 py-1.5 text-xs font-semibold text-[var(--tf-accent-ink)] transition hover:brightness-105"
+                >
+                  Create
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setCreateFormOpen(false)}
+                  className="rounded-lg border border-[var(--tf-border)] bg-white/[0.03] px-3 py-1.5 text-xs font-medium text-[var(--tf-text)] transition hover:border-[var(--tf-border-strong)] hover:bg-white/[0.06]"
+                >
+                  Cancel
+                </button>
+              </div>
+            </form>
+          ) : null}
 
           <div className="mt-4 flex flex-col gap-3 lg:flex-row lg:items-center lg:justify-between">
             <label className="flex min-w-0 flex-1 items-center gap-2 rounded-[16px] border border-[var(--tf-border)] bg-[var(--tf-surface)] px-3 py-2">

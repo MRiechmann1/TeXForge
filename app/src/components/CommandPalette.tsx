@@ -293,6 +293,8 @@ function PaletteDialog({ mode }: { mode: CommandPaletteMode }) {
       openFileAtPosition,
       pullGitRepository,
       pushGitRepository,
+      requestChoice,
+      requestTextInput,
       refreshBibliographyIndex,
       refreshFiles,
       refreshGitRepository,
@@ -371,13 +373,17 @@ function PaletteDialog({ mode }: { mode: CommandPaletteMode }) {
       }),
       createPaletteItem({
         action: () => {
-          const filePath = window.prompt("New file path", "sections/results.tex");
+          void requestTextInput({
+            confirmLabel: "Create",
+            defaultValue: "sections/results.tex",
+            title: "New file path",
+          }).then((filePath) => {
+            if (!filePath) {
+              return;
+            }
 
-          if (!filePath) {
-            return;
-          }
-
-          void createFile(filePath);
+            void createFile(filePath);
+          });
         },
         id: "command-create-file",
         label: "Create file",
@@ -389,13 +395,17 @@ function PaletteDialog({ mode }: { mode: CommandPaletteMode }) {
       }),
       createPaletteItem({
         action: () => {
-          const directoryPath = window.prompt("New folder path", "sections");
+          void requestTextInput({
+            confirmLabel: "Create",
+            defaultValue: "sections",
+            title: "New folder path",
+          }).then((directoryPath) => {
+            if (!directoryPath) {
+              return;
+            }
 
-          if (!directoryPath) {
-            return;
-          }
-
-          void createDirectory(directoryPath);
+            void createDirectory(directoryPath);
+          });
         },
         id: "command-create-directory",
         label: "Create folder",
@@ -417,47 +427,42 @@ function PaletteDialog({ mode }: { mode: CommandPaletteMode }) {
       }),
       createPaletteItem({
         action: () => {
-          const projectPath = window.prompt("New project path", "projects/new-paper");
+          void (async () => {
+            const projectPath = await requestTextInput({
+              confirmLabel: "Next",
+              defaultValue: "projects/new-paper",
+              title: "New project path",
+            });
 
-          if (!projectPath) {
-            return;
-          }
+            if (!projectPath) {
+              return;
+            }
 
-          const projectName = window.prompt("Project name", "New Paper");
-          const templateInput = window.prompt(
-            "Template (empty, article, report, beamer)",
-            "article"
-          );
+            const projectName = await requestTextInput({
+              confirmLabel: "Next",
+              defaultValue: "New Paper",
+              title: "Project name",
+            });
+            const template = await requestChoice({
+              choices: [
+                { label: "Article", value: "article" },
+                { label: "Report", value: "report" },
+                { label: "Beamer", value: "beamer" },
+                { label: "Empty", value: "empty" },
+              ],
+              title: "Project template",
+            });
 
-          if (!templateInput) {
-            return;
-          }
+            if (!template) {
+              return;
+            }
 
-          const normalizedTemplate = templateInput.trim().toLowerCase();
-
-          if (
-            normalizedTemplate !== "empty" &&
-            normalizedTemplate !== "article" &&
-            normalizedTemplate !== "report" &&
-            normalizedTemplate !== "beamer"
-          ) {
-            window.alert(
-              "Template must be one of: empty, article, report, beamer."
-            );
-            return;
-          }
-
-          const template = normalizedTemplate as
-            | "article"
-            | "beamer"
-            | "empty"
-            | "report";
-
-          void createWorkspaceProject({
-            path: projectPath,
-            projectName: projectName ?? undefined,
-            template,
-          });
+            void createWorkspaceProject({
+              path: projectPath,
+              projectName: projectName ?? undefined,
+              template,
+            });
+          })();
         },
         id: "command-create-project",
         label: "Create project",
@@ -469,21 +474,28 @@ function PaletteDialog({ mode }: { mode: CommandPaletteMode }) {
       }),
       createPaletteItem({
         action: () => {
-          const projectPath = window.prompt(
-            "Existing project path",
-            "projects/existing-paper"
-          );
+          void (async () => {
+            const projectPath = await requestTextInput({
+              confirmLabel: "Next",
+              defaultValue: "projects/existing-paper",
+              title: "Existing project path",
+            });
 
-          if (!projectPath) {
-            return;
-          }
+            if (!projectPath) {
+              return;
+            }
 
-          const projectName = window.prompt("Project name override (optional)", "");
+            const projectName = await requestTextInput({
+              confirmLabel: "Import",
+              defaultValue: "",
+              title: "Project name override",
+            });
 
-          void importWorkspaceProject({
-            path: projectPath,
-            projectName: projectName?.trim() ? projectName : undefined,
-          });
+            void importWorkspaceProject({
+              path: projectPath,
+              projectName: projectName?.trim() ? projectName : undefined,
+            });
+          })();
         },
         id: "command-import-project",
         label: "Import project",
@@ -621,13 +633,17 @@ function PaletteDialog({ mode }: { mode: CommandPaletteMode }) {
       }),
       createPaletteItem({
         action: () => {
-          const message = window.prompt("Commit message", "Update project");
+          void requestTextInput({
+            confirmLabel: "Commit",
+            defaultValue: "Update project",
+            title: "Commit message",
+          }).then((message) => {
+            if (!message) {
+              return;
+            }
 
-          if (!message) {
-            return;
-          }
-
-          void commitGitChanges(message);
+            void commitGitChanges(message);
+          });
         },
         id: "command-git-commit",
         label: "Commit staged changes",
@@ -641,16 +657,17 @@ function PaletteDialog({ mode }: { mode: CommandPaletteMode }) {
       }),
       createPaletteItem({
         action: () => {
-          const reference = window.prompt(
-            "Checkout branch or ref",
-            git.currentBranch ?? ""
-          );
+          void requestTextInput({
+            confirmLabel: "Checkout",
+            defaultValue: git.currentBranch ?? "",
+            title: "Checkout branch or ref",
+          }).then((reference) => {
+            if (!reference || reference === git.currentBranch) {
+              return;
+            }
 
-          if (!reference || reference === git.currentBranch) {
-            return;
-          }
-
-          void checkoutGitReference(reference);
+            void checkoutGitReference(reference);
+          });
         },
         id: "command-git-checkout",
         label: "Checkout branch or ref",
@@ -765,6 +782,8 @@ function PaletteDialog({ mode }: { mode: CommandPaletteMode }) {
     project.exists,
     pullGitRepository,
     pushGitRepository,
+    requestChoice,
+    requestTextInput,
     refreshBibliographyIndex,
     refreshFiles,
     refreshGitRepository,

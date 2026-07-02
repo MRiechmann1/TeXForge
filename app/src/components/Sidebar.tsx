@@ -1,6 +1,13 @@
 "use client";
 
-import { useEffect, useEffectEvent, useMemo, useState } from "react";
+import {
+  useEffect,
+  useEffectEvent,
+  useMemo,
+  useRef,
+  useState,
+  type DragEvent,
+} from "react";
 import {
   AlertCircle,
   BookOpen,
@@ -13,6 +20,7 @@ import {
   Plus,
   TriangleAlert,
   Trash2,
+  Upload,
   X,
 } from "lucide-react";
 
@@ -48,6 +56,31 @@ type TreeNode = {
   kind: "directory" | "file" | "root";
   label: string;
   path: string;
+};
+
+type DroppedEntry = {
+  file: File;
+  path: string;
+};
+
+type FileSystemEntryLike = {
+  fullPath: string;
+  isDirectory: boolean;
+  isFile: boolean;
+  name: string;
+};
+
+type FileSystemFileEntryLike = FileSystemEntryLike & {
+  file: (successCallback: (file: File) => void, errorCallback?: () => void) => void;
+};
+
+type FileSystemDirectoryEntryLike = FileSystemEntryLike & {
+  createReader: () => {
+    readEntries: (
+      successCallback: (entries: FileSystemEntryLike[]) => void,
+      errorCallback?: () => void
+    ) => void;
+  };
 };
 
 function formatBytes(size: number) {
@@ -182,6 +215,89 @@ function collectAncestorPaths(filePath: string) {
   }
 
   return ancestors;
+}
+
+function fileListToImportEntries(files: FileList | File[]) {
+  return Array.from(files).map((file) => {
+    const relativePath = (file as File & { webkitRelativePath?: string })
+      .webkitRelativePath;
+
+    return {
+      file,
+      path: relativePath && relativePath.length > 0 ? relativePath : file.name,
+    };
+  });
+}
+
+function readFileEntry(entry: FileSystemFileEntryLike, parentPath: string) {
+  return new Promise<DroppedEntry>((resolve, reject) => {
+    entry.file(
+      (file) => {
+        resolve({
+          file,
+          path: parentPath ? `${parentPath}/${file.name}` : file.name,
+        });
+      },
+      () => reject(new Error(`Unable to read ${entry.name}.`))
+    );
+  });
+}
+
+async function readDirectoryEntries(
+  entry: FileSystemDirectoryEntryLike,
+  parentPath: string
+): Promise<DroppedEntry[]> {
+  const reader = entry.createReader();
+  const children = await new Promise<FileSystemEntryLike[]>((resolve, reject) => {
+    reader.readEntries(resolve, () =>
+      reject(new Error(`Unable to read ${entry.name}.`))
+    );
+  });
+  const directoryPath = parentPath ? `${parentPath}/${entry.name}` : entry.name;
+  const nestedEntries = await Promise.all(
+    children.map((child) => readDroppedEntry(child, directoryPath))
+  );
+
+  return nestedEntries.flat();
+}
+
+function readDroppedEntry(
+  entry: FileSystemEntryLike,
+  parentPath = ""
+): Promise<DroppedEntry[]> {
+  if (entry.isFile) {
+    return readFileEntry(entry as FileSystemFileEntryLike, parentPath).then(
+      (fileEntry) => [fileEntry]
+    );
+  }
+
+  if (entry.isDirectory) {
+    return readDirectoryEntries(entry as FileSystemDirectoryEntryLike, parentPath);
+  }
+
+  return Promise.resolve([]);
+}
+
+async function collectDroppedImportEntries(dataTransfer: DataTransfer) {
+  const itemEntries = Array.from(dataTransfer.items)
+    .map((item) => {
+      const entryGetter = item as DataTransferItem & {
+        webkitGetAsEntry?: () => FileSystemEntryLike | null;
+      };
+
+      return entryGetter.webkitGetAsEntry?.() ?? null;
+    })
+    .filter((entry): entry is FileSystemEntryLike => entry !== null);
+
+  if (itemEntries.length === 0) {
+    return fileListToImportEntries(dataTransfer.files);
+  }
+
+  const droppedEntries = await Promise.all(
+    itemEntries.map((entry) => readDroppedEntry(entry))
+  );
+
+  return droppedEntries.flat();
 }
 
 function normalizeWorkspaceStorageKey(workspacePath: string) {
@@ -419,7 +535,10 @@ function GitDiffOverlay({
 function TreeRow({
   activeFile,
   diagnosticSummaryMap,
+  editingPath,
   expandedDirectories,
+  onCancelRename,
+  onCommitRename,
   onCreateDirectory,
   onCreateFile,
   onDelete,
@@ -430,7 +549,10 @@ function TreeRow({
 }: {
   activeFile: string;
   diagnosticSummaryMap: Map<string, { errors: number; warnings: number }>;
+  editingPath: string | null;
   expandedDirectories: Set<string>;
+  onCancelRename: () => void;
+  onCommitRename: (currentPath: string, nextPath: string) => void;
   onCreateDirectory: (directoryPath: string) => void;
   onCreateFile: (directoryPath: string) => void;
   onDelete: (entryPath: string) => void;
@@ -443,6 +565,7 @@ function TreeRow({
   const isFile = node.kind === "file";
   const isExpanded = isDirectory && expandedDirectories.has(node.path);
   const isActive = isFile && node.path === activeFile;
+  const isRenaming = editingPath === node.path;
   const leftPadding = 10 + node.depth * 14;
   const diagnosticSummary = diagnosticSummaryMap.get(node.path) ?? {
     errors: 0,
@@ -459,20 +582,7 @@ function TreeRow({
         }`}
         style={{ paddingLeft: `${leftPadding}px` }}
       >
-        <button
-          type="button"
-          onClick={() => {
-            if (isDirectory) {
-              onToggleDirectory(node.path);
-              return;
-            }
-
-            if (isFile) {
-              onOpenFile(node.path);
-            }
-          }}
-          className="flex min-w-0 flex-1 items-center gap-2 text-left"
-        >
+        <div className="flex min-w-0 flex-1 items-center gap-2 text-left">
           {isDirectory ? (
             isExpanded ? (
               <ChevronDown className="h-4 w-4 shrink-0 text-[var(--tf-text-muted)]" />
@@ -493,12 +603,51 @@ function TreeRow({
             />
           )}
 
-          <div className="min-w-0">
-            <div className="truncate text-[13px] font-medium text-[var(--tf-text)]">
-              {node.label}
-            </div>
-          </div>
-        </button>
+          {isRenaming ? (
+            <form
+              className="min-w-0 flex-1"
+              onSubmit={(event) => {
+                event.preventDefault();
+                const formData = new FormData(event.currentTarget);
+                const nextPath = String(formData.get("path") ?? "");
+                onCommitRename(node.path, nextPath);
+              }}
+            >
+              <input
+                autoFocus
+                name="path"
+                defaultValue={node.path}
+                onBlur={(event) => onCommitRename(node.path, event.target.value)}
+                onKeyDown={(event) => {
+                  if (event.key === "Escape") {
+                    event.preventDefault();
+                    onCancelRename();
+                  }
+                }}
+                className="w-full rounded-md border border-[var(--tf-border-strong)] bg-[rgba(9,12,18,0.86)] px-2 py-1 text-[13px] font-medium text-[var(--tf-text)] outline-none"
+              />
+            </form>
+          ) : (
+            <button
+              type="button"
+              onClick={() => {
+                if (isDirectory) {
+                  onToggleDirectory(node.path);
+                  return;
+                }
+
+                if (isFile) {
+                  onOpenFile(node.path);
+                }
+              }}
+              className="min-w-0 flex-1 text-left"
+            >
+              <span className="block truncate text-[13px] font-medium text-[var(--tf-text)]">
+                {node.label}
+              </span>
+            </button>
+          )}
+        </div>
 
         <div className="flex shrink-0 items-center gap-1">
           {diagnosticSummary.errors > 0 ? (
@@ -565,7 +714,10 @@ function TreeRow({
                 key={child.id}
                 activeFile={activeFile}
                 diagnosticSummaryMap={diagnosticSummaryMap}
+                editingPath={editingPath}
                 expandedDirectories={expandedDirectories}
+                onCancelRename={onCancelRename}
+                onCommitRename={onCommitRename}
                 onCreateDirectory={onCreateDirectory}
                 onCreateFile={onCreateFile}
                 onDelete={onDelete}
@@ -608,6 +760,7 @@ export default function Sidebar() {
       commitGitChanges,
       createDirectory,
       createFile,
+      importWorkspaceEntries,
       openProjectSwitcher,
       discardGitPaths,
       deleteEntry,
@@ -615,6 +768,8 @@ export default function Sidebar() {
       openFile,
       pullGitRepository,
       pushGitRepository,
+      requestConfirmation,
+      requestTextInput,
       refreshBibliographyIndex,
       refreshGitRepository,
       refreshGitDiff,
@@ -629,6 +784,10 @@ export default function Sidebar() {
     Record<string, string[]>
   >({});
   const [activeTab, setActiveTab] = useState<SidebarTab>("files");
+  const [renamingPath, setRenamingPath] = useState<string | null>(null);
+  const [isDraggingImport, setIsDraggingImport] = useState(false);
+  const fileImportInputRef = useRef<HTMLInputElement | null>(null);
+  const folderImportInputRef = useRef<HTMLInputElement | null>(null);
   const workspaceStorageKey = normalizeWorkspaceStorageKey(workspacePath);
   const expandedDirectories = useMemo(
     () => new Set(expandedDirectoryMap[workspaceStorageKey] ?? []),
@@ -708,11 +867,15 @@ export default function Sidebar() {
     });
   }
 
-  function promptForFile(parentDirectory = "") {
+  async function promptForFile(parentDirectory = "") {
     const defaultPath = parentDirectory
       ? `${parentDirectory}/untitled.tex`
       : "sections/introduction.tex";
-    const filePath = window.prompt("New file path", defaultPath);
+    const filePath = await requestTextInput({
+      confirmLabel: "Create",
+      defaultValue: defaultPath,
+      title: "New file path",
+    });
 
     if (!filePath) {
       return;
@@ -729,11 +892,15 @@ export default function Sidebar() {
       .catch(() => {});
   }
 
-  function promptForDirectory(parentDirectory = "") {
+  async function promptForDirectory(parentDirectory = "") {
     const defaultPath = parentDirectory
       ? `${parentDirectory}/new-folder`
       : "sections";
-    const directoryPath = window.prompt("New folder path", defaultPath);
+    const directoryPath = await requestTextInput({
+      confirmLabel: "Create",
+      defaultValue: defaultPath,
+      title: "New folder path",
+    });
 
     if (!directoryPath) {
       return;
@@ -751,7 +918,11 @@ export default function Sidebar() {
   }
 
   function promptForRename(currentPath: string) {
-    const nextPath = window.prompt("Rename path", currentPath);
+    setRenamingPath(currentPath);
+  }
+
+  function commitInlineRename(currentPath: string, nextPath: string) {
+    setRenamingPath(null);
 
     if (!nextPath || nextPath === currentPath) {
       return;
@@ -786,8 +957,14 @@ export default function Sidebar() {
       .catch(() => {});
   }
 
-  function confirmDelete(entryPath: string) {
-    if (!window.confirm(`Delete ${entryPath}?`)) {
+  async function confirmDelete(entryPath: string) {
+    const confirmed = await requestConfirmation({
+      confirmLabel: "Delete",
+      danger: true,
+      title: `Delete ${entryPath}?`,
+    });
+
+    if (!confirmed) {
       return;
     }
 
@@ -815,8 +992,12 @@ export default function Sidebar() {
       .catch(() => {});
   }
 
-  function promptForCommit() {
-    const message = window.prompt("Commit message", "Update project");
+  async function promptForCommit() {
+    const message = await requestTextInput({
+      confirmLabel: "Commit",
+      defaultValue: "Update project",
+      title: "Commit message",
+    });
 
     if (!message) {
       return;
@@ -825,11 +1006,12 @@ export default function Sidebar() {
     void commitGitChanges(message).catch(() => {});
   }
 
-  function promptForCheckout() {
-    const reference = window.prompt(
-      "Checkout branch or ref",
-      git.currentBranch ?? ""
-    );
+  async function promptForCheckout() {
+    const reference = await requestTextInput({
+      confirmLabel: "Checkout",
+      defaultValue: git.currentBranch ?? "",
+      title: "Checkout branch or ref",
+    });
 
     if (!reference || reference === git.currentBranch) {
       return;
@@ -838,12 +1020,17 @@ export default function Sidebar() {
     void checkoutGitReference(reference).catch(() => {});
   }
 
-  function switchGitBranch(reference: string) {
+  async function switchGitBranch(reference: string) {
     if (!reference || reference === git.currentBranch) {
       return;
     }
 
-    if (!window.confirm(`Switch to ${reference}?`)) {
+    const confirmed = await requestConfirmation({
+      confirmLabel: "Switch",
+      title: `Switch to ${reference}?`,
+    });
+
+    if (!confirmed) {
       return;
     }
 
@@ -852,6 +1039,22 @@ export default function Sidebar() {
 
   function openDiff(change: GitFileChange, scope: GitDiffScope) {
     void showGitDiff(change.path, scope).catch(() => {});
+  }
+
+  function importSelectedFiles(files: FileList | null) {
+    if (!files || files.length === 0) {
+      return;
+    }
+
+    void importWorkspaceEntries(fileListToImportEntries(files)).catch(() => {});
+  }
+
+  async function importDroppedFiles(event: DragEvent<HTMLElement>) {
+    event.preventDefault();
+    setIsDraggingImport(false);
+
+    const droppedEntries = await collectDroppedImportEntries(event.dataTransfer);
+    void importWorkspaceEntries(droppedEntries).catch(() => {});
   }
 
   return (
@@ -892,6 +1095,45 @@ export default function Sidebar() {
             >
               <FolderPlus className="h-3.5 w-3.5" />
             </button>
+            <button
+              type="button"
+              onClick={() => fileImportInputRef.current?.click()}
+              className="flex h-7 w-7 items-center justify-center rounded-lg border border-[var(--tf-border)] bg-white/[0.03] text-[var(--tf-text)] transition hover:border-[var(--tf-border-strong)] hover:bg-white/[0.06]"
+              title="Import files"
+            >
+              <Upload className="h-3.5 w-3.5" />
+            </button>
+            <button
+              type="button"
+              onClick={() => folderImportInputRef.current?.click()}
+              className="flex h-7 items-center justify-center rounded-lg border border-[var(--tf-border)] bg-white/[0.03] px-2 text-[10px] font-medium uppercase tracking-[0.14em] text-[var(--tf-text)] transition hover:border-[var(--tf-border-strong)] hover:bg-white/[0.06]"
+              title="Import folder"
+            >
+              Folder
+            </button>
+            <input
+              ref={fileImportInputRef}
+              type="file"
+              multiple
+              className="hidden"
+              onChange={(event) => {
+                importSelectedFiles(event.currentTarget.files);
+                event.currentTarget.value = "";
+              }}
+            />
+            <input
+              ref={(node) => {
+                folderImportInputRef.current = node;
+                node?.setAttribute("webkitdirectory", "");
+              }}
+              type="file"
+              multiple
+              className="hidden"
+              onChange={(event) => {
+                importSelectedFiles(event.currentTarget.files);
+                event.currentTarget.value = "";
+              }}
+            />
           </div>
         </div>
         <label className="sr-only" htmlFor="workspace-select">
@@ -962,7 +1204,23 @@ export default function Sidebar() {
         </div>
 
         <div className="min-h-0 flex-1 overflow-auto pr-1" style={{ scrollbarGutter: "stable" }}>
-        <section className={activeTab === "files" ? "flex min-h-0 flex-col" : "hidden"}>
+        <section
+          className={activeTab === "files" ? "flex min-h-0 flex-col" : "hidden"}
+          onDragEnter={(event) => {
+            event.preventDefault();
+            setIsDraggingImport(true);
+          }}
+          onDragOver={(event) => {
+            event.preventDefault();
+            setIsDraggingImport(true);
+          }}
+          onDragLeave={(event) => {
+            if (!event.currentTarget.contains(event.relatedTarget as Node | null)) {
+              setIsDraggingImport(false);
+            }
+          }}
+          onDrop={(event) => void importDroppedFiles(event)}
+        >
           <div className="mb-1.5 flex items-center justify-between text-[10px] uppercase tracking-[0.18em] text-[var(--tf-text-muted)]">
             <span>Workspace tree</span>
             <span>{sourceFiles.length} files</span>
@@ -976,6 +1234,13 @@ export default function Sidebar() {
             </span>
           </div>
 
+          <div
+            className={`min-h-32 rounded-lg border border-transparent p-1 transition ${
+              isDraggingImport
+                ? "border-[rgba(231,145,58,0.5)] bg-[rgba(231,145,58,0.08)]"
+                : ""
+            }`}
+          >
           <div className="space-y-1">
             {tree.children.length > 0 ? (
               tree.children.map((node) => (
@@ -983,7 +1248,10 @@ export default function Sidebar() {
                   key={node.id}
                   activeFile={activeFile}
                   diagnosticSummaryMap={diagnosticSummaryMap}
+                  editingPath={renamingPath}
                   expandedDirectories={visibleExpandedDirectories}
+                  onCancelRename={() => setRenamingPath(null)}
+                  onCommitRename={commitInlineRename}
                   onCreateDirectory={promptForDirectory}
                   onCreateFile={promptForFile}
                   onDelete={confirmDelete}
@@ -998,6 +1266,7 @@ export default function Sidebar() {
                 No editable files were detected yet.
               </div>
             )}
+          </div>
           </div>
         </section>
 
@@ -1300,9 +1569,17 @@ export default function Sidebar() {
                               <button
                                 type="button"
                                 onClick={() => {
-                                  if (window.confirm(`Discard changes in ${change.path}?`)) {
+                                  void requestConfirmation({
+                                    confirmLabel: "Discard",
+                                    danger: true,
+                                    title: `Discard changes in ${change.path}?`,
+                                  }).then((confirmed) => {
+                                    if (!confirmed) {
+                                      return;
+                                    }
+
                                     void discardGitPaths([change.path]);
-                                  }
+                                  });
                                 }}
                                 className="rounded-full border border-[rgba(235,96,91,0.18)] px-2 py-0.5 text-[9px] uppercase tracking-[0.14em] text-[#f1a29d] transition hover:bg-[rgba(235,96,91,0.12)]"
                               >

@@ -8,6 +8,7 @@ import {
   useEffectEvent,
   useMemo,
   useState,
+  type FormEvent,
   type ReactNode,
 } from "react";
 
@@ -137,6 +138,10 @@ type WorkspaceContextValue = {
       path: string;
       projectName?: string;
     }) => Promise<boolean>;
+    importWorkspaceEntries: (
+      entries: Array<{ file: File; path: string }>,
+      targetDirectory?: string
+    ) => Promise<boolean>;
     archiveWorkspaceProject: (workspacePath: string) => Promise<boolean>;
     deleteWorkspaceProject: (
       workspacePath: string,
@@ -154,6 +159,24 @@ type WorkspaceContextValue = {
       filePath: string,
       position: { column?: number; endColumn?: number; line?: number }
     ) => Promise<void>;
+    requestChoice: <T extends string>(input: {
+      choices: Array<{ label: string; value: T }>;
+      message?: string;
+      title: string;
+    }) => Promise<T | null>;
+    requestConfirmation: (input: {
+      confirmLabel?: string;
+      danger?: boolean;
+      message?: string;
+      title: string;
+    }) => Promise<boolean>;
+    requestTextInput: (input: {
+      confirmLabel?: string;
+      defaultValue?: string;
+      message?: string;
+      placeholder?: string;
+      title: string;
+    }) => Promise<string | null>;
     pullGitRepository: () => Promise<boolean>;
     pushGitRepository: () => Promise<boolean>;
     refreshFiles: () => Promise<WorkspaceEntry[]>;
@@ -232,6 +255,35 @@ type MutationResponse = {
   ok?: boolean;
   path?: string;
 };
+
+type AppDialogRequest =
+  | {
+      confirmLabel?: string;
+      danger?: boolean;
+      id: number;
+      kind: "confirm";
+      message?: string;
+      resolve: (value: boolean) => void;
+      title: string;
+    }
+  | {
+      confirmLabel?: string;
+      defaultValue?: string;
+      id: number;
+      kind: "input";
+      message?: string;
+      placeholder?: string;
+      resolve: (value: string | null) => void;
+      title: string;
+    }
+  | {
+      choices: Array<{ label: string; value: string }>;
+      id: number;
+      kind: "choice";
+      message?: string;
+      resolve: (value: string | null) => void;
+      title: string;
+    };
 
 const WorkspaceContext = createContext<WorkspaceContextValue | null>(null);
 
@@ -561,6 +613,125 @@ async function readJsonOrThrow<T extends Record<string, unknown>>(
   return (data ?? {}) as T;
 }
 
+function AppDialog({
+  request,
+  onClose,
+}: {
+  onClose: () => void;
+  request: AppDialogRequest | null;
+}) {
+  const [inputValue, setInputValue] = useState(
+    request?.kind === "input" ? request.defaultValue ?? "" : ""
+  );
+  const [choiceValue, setChoiceValue] = useState(
+    request?.kind === "choice" ? request.choices[0]?.value ?? "" : ""
+  );
+
+  if (!request) {
+    return null;
+  }
+
+  function resolve(value: boolean | string | null) {
+    if (request.kind === "confirm") {
+      request.resolve(value === true);
+    } else {
+      request.resolve(typeof value === "string" ? value : null);
+    }
+
+    onClose();
+  }
+
+  function onSubmit(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+
+    if (request.kind === "confirm") {
+      resolve(true);
+      return;
+    }
+
+    if (request.kind === "choice") {
+      resolve(choiceValue || null);
+      return;
+    }
+
+    const trimmedValue = inputValue.trim();
+    resolve(trimmedValue.length > 0 ? trimmedValue : null);
+  }
+
+  return (
+    <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/55 px-4 py-6 backdrop-blur-sm">
+      <form
+        onSubmit={onSubmit}
+        className="w-full max-w-md overflow-hidden rounded-[14px] border border-[var(--tf-border-strong)] bg-[var(--tf-panel)] shadow-2xl"
+      >
+        <div className="border-b border-[var(--tf-border)] px-4 py-3">
+          <h2 className="text-base font-semibold text-[var(--tf-text)]">
+            {request.title}
+          </h2>
+          {request.message ? (
+            <p className="mt-1 text-sm leading-5 text-[var(--tf-text-soft)]">
+              {request.message}
+            </p>
+          ) : null}
+        </div>
+
+        {request.kind === "input" ? (
+          <div className="px-4 py-3">
+            <input
+              autoFocus
+              value={inputValue}
+              onChange={(event) => setInputValue(event.target.value)}
+              placeholder={request.placeholder}
+              className="w-full rounded-lg border border-[var(--tf-border)] bg-[rgba(9,12,18,0.72)] px-3 py-2 text-sm text-[var(--tf-text)] outline-none transition placeholder:text-[var(--tf-text-muted)] focus:border-[var(--tf-border-strong)]"
+            />
+          </div>
+        ) : null}
+
+        {request.kind === "choice" ? (
+          <div className="px-4 py-3">
+            <select
+              autoFocus
+              value={choiceValue}
+              onChange={(event) => setChoiceValue(event.target.value)}
+              className="w-full rounded-lg border border-[var(--tf-border)] bg-[rgba(9,12,18,0.72)] px-3 py-2 text-sm text-[var(--tf-text)] outline-none transition focus:border-[var(--tf-border-strong)]"
+            >
+              {request.choices.map((choice) => (
+                <option key={choice.value} value={choice.value}>
+                  {choice.label}
+                </option>
+              ))}
+            </select>
+          </div>
+        ) : null}
+
+        <div className="flex justify-end gap-2 border-t border-[var(--tf-border)] px-4 py-3">
+          <button
+            type="button"
+            onClick={() => resolve(null)}
+            className="rounded-lg border border-[var(--tf-border)] bg-white/[0.03] px-3 py-1.5 text-xs font-medium text-[var(--tf-text)] transition hover:border-[var(--tf-border-strong)] hover:bg-white/[0.06]"
+          >
+            Cancel
+          </button>
+          <button
+            type="submit"
+            className={`rounded-lg px-3 py-1.5 text-xs font-semibold transition ${
+              request.kind === "confirm" && request.danger
+                ? "border border-[rgba(235,96,91,0.24)] bg-[rgba(235,96,91,0.14)] text-[#ffd2ce] hover:bg-[rgba(235,96,91,0.2)]"
+                : "bg-[var(--tf-accent)] text-[var(--tf-accent-ink)] hover:brightness-105"
+            }`}
+          >
+            {request.kind === "confirm"
+              ? request.confirmLabel ?? "Continue"
+              : request.kind === "input"
+                ? request.confirmLabel ?? "Submit"
+                : "Select"}
+          </button>
+        </div>
+      </form>
+    </div>
+  );
+}
+
 export function WorkspaceProvider({ children }: { children: ReactNode }) {
   const [entries, setEntries] = useState<WorkspaceEntry[]>([]);
   const [workspacePath, setWorkspacePath] = useState("");
@@ -615,6 +786,8 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
   const [isCompactLayout, setIsCompactLayout] = useState(false);
   const [previewJumpTarget, setPreviewJumpTarget] =
     useState<PreviewJumpTarget | null>(null);
+  const [appDialogRequest, setAppDialogRequest] =
+    useState<AppDialogRequest | null>(null);
 
   const activeSession = activeFile ? fileSessions[activeFile] : undefined;
   const content = activeSession?.content ?? "";
@@ -675,6 +848,55 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
     compileState !== "running" &&
     !isSaving &&
     dirtyOpenFiles.length > 0;
+
+  function requestConfirmation(input: {
+    confirmLabel?: string;
+    danger?: boolean;
+    message?: string;
+    title: string;
+  }) {
+    return new Promise<boolean>((resolve) => {
+      setAppDialogRequest({
+        ...input,
+        id: Date.now(),
+        kind: "confirm",
+        resolve,
+      });
+    });
+  }
+
+  function requestTextInput(input: {
+    confirmLabel?: string;
+    defaultValue?: string;
+    message?: string;
+    placeholder?: string;
+    title: string;
+  }) {
+    return new Promise<string | null>((resolve) => {
+      setAppDialogRequest({
+        ...input,
+        id: Date.now(),
+        kind: "input",
+        resolve,
+      });
+    });
+  }
+
+  function requestChoice<T extends string>(input: {
+    choices: Array<{ label: string; value: T }>;
+    message?: string;
+    title: string;
+  }) {
+    return new Promise<T | null>((resolve) => {
+      setAppDialogRequest({
+        ...input,
+        choices: input.choices,
+        id: Date.now(),
+        kind: "choice",
+        resolve: (value) => resolve(value as T | null),
+      });
+    });
+  }
 
   function rememberRecentWorkspace(nextWorkspace: WorkspaceProject) {
     setRecentWorkspacesState((currentValue) => {
@@ -1227,7 +1449,11 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
 
     if (
       dirtyOpenFiles.length > 0 &&
-      !window.confirm("Switch workspaces and discard unsaved tab changes?")
+      !(await requestConfirmation({
+        confirmLabel: "Switch",
+        message: "Unsaved tab changes will be discarded.",
+        title: "Switch workspaces?",
+      }))
     ) {
       return false;
     }
@@ -1270,7 +1496,11 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
 
     if (
       dirtyOpenFiles.length > 0 &&
-      !window.confirm("Create and switch projects, discarding unsaved tab changes?")
+      !(await requestConfirmation({
+        confirmLabel: "Create",
+        message: "Unsaved tab changes will be discarded.",
+        title: "Create and switch projects?",
+      }))
     ) {
       return false;
     }
@@ -1318,7 +1548,11 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
 
     if (
       dirtyOpenFiles.length > 0 &&
-      !window.confirm("Import and switch projects, discarding unsaved tab changes?")
+      !(await requestConfirmation({
+        confirmLabel: "Import",
+        message: "Unsaved tab changes will be discarded.",
+        title: "Import and switch projects?",
+      }))
     ) {
       return false;
     }
@@ -1352,6 +1586,46 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
     }
   }
 
+  async function importWorkspaceEntries(
+    importEntries: Array<{ file: File; path: string }>,
+    targetDirectory = ""
+  ) {
+    const normalizedTargetDirectory = normalizeClientPath(targetDirectory);
+    const validEntries = importEntries.filter(
+      (entry) => entry.path.trim().length > 0 && entry.file.size >= 0
+    );
+
+    if (validEntries.length === 0) {
+      setLog("Select at least one file to import.");
+      return false;
+    }
+
+    const formData = new FormData();
+    formData.set("path", normalizedTargetDirectory);
+    validEntries.forEach((entry) => {
+      formData.append("files", entry.file, entry.file.name);
+      formData.append("paths", normalizeClientPath(entry.path));
+    });
+
+    try {
+      const response = await fetch("/api/file", {
+        method: "POST",
+        body: formData,
+      });
+      await readJsonOrThrow<MutationResponse & { paths?: string[] }>(response);
+      await refreshFiles();
+      await refreshBibliographyIndex();
+      await refreshGitRepository();
+      setLog(`Imported ${validEntries.length} file${validEntries.length === 1 ? "" : "s"}.`);
+      return true;
+    } catch (error) {
+      setLog(
+        error instanceof Error ? error.message : "Unable to import selected files."
+      );
+      return false;
+    }
+  }
+
   async function renameWorkspaceProject(
     currentWorkspacePath: string,
     nextWorkspacePath: string
@@ -1367,7 +1641,11 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
     if (
       normalizedCurrentPath === workspacePath &&
       dirtyOpenFiles.length > 0 &&
-      !window.confirm("Rename the active project and discard unsaved tab changes?")
+      !(await requestConfirmation({
+        confirmLabel: "Rename",
+        message: "Unsaved tab changes will be discarded.",
+        title: "Rename the active project?",
+      }))
     ) {
       return false;
     }
@@ -1415,7 +1693,11 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
     if (
       normalizedWorkspacePath === workspacePath &&
       dirtyOpenFiles.length > 0 &&
-      !window.confirm("Archive the active project and discard unsaved tab changes?")
+      !(await requestConfirmation({
+        confirmLabel: "Archive",
+        message: "Unsaved tab changes will be discarded.",
+        title: "Archive the active project?",
+      }))
     ) {
       return false;
     }
@@ -1466,7 +1748,12 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
     if (
       normalizedWorkspacePath === workspacePath &&
       dirtyOpenFiles.length > 0 &&
-      !window.confirm("Delete the active project and discard unsaved tab changes?")
+      !(await requestConfirmation({
+        confirmLabel: "Delete",
+        danger: true,
+        message: "Unsaved tab changes will be discarded.",
+        title: "Delete the active project?",
+      }))
     ) {
       return false;
     }
@@ -1651,7 +1938,12 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
 
     if (
       hasDirtySession &&
-      !window.confirm("Discard these changes and lose any unsaved editor content?")
+      !(await requestConfirmation({
+        confirmLabel: "Discard",
+        danger: true,
+        message: "Unsaved editor content for the selected paths will be lost.",
+        title: "Discard changes?",
+      }))
     ) {
       return false;
     }
@@ -1680,7 +1972,11 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
   async function checkoutGitReference(reference: string) {
     if (
       dirtyOpenFiles.length > 0 &&
-      !window.confirm(`Checkout ${reference} and save your dirty open tabs first?`)
+      !(await requestConfirmation({
+        confirmLabel: "Checkout",
+        message: "Dirty open tabs will be saved before switching refs.",
+        title: `Checkout ${reference}?`,
+      }))
     ) {
       return false;
     }
@@ -1701,7 +1997,10 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
   async function fetchGitRepository() {
     if (
       git.remotes.length > 0 &&
-      !window.confirm("Fetch updates from the configured remote?")
+      !(await requestConfirmation({
+        confirmLabel: "Fetch",
+        title: "Fetch updates from the configured remote?",
+      }))
     ) {
       return false;
     }
@@ -1716,7 +2015,11 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
   async function pullGitRepository() {
     if (
       dirtyOpenFiles.length > 0 &&
-      !window.confirm("Pull remote changes and save your dirty open tabs first?")
+      !(await requestConfirmation({
+        confirmLabel: "Pull",
+        message: "Dirty open tabs will be saved before pulling.",
+        title: "Pull remote changes?",
+      }))
     ) {
       return false;
     }
@@ -1727,7 +2030,12 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
       return false;
     }
 
-    if (!window.confirm("Pull remote changes with fast-forward only?")) {
+    if (
+      !(await requestConfirmation({
+        confirmLabel: "Pull",
+        title: "Pull remote changes with fast-forward only?",
+      }))
+    ) {
       return false;
     }
 
@@ -1739,7 +2047,12 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
   }
 
   async function pushGitRepository() {
-    if (!window.confirm("Push local commits to the configured remote?")) {
+    if (
+      !(await requestConfirmation({
+        confirmLabel: "Push",
+        title: "Push local commits to the configured remote?",
+      }))
+    ) {
       return false;
     }
 
@@ -2171,7 +2484,12 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
     if (
       session?.isLoaded &&
       session.content !== session.savedContent &&
-      !window.confirm(`Close ${normalizedPath} without saving?`)
+      !(await requestConfirmation({
+        confirmLabel: "Close",
+        danger: true,
+        message: "Unsaved changes in this tab will be lost.",
+        title: `Close ${normalizedPath}?`,
+      }))
     ) {
       return;
     }
@@ -2335,6 +2653,7 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
       createDirectory,
       createFile,
       createWorkspaceProject,
+      importWorkspaceEntries,
       importWorkspaceProject,
       archiveWorkspaceProject,
       deleteWorkspaceProject,
@@ -2351,6 +2670,9 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
       openFileAtPosition,
       pullGitRepository,
       pushGitRepository,
+      requestChoice,
+      requestConfirmation,
+      requestTextInput,
       refreshBibliographyIndex,
       refreshFiles,
       refreshGitDiff,
@@ -2383,6 +2705,11 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
   return (
     <WorkspaceContext.Provider value={value}>
       {children}
+      <AppDialog
+        key={appDialogRequest?.id ?? "empty"}
+        request={appDialogRequest}
+        onClose={() => setAppDialogRequest(null)}
+      />
     </WorkspaceContext.Provider>
   );
 }

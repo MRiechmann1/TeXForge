@@ -24,6 +24,17 @@ import type { WorkspaceSearchMatch } from "@/lib/workspace/types";
 
 const WRITE_ACTIONS = ["create-directory", "create-file", "write"] as const;
 
+function isUploadedFile(value: FormDataEntryValue): value is File {
+  return (
+    typeof value === "object" &&
+    value !== null &&
+    "arrayBuffer" in value &&
+    typeof value.arrayBuffer === "function" &&
+    "name" in value &&
+    typeof value.name === "string"
+  );
+}
+
 type SearchResponse = {
   matches: WorkspaceSearchMatch[];
   ok: true;
@@ -87,6 +98,57 @@ export async function GET(req: NextRequest) {
 export async function POST(req: NextRequest) {
   try {
     const { workspaceRoot } = resolveActiveWorkspaceRoot(req.cookies);
+    const contentType = req.headers.get("content-type") ?? "";
+
+    if (contentType.includes("multipart/form-data")) {
+      const formData = await req.formData();
+      const basePath = readOptionalString(
+        Object.fromEntries(formData.entries()),
+        "path"
+      ) ?? "";
+      const uploadedFiles = formData.getAll("files");
+      const uploadedPaths = formData.getAll("paths");
+
+      if (uploadedFiles.length === 0) {
+        throw new RouteError("Select at least one file to import.", {
+          code: "MISSING_FILE",
+          status: 400,
+        });
+      }
+
+      for (let index = 0; index < uploadedFiles.length; index += 1) {
+        const uploadedFile = uploadedFiles[index];
+        const uploadedPath = uploadedPaths[index];
+
+        if (!isUploadedFile(uploadedFile)) {
+          throw new RouteError("Invalid upload payload.", {
+            code: "INVALID_UPLOAD",
+            status: 400,
+          });
+        }
+
+        const relativePath =
+          typeof uploadedPath === "string" && uploadedPath.trim().length > 0
+            ? uploadedPath
+            : uploadedFile.name;
+        const requestedPath = basePath ? `${basePath}/${relativePath}` : relativePath;
+        const { normalizedPath, resolvedPath } = resolveWorkspacePath(requestedPath, {
+          workspaceRoot,
+        });
+
+        await mkdir(path.dirname(resolvedPath), { recursive: true });
+        await writeFile(resolvedPath, Buffer.from(await uploadedFile.arrayBuffer()), {
+          flag: "wx",
+        });
+        uploadedPaths[index] = normalizedPath;
+      }
+
+      return NextResponse.json({
+        ok: true,
+        paths: uploadedPaths.filter((value): value is string => typeof value === "string"),
+      });
+    }
+
     const body = await parseJsonBody(req);
     const action = readLiteral(body, "action", WRITE_ACTIONS, "write");
     const requestedPath = readOptionalString(body, "path") ?? DEFAULT_MAIN_TEX;

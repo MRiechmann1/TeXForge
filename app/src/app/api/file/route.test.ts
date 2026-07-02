@@ -132,6 +132,46 @@ describe("file route integration", () => {
     ).rejects.toThrow();
   });
 
+  test("imports uploaded files into nested workspace paths", async () => {
+    const workspaceRoot = await createWorkspace({
+      "main.tex": "Initial document",
+    });
+
+    setWorkspaceRoot(workspaceRoot);
+    const route = await importRouteModule<FileRouteModule>(
+      new URL("./route.ts", import.meta.url)
+    );
+    const formData = new FormData();
+    formData.set("path", "imports");
+    formData.append("files", new File(["Alpha"], "alpha.tex"));
+    formData.append("paths", "alpha.tex");
+    formData.append("files", new File(["Beta"], "beta.tex"));
+    formData.append("paths", "nested/beta.tex");
+
+    const response = await route.POST(
+      new Request("http://localhost/api/file", {
+        body: formData,
+        method: "POST",
+      }) as Parameters<typeof route.POST>[0]
+    );
+    const body = (await response.json()) as {
+      ok: boolean;
+      paths: string[];
+    };
+
+    expect(response.status).toBe(200);
+    expect(body).toMatchObject({
+      ok: true,
+      paths: ["imports/alpha.tex", "imports/nested/beta.tex"],
+    });
+    await expect(readWorkspaceFile(workspaceRoot, "imports/alpha.tex")).resolves.toBe(
+      "Alpha"
+    );
+    await expect(
+      readWorkspaceFile(workspaceRoot, "imports/nested/beta.tex")
+    ).resolves.toBe("Beta");
+  });
+
   test("searches across workspace files and returns match locations", async () => {
     const workspaceRoot = await createWorkspace({
       "main.tex": "\\section{Results}\nThe alpha value is stable.\n",
