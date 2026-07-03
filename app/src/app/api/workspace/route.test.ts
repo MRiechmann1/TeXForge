@@ -1,3 +1,4 @@
+import { execFileSync } from "child_process";
 import { describe, expect, test } from "vitest";
 
 import {
@@ -5,11 +6,15 @@ import {
   getRequest,
   importRouteModule,
   jsonRequest,
+  multipartRequest,
   readWorkspaceFile,
   setWorkspaceRoot,
 } from "@/test/workspace-test-utils";
 
 type WorkspaceRouteModule = typeof import("./route");
+
+const CUSTOM_TEMPLATE_ZIP_BASE64 =
+  "UEsDBBQAAAAIALKh4lxFkyMtMQAAAEIAAAAZAAAAY3VzdG9tLXRlbXBsYXRlXHBhcGVyLnRleItJyU8uzU3NK0nOSSwuri5KLcgvKqlNyItJSk3PzKuGyQJFnEuLS/JzgTKpeSnI4gBQSwECFAAUAAAACACyoeJcRZMjLTEAAABCAAAAGQAAAAAAAAAAAAAAAAAAAAAAY3VzdG9tLXRlbXBsYXRlXHBhcGVyLnRleFBLBQYAAAAAAQABAEcAAABoAAAAAAA=";
 
 describe("workspace route integration", () => {
   test("lists discoverable workspaces and marks the current selection", async () => {
@@ -236,6 +241,65 @@ describe("workspace route integration", () => {
     );
   });
 
+  test("creates a project from a custom zip template and flattens a nested root folder", async () => {
+    const workspaceRoot = await createWorkspace({});
+
+    setWorkspaceRoot(workspaceRoot);
+    const route = await importRouteModule<WorkspaceRouteModule>(
+      new URL("./route.ts", import.meta.url)
+    );
+    const formData = new FormData();
+
+    formData.set("action", "create");
+    formData.set("path", "projects/custom-paper");
+    formData.set("projectName", "Custom Paper");
+    formData.set("template", "custom");
+    formData.set(
+      "templateFile",
+      new File(
+        [Buffer.from(CUSTOM_TEMPLATE_ZIP_BASE64, "base64")],
+        "custom-template.zip",
+        { type: "application/zip" }
+      )
+    );
+
+    const response = await route.POST(
+      multipartRequest("POST", "/api/workspace", formData)
+    );
+    const body = (await response.json()) as {
+      catalog: {
+        activeWorkspace: { path: string };
+        projects: Array<{
+          hasConfig: boolean;
+          mainFile: string | null;
+          path: string;
+          projectName: string;
+        }>;
+      };
+      ok: boolean;
+    };
+
+    expect(response.status).toBe(200);
+    expect(body.ok).toBe(true);
+    expect(body.catalog.activeWorkspace.path).toBe("projects/custom-paper");
+    expect(body.catalog.projects).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({
+          hasConfig: true,
+          mainFile: "paper.tex",
+          path: "projects/custom-paper",
+          projectName: "Custom Paper",
+        }),
+      ])
+    );
+    expect(
+      await readWorkspaceFile(workspaceRoot, "projects/custom-paper/paper.tex")
+    ).toContain("\\documentclass{report}");
+    expect(
+      await readWorkspaceFile(workspaceRoot, "projects/custom-paper/texforge.json")
+    ).toContain('"mainFile": "paper.tex"');
+  });
+
   test("imports an existing project folder and creates a config when needed", async () => {
     const workspaceRoot = await createWorkspace({
       "imports/paper/chapters/intro.tex": "\\section{Intro}",
@@ -291,6 +355,108 @@ describe("workspace route integration", () => {
       await readWorkspaceFile(workspaceRoot, "imports/paper/texforge.json")
     ).toContain('"references.bib"');
     expect(response.cookies.get("texforge-workspace")?.value).toBe("imports/paper");
+  });
+
+  test("clones a remote project into the workspace and activates it", async () => {
+    const workspaceRoot = await createWorkspace({});
+    const remoteRoot = await createWorkspace({});
+    const authorRoot = await createWorkspace({
+      "main.tex": "\\documentclass{article}\n\\begin{document}\nRemote clone\n\\end{document}\n",
+    });
+
+    execFileSync("git", ["init", "--bare"], {
+      cwd: remoteRoot,
+      stdio: "ignore",
+      windowsHide: true,
+    });
+    execFileSync("git", ["init"], {
+      cwd: authorRoot,
+      stdio: "ignore",
+      windowsHide: true,
+    });
+    execFileSync("git", ["config", "user.name", "TeXForge Test"], {
+      cwd: authorRoot,
+      stdio: "ignore",
+      windowsHide: true,
+    });
+    execFileSync("git", ["config", "user.email", "test@example.com"], {
+      cwd: authorRoot,
+      stdio: "ignore",
+      windowsHide: true,
+    });
+    execFileSync("git", ["add", "main.tex"], {
+      cwd: authorRoot,
+      stdio: "ignore",
+      windowsHide: true,
+    });
+    execFileSync("git", ["commit", "-m", "Initial commit"], {
+      cwd: authorRoot,
+      stdio: "ignore",
+      windowsHide: true,
+    });
+    execFileSync("git", ["branch", "-M", "main"], {
+      cwd: authorRoot,
+      stdio: "ignore",
+      windowsHide: true,
+    });
+    execFileSync("git", ["remote", "add", "origin", remoteRoot], {
+      cwd: authorRoot,
+      stdio: "ignore",
+      windowsHide: true,
+    });
+    execFileSync("git", ["push", "-u", "origin", "main"], {
+      cwd: authorRoot,
+      stdio: "ignore",
+      windowsHide: true,
+    });
+    execFileSync("git", ["symbolic-ref", "HEAD", "refs/heads/main"], {
+      cwd: remoteRoot,
+      stdio: "ignore",
+      windowsHide: true,
+    });
+
+    setWorkspaceRoot(workspaceRoot);
+    const route = await importRouteModule<WorkspaceRouteModule>(
+      new URL("./route.ts", import.meta.url)
+    );
+
+    const response = await route.POST(
+      jsonRequest("POST", "/api/workspace", {
+        action: "clone-remote",
+        path: "projects/remote-clone",
+        projectName: "Remote Clone",
+        remoteUrl: remoteRoot,
+      })
+    );
+    const body = (await response.json()) as {
+      catalog: {
+        activeWorkspace: { path: string };
+        projects: Array<{
+          hasConfig: boolean;
+          mainFile: string | null;
+          path: string;
+          projectName: string;
+        }>;
+      };
+      ok: boolean;
+    };
+
+    expect(response.status).toBe(200);
+    expect(body.ok).toBe(true);
+    expect(body.catalog.activeWorkspace.path).toBe("projects/remote-clone");
+    expect(body.catalog.projects).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({
+          hasConfig: true,
+          mainFile: "main.tex",
+          path: "projects/remote-clone",
+          projectName: "Remote Clone",
+        }),
+      ])
+    );
+    expect(
+      await readWorkspaceFile(workspaceRoot, "projects/remote-clone/main.tex")
+    ).toContain("Remote clone");
   });
 
   test("renames an active project and updates the selection cookie", async () => {

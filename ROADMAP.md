@@ -121,7 +121,20 @@ Steps:
 7. Add safe project deletion and archive flows with explicit confirmation and filesystem guards.
 8. Add docs and Compose examples for changing the mounted projects root on the host machine.
 
-### 9. Infrastructure And Release
+### 9. Zotero Integration
+
+Goal: turn bibliography management into a first-class research workflow instead of a plain `.bib` file attachment.
+
+Steps:
+
+1. Add a Zotero settings flow for Better BibTeX export paths, library labels, and optional API credentials.
+2. Watch configured Better BibTeX exports for changes and refresh the in-app bibliography index automatically.
+3. Extend citation search with richer Zotero metadata such as creators, year, publication, tags, and collections.
+4. Add citation detail actions such as copy key, copy formatted reference, open source file, and reveal linked PDF or attachment metadata where available.
+5. Support optional direct Zotero API sync for library discovery, collection browsing, and item refresh without requiring manual export.
+6. Add conflict handling and status reporting so TeXForge can explain stale exports, missing files, duplicate keys, and sync failures clearly.
+
+### 10. Infrastructure And Release
 
 Goal: make the project easy to run and contribute to.
 
@@ -147,9 +160,9 @@ If you want the fastest path from "better-looking demo" to "credible alpha", bui
 
 1. Multi Collaboration
 2. Review/Comments
-3. Zip/Template upload 
-4. File upload and Source download
-5. Export as md
-6. load from git repo (online)
-7. Git problem -> user muss angegeben sein
-8. Next: Import von zip file (template) und dann git
+3. Source download
+4. Export as md
+5. load from git repo (online) -> test
+6. Auto complete and highlight latex syntax
+7. Git name etc saved?
+

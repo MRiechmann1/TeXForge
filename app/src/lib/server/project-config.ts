@@ -1,4 +1,4 @@
-import { readFile } from "fs/promises";
+import { readFile, writeFile } from "fs/promises";
 import path from "path";
 
 import { RouteError } from "@/lib/server/api";
@@ -8,12 +8,15 @@ import {
   TEXFORGE_SCHEMA_VERSION,
   type ProjectConfigResponse,
   type TexforgeConfig,
+  type TexforgeZoteroConfig,
+  type ZoteroLibraryType,
 } from "@/lib/project/config";
 import { normalizeWorkspacePath, WORKSPACE_ROOT } from "@/lib/server/workspace";
 
 type PartialConfig = {
   bibliography?: {
     sources?: unknown;
+    zotero?: unknown;
   };
   build?: {
     latexmkArgs?: unknown;
@@ -59,6 +62,38 @@ export async function loadProjectConfig(
       status: 500,
     });
   }
+}
+
+export async function saveProjectConfig(
+  config: TexforgeConfig,
+  workspaceRoot = WORKSPACE_ROOT
+) {
+  const configFilePath = path.join(workspaceRoot, TEXFORGE_CONFIG_PATH);
+  const normalizedConfig = parseProjectConfig(JSON.stringify(config));
+
+  await writeFile(
+    configFilePath,
+    `${JSON.stringify(normalizedConfig, null, 2)}\n`,
+    "utf8"
+  );
+
+  return normalizedConfig;
+}
+
+export async function updateProjectZoteroSettings(
+  settings: TexforgeZoteroConfig,
+  workspaceRoot = WORKSPACE_ROOT
+) {
+  const project = await loadProjectConfig(workspaceRoot);
+  const nextConfig: TexforgeConfig = {
+    ...project.config,
+    bibliography: {
+      ...project.config.bibliography,
+      zotero: settings,
+    },
+  };
+
+  return saveProjectConfig(nextConfig, workspaceRoot);
 }
 
 function parseProjectConfig(rawConfig: string): TexforgeConfig {
@@ -119,6 +154,37 @@ function parseProjectConfig(rawConfig: string): TexforgeConfig {
     "bibliography.sources"
   )?.map((entryPath) => normalizeConfigPath(entryPath, "bibliography.sources")) ??
     DEFAULT_TEXFORGE_CONFIG.bibliography.sources;
+  const zoteroObject = ensureOptionalRecord(
+    bibliographyObject?.zotero,
+    "bibliography.zotero"
+  );
+  const betterBibtexExportPaths = readOptionalStringArray(
+    zoteroObject?.betterBibtexExportPaths,
+    "bibliography.zotero.betterBibtexExportPaths"
+  )?.map((entryPath) =>
+    normalizeConfigPath(entryPath, "bibliography.zotero.betterBibtexExportPaths")
+  ) ?? DEFAULT_TEXFORGE_CONFIG.bibliography.zotero.betterBibtexExportPaths;
+  const libraryLabel =
+    readOptionalNullableString(
+      zoteroObject?.libraryLabel,
+      "bibliography.zotero.libraryLabel"
+    ) ?? DEFAULT_TEXFORGE_CONFIG.bibliography.zotero.libraryLabel;
+  const libraryId =
+    readOptionalNullableString(
+      zoteroObject?.libraryId,
+      "bibliography.zotero.libraryId"
+    ) ?? DEFAULT_TEXFORGE_CONFIG.bibliography.zotero.libraryId;
+  const apiKey =
+    readOptionalNullableString(
+      zoteroObject?.apiKey,
+      "bibliography.zotero.apiKey"
+    ) ?? DEFAULT_TEXFORGE_CONFIG.bibliography.zotero.apiKey;
+  const libraryType =
+    readOptionalLiteral<ZoteroLibraryType>(
+      zoteroObject?.libraryType,
+      "bibliography.zotero.libraryType",
+      ["group", "user"]
+    ) ?? DEFAULT_TEXFORGE_CONFIG.bibliography.zotero.libraryType;
 
   const latexmkArgs =
     readOptionalStringArray(buildObject?.latexmkArgs, "build.latexmkArgs") ??
@@ -163,6 +229,13 @@ function parseProjectConfig(rawConfig: string): TexforgeConfig {
   return {
     bibliography: {
       sources: bibliographySources,
+      zotero: {
+        apiKey,
+        betterBibtexExportPaths,
+        libraryId,
+        libraryLabel,
+        libraryType,
+      },
     },
     build: {
       latexmkArgs,
@@ -220,6 +293,26 @@ function readOptionalString(value: unknown, fieldName: string) {
   return value.trim();
 }
 
+function readOptionalNullableString(value: unknown, fieldName: string) {
+  if (value === undefined) {
+    return undefined;
+  }
+
+  if (value === null) {
+    return null;
+  }
+
+  if (typeof value !== "string") {
+    throw new RouteError(`${fieldName} must be a string or null.`, {
+      code: "INVALID_CONFIG_FIELD",
+      status: 400,
+    });
+  }
+
+  const trimmedValue = value.trim();
+  return trimmedValue.length > 0 ? trimmedValue : null;
+}
+
 function readOptionalNumber(value: unknown, fieldName: string) {
   if (value === undefined) {
     return undefined;
@@ -233,6 +326,25 @@ function readOptionalNumber(value: unknown, fieldName: string) {
   }
 
   return value;
+}
+
+function readOptionalLiteral<T extends string>(
+  value: unknown,
+  fieldName: string,
+  allowed: readonly T[]
+) {
+  if (value === undefined) {
+    return undefined;
+  }
+
+  if (typeof value !== "string" || !allowed.includes(value as T)) {
+    throw new RouteError(`${fieldName} must be one of: ${allowed.join(", ")}.`, {
+      code: "INVALID_CONFIG_FIELD",
+      status: 400,
+    });
+  }
+
+  return value as T;
 }
 
 function readOptionalStringArray(value: unknown, fieldName: string) {

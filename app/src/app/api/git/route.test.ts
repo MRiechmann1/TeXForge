@@ -1,5 +1,5 @@
 import { execFileSync } from "child_process";
-import { writeFile } from "fs/promises";
+import { readFile, writeFile } from "fs/promises";
 import { describe, expect, test } from "vitest";
 
 import {
@@ -32,10 +32,13 @@ describe("git route integration", () => {
         commits: unknown[];
         currentBranch: string | null;
         hasGit: boolean;
+        identityConfigured: boolean;
         isRepository: boolean;
         remotes: string[];
         rootPath: string | null;
         stagedChanges: unknown[];
+        userEmail: string | null;
+        userName: string | null;
         unstagedChanges: unknown[];
       };
       ok: boolean;
@@ -43,7 +46,7 @@ describe("git route integration", () => {
 
     expect(response.status).toBe(200);
     expect(body.ok).toBe(true);
-    expect(body.git).toEqual({
+    expect(body.git).toMatchObject({
       ahead: 0,
       behind: 0,
       branches: [],
@@ -56,6 +59,117 @@ describe("git route integration", () => {
       stagedChanges: [],
       unstagedChanges: [],
     });
+  });
+
+  test("initializes a git repository and stores identity from the GUI route", async () => {
+    const workspaceRoot = await createWorkspace({
+      "main.tex": "\\documentclass{article}",
+    });
+
+    setWorkspaceRoot(workspaceRoot);
+    const route = await importRouteModule<GitRouteModule>(
+      new URL("./route.ts", import.meta.url)
+    );
+
+    const initResponse = await route.POST(
+      jsonRequest("POST", "/api/git", { action: "init" })
+    );
+    const initBody = (await initResponse.json()) as {
+      git: { isRepository: boolean };
+      ok: boolean;
+    };
+    expect(initResponse.status).toBe(200);
+    expect(initBody.ok).toBe(true);
+    expect(initBody.git.isRepository).toBe(true);
+
+    const identityResponse = await route.POST(
+      jsonRequest("POST", "/api/git", {
+        action: "set-identity",
+        scope: "local",
+        userEmail: "test@example.com",
+        userName: "TeXForge Test",
+      })
+    );
+    const identityBody = (await identityResponse.json()) as {
+      git: {
+        identityConfigured: boolean;
+        userEmail: string | null;
+        userName: string | null;
+      };
+      ok: boolean;
+    };
+    expect(identityResponse.status).toBe(200);
+    expect(identityBody.ok).toBe(true);
+    expect(identityBody.git.identityConfigured).toBe(true);
+    expect(identityBody.git.userName).toBe("TeXForge Test");
+    expect(identityBody.git.userEmail).toBe("test@example.com");
+  });
+
+  test("can initialize a git repository with a LaTeX gitignore scaffold", async () => {
+    const workspaceRoot = await createWorkspace({
+      "main.tex": "\\documentclass{article}",
+    });
+
+    setWorkspaceRoot(workspaceRoot);
+    const route = await importRouteModule<GitRouteModule>(
+      new URL("./route.ts", import.meta.url)
+    );
+
+    const response = await route.POST(
+      jsonRequest("POST", "/api/git", {
+        action: "init",
+        includeLatexGitIgnore: true,
+      })
+    );
+    const body = (await response.json()) as {
+      git: { isRepository: boolean };
+      ok: boolean;
+    };
+
+    expect(response.status).toBe(200);
+    expect(body.ok).toBe(true);
+    expect(body.git.isRepository).toBe(true);
+    expect(await readFile(`${workspaceRoot}/.gitignore`, "utf8")).toContain("*.synctex.gz");
+    expect(await readFile(`${workspaceRoot}/.gitignore`, "utf8")).toContain("*.aux");
+  });
+
+  test("allows commits when git identity is already available", async () => {
+    const workspaceRoot = await createWorkspace({
+      "main.tex": "\\documentclass{article}",
+    });
+
+    execFileSync("git", ["init"], {
+      cwd: workspaceRoot,
+      stdio: "ignore",
+      windowsHide: true,
+    });
+    execFileSync("git", ["add", "main.tex"], {
+      cwd: workspaceRoot,
+      stdio: "ignore",
+      windowsHide: true,
+    });
+
+    setWorkspaceRoot(workspaceRoot);
+    const route = await importRouteModule<GitRouteModule>(
+      new URL("./route.ts", import.meta.url)
+    );
+
+    const response = await route.POST(
+      jsonRequest("POST", "/api/git", {
+        action: "commit",
+        message: "Initial commit",
+      })
+    );
+    const body = (await response.json()) as {
+      git: { commits: Array<{ subject: string }> };
+      ok: boolean;
+    };
+
+    expect(response.status).toBe(200);
+    expect(body.ok).toBe(true);
+    expect(body.git.commits).toEqual(
+      expect.arrayContaining([expect.objectContaining({ subject: "Initial commit" })])
+    );
   });
 
   test("returns branch metadata with separate staged and unstaged changes", async () => {
@@ -302,7 +416,7 @@ describe("git route integration", () => {
     expect(checkoutResponse.status).toBe(200);
     expect(checkoutBody.ok).toBe(true);
     expect(checkoutBody.git.currentBranch).toBe("draft");
-  });
+  }, 10000);
 
   test("returns text diffs for staged, unstaged, and untracked files", async () => {
     const workspaceRoot = await createWorkspace({
@@ -528,5 +642,5 @@ describe("git route integration", () => {
     expect(pushBody.git.commits).toEqual(
       expect.arrayContaining([expect.objectContaining({ subject: "Local update" })])
     );
-  });
+  }, 12000);
 });

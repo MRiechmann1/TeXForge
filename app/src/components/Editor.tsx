@@ -5,12 +5,91 @@ import MonacoEditor from "@monaco-editor/react";
 import type * as MonacoNamespace from "monaco-editor";
 
 import { useWorkspace } from "@/features/workspace/WorkspaceProvider";
-import type { CompileDiagnostic } from "@/lib/workspace/types";
+import type {
+  BibliographyEntry,
+  CompileDiagnostic,
+  WorkspaceFile,
+  ZoteroRemoteItem,
+} from "@/lib/workspace/types";
 
 type MonacoEditorInstance = Parameters<
   NonNullable<ComponentProps<typeof MonacoEditor>["onMount"]>
 >[0];
 type MonacoInstance = typeof MonacoNamespace;
+type MonacoBeforeMount = NonNullable<ComponentProps<typeof MonacoEditor>["beforeMount"]>;
+
+type LatexCompletion = {
+  detail: string;
+  insertText: string;
+  kind: "class" | "command" | "constant" | "environment" | "function";
+  label: string;
+};
+
+type WorkspaceLabel = {
+  path: string;
+  value: string;
+};
+
+type WorkspaceAssistIndex = {
+  labels: WorkspaceLabel[];
+};
+
+const WORD_SUGGESTIONS_STORAGE_KEY = "texforge.editor.word-suggestions";
+
+const LATEX_COMMAND_COMPLETIONS: LatexCompletion[] = [
+  { label: "\\author", insertText: "\\author{${1:Author Name}}", detail: "Set document author", kind: "command" },
+  { label: "\\begin", insertText: "\\begin{${1:environment}}\n\t${0}\n\\end{$1}", detail: "Insert environment block", kind: "command" },
+  { label: "\\caption", insertText: "\\caption{${1:Caption}}", detail: "Figure or table caption", kind: "command" },
+  { label: "\\chapter", insertText: "\\chapter{${1:Chapter title}}", detail: "Chapter heading", kind: "command" },
+  { label: "\\cite", insertText: "\\cite{${1:key}}", detail: "Insert citation", kind: "command" },
+  { label: "\\documentclass", insertText: "\\documentclass{${1:article}}", detail: "Define document class", kind: "class" },
+  { label: "\\emph", insertText: "\\emph{${1:text}}", detail: "Emphasize text", kind: "command" },
+  { label: "\\end", insertText: "\\end{${1:environment}}", detail: "Close environment", kind: "command" },
+  { label: "\\eqref", insertText: "\\eqref{${1:eq:label}}", detail: "Reference equation", kind: "command" },
+  { label: "\\footnote", insertText: "\\footnote{${1:Footnote}}", detail: "Insert footnote", kind: "command" },
+  { label: "\\frac", insertText: "\\frac{${1:numerator}}{${2:denominator}}", detail: "Fraction", kind: "function" },
+  { label: "\\include", insertText: "\\include{${1:chapter-file}}", detail: "Include external .tex file", kind: "command" },
+  { label: "\\includegraphics", insertText: "\\includegraphics[width=${1:\\textwidth}]{${2:figure}}", detail: "Insert graphic", kind: "command" },
+  { label: "\\input", insertText: "\\input{${1:section-file}}", detail: "Input external .tex file", kind: "command" },
+  { label: "\\item", insertText: "\\item ${1:item text}", detail: "List item", kind: "command" },
+  { label: "\\label", insertText: "\\label{${1:key}}", detail: "Create label", kind: "command" },
+  { label: "\\maketitle", insertText: "\\maketitle", detail: "Render title block", kind: "command" },
+  { label: "\\paragraph", insertText: "\\paragraph{${1:Heading}}", detail: "Paragraph heading", kind: "command" },
+  { label: "\\part", insertText: "\\part{${1:Part title}}", detail: "Part heading", kind: "command" },
+  { label: "\\ref", insertText: "\\ref{${1:label}}", detail: "Reference label", kind: "command" },
+  { label: "\\section", insertText: "\\section{${1:Section title}}", detail: "Section heading", kind: "command" },
+  { label: "\\subsection", insertText: "\\subsection{${1:Subsection title}}", detail: "Subsection heading", kind: "command" },
+  { label: "\\subsubsection", insertText: "\\subsubsection{${1:Subsubsection title}}", detail: "Subsubsection heading", kind: "command" },
+  { label: "\\tableofcontents", insertText: "\\tableofcontents", detail: "Insert table of contents", kind: "command" },
+  { label: "\\textbf", insertText: "\\textbf{${1:text}}", detail: "Bold text", kind: "command" },
+  { label: "\\textit", insertText: "\\textit{${1:text}}", detail: "Italic text", kind: "command" },
+  { label: "\\texttt", insertText: "\\texttt{${1:text}}", detail: "Monospace text", kind: "command" },
+  { label: "\\title", insertText: "\\title{${1:Document title}}", detail: "Set document title", kind: "command" },
+  { label: "\\usepackage", insertText: "\\usepackage{${1:package}}", detail: "Load package", kind: "command" },
+];
+
+const LATEX_ENVIRONMENT_COMPLETIONS: LatexCompletion[] = [
+  { label: "abstract", insertText: "abstract", detail: "Abstract environment", kind: "environment" },
+  { label: "align", insertText: "align", detail: "Aligned equations", kind: "environment" },
+  { label: "array", insertText: "array", detail: "Math array", kind: "environment" },
+  { label: "center", insertText: "center", detail: "Centered content", kind: "environment" },
+  { label: "description", insertText: "description", detail: "Description list", kind: "environment" },
+  { label: "enumerate", insertText: "enumerate", detail: "Numbered list", kind: "environment" },
+  { label: "equation", insertText: "equation", detail: "Equation block", kind: "environment" },
+  { label: "figure", insertText: "figure", detail: "Figure float", kind: "environment" },
+  { label: "itemize", insertText: "itemize", detail: "Bullet list", kind: "environment" },
+  { label: "matrix", insertText: "matrix", detail: "Matrix environment", kind: "environment" },
+  { label: "minipage", insertText: "minipage", detail: "Minipage environment", kind: "environment" },
+  { label: "quote", insertText: "quote", detail: "Quote block", kind: "environment" },
+  { label: "table", insertText: "table", detail: "Table float", kind: "environment" },
+  { label: "tabular", insertText: "tabular", detail: "Tabular layout", kind: "environment" },
+  { label: "thebibliography", insertText: "thebibliography", detail: "Manual bibliography", kind: "environment" },
+  { label: "theorem", insertText: "theorem", detail: "Theorem environment", kind: "environment" },
+  { label: "tikzpicture", insertText: "tikzpicture", detail: "TikZ drawing", kind: "environment" },
+  { label: "verbatim", insertText: "verbatim", detail: "Verbatim block", kind: "environment" },
+];
+
+let latexCompletionProviderRegistered = false;
 
 function normalizeModelPath(modelPath: string) {
   return modelPath.replace(/^\/+/, "");
@@ -22,9 +101,399 @@ function buildMarkerMessage(diagnostic: CompileDiagnostic) {
     : `${diagnostic.source}: ${diagnostic.message}`;
 }
 
+function setStoredWordSuggestionsPreference(enabled: boolean) {
+  try {
+    window.localStorage.setItem(
+      WORD_SUGGESTIONS_STORAGE_KEY,
+      String(enabled)
+    );
+  } catch {}
+}
+
+function normalizeLookupValue(value: string) {
+  return value.trim().toLowerCase();
+}
+
+function createBibliographyLookupText(entry: BibliographyEntry) {
+  return [
+    entry.citationKey,
+    entry.title,
+    entry.publication,
+    entry.venue,
+    entry.year,
+    entry.path,
+    ...entry.authors,
+    ...entry.tags,
+    ...entry.collections,
+  ]
+    .filter((value): value is string => typeof value === "string" && value.length > 0)
+    .join(" ")
+    .toLowerCase();
+}
+
+function createZoteroLookupText(item: ZoteroRemoteItem) {
+  return [
+    item.citationKey,
+    item.title,
+    item.publication,
+    item.year,
+    item.itemType,
+    ...item.authors,
+    ...item.tags,
+  ]
+    .filter((value): value is string => typeof value === "string" && value.length > 0)
+    .join(" ")
+    .toLowerCase();
+}
+
+function formatBibliographyMeta(entry: BibliographyEntry) {
+  const author = entry.authors[0] ?? "Unknown author";
+  const year = entry.year ?? "n.d.";
+  const publication = entry.publication ? `, ${entry.publication}` : "";
+
+  return `${author}, ${year}${publication}`;
+}
+
+function formatZoteroMeta(item: ZoteroRemoteItem) {
+  const author = item.authors[0] ?? "Unknown author";
+  const year = item.year ?? "n.d.";
+  const publication = item.publication ? `, ${item.publication}` : "";
+
+  return `${author}, ${year}${publication}`;
+}
+
+function extractLabelsFromText(content: string, path: string) {
+  const labels: WorkspaceLabel[] = [];
+  const seen = new Set<string>();
+  const labelPattern = /\\label\{([^}]+)\}/g;
+  let match: RegExpExecArray | null = null;
+
+  while ((match = labelPattern.exec(content)) !== null) {
+    const value = match[1]?.trim();
+
+    if (!value || seen.has(value)) {
+      continue;
+    }
+
+    seen.add(value);
+    labels.push({ path, value });
+  }
+
+  return labels;
+}
+
+function getTexIncludeTargets(
+  files: WorkspaceFile[],
+  command: "addbibresource" | "bibliography" | "include" | "input"
+) {
+  return files
+    .filter(
+      (file) => {
+        const extension = file.extension.toLowerCase();
+
+        if (file.path.startsWith(".texforge/")) {
+          return false;
+        }
+
+        if (command === "bibliography" || command === "addbibresource") {
+          return extension === ".bib";
+        }
+
+        return [".tex", ".sty", ".cls"].includes(extension);
+      }
+    )
+    .map((file) => {
+      const withoutExtension =
+        command === "bibliography"
+          ? file.path.replace(/\.bib$/i, "")
+          : file.path.replace(/\.[^.]+$/, "");
+      const insertText =
+        command === "addbibresource" ? file.path : withoutExtension;
+
+      return {
+        detail: file.path,
+        insertText,
+        kind: file.extension.toLowerCase() === ".bib" ? "constant" : "command",
+        label: insertText,
+      } satisfies LatexCompletion;
+    });
+}
+
+function scoreLookupMatch(value: string, query: string) {
+  if (!query) {
+    return 1;
+  }
+
+  const normalizedValue = normalizeLookupValue(value);
+
+  if (normalizedValue.startsWith(query)) {
+    return 4;
+  }
+
+  if (normalizedValue.includes(query)) {
+    return 2;
+  }
+
+  return 0;
+}
+
+function readStoredWordSuggestionsPreference() {
+  if (typeof window === "undefined") {
+    return true;
+  }
+
+  try {
+    const rawValue = window.localStorage.getItem(WORD_SUGGESTIONS_STORAGE_KEY);
+
+    if (rawValue === null) {
+      return true;
+    }
+
+    return rawValue === "true";
+  } catch {
+    return true;
+  }
+}
+
+function completionKindFor(
+  monaco: MonacoInstance,
+  kind: LatexCompletion["kind"]
+) {
+  switch (kind) {
+    case "class":
+      return monaco.languages.CompletionItemKind.Class;
+    case "constant":
+      return monaco.languages.CompletionItemKind.Constant;
+    case "environment":
+      return monaco.languages.CompletionItemKind.EnumMember;
+    case "function":
+      return monaco.languages.CompletionItemKind.Function;
+    default:
+      return monaco.languages.CompletionItemKind.Keyword;
+  }
+}
+
+function toSnippetSuggestion(
+  monaco: MonacoInstance,
+  completion: LatexCompletion,
+  range: MonacoNamespace.IRange
+) {
+  return {
+    detail: completion.detail,
+    documentation: completion.detail,
+    insertText: completion.insertText,
+    insertTextRules:
+      monaco.languages.CompletionItemInsertTextRule.InsertAsSnippet,
+    kind: completionKindFor(monaco, completion.kind),
+    label: completion.label,
+    range,
+  };
+}
+
+function resolveEditorLanguage(filePath: string) {
+  const extension = filePath.split(".").at(-1)?.toLowerCase() ?? "";
+
+  if (extension === "bib") {
+    return "texforge-bibtex";
+  }
+
+  if (["cls", "sty", "tex"].includes(extension)) {
+    return "texforge-latex";
+  }
+
+  if (extension === "json") {
+    return "json";
+  }
+
+  if (extension === "md") {
+    return "markdown";
+  }
+
+  return "plaintext";
+}
+
+const registerEditorLanguages: MonacoBeforeMount = (monaco) => {
+  if (!monaco.languages.getLanguages().some((language) => language.id === "texforge-latex")) {
+    monaco.languages.register({
+      extensions: [".tex", ".cls", ".sty"],
+      id: "texforge-latex",
+    });
+    monaco.languages.setMonarchTokensProvider("texforge-latex", {
+      defaultToken: "",
+      tokenizer: {
+        root: [
+          [/%.*$/, "comment"],
+          [/\\begin(?=\{)/, "keyword.environment"],
+          [/\\end(?=\{)/, "keyword.environment"],
+          [/\\[a-zA-Z@]+[*]?/, "keyword.command"],
+          [/\\./, "keyword.command"],
+          [/\$\$/, { next: "@displayMath", token: "delimiter.math" }],
+          [/\$/, { next: "@inlineMath", token: "delimiter.math" }],
+          [/[\[\]]/, "delimiter.square"],
+          [/[{}()]/, "delimiter.brace"],
+          [/#\d/, "parameter"],
+          [/([_^])(\{)/, ["operator", { next: "@group", token: "delimiter.brace" }]],
+          [/[_^&#~]/, "operator"],
+          [/\d+/, "number"],
+        ],
+        group: [
+          [/\{/, { token: "delimiter.brace", next: "@push" }],
+          [/\}/, { token: "delimiter.brace", next: "@pop" }],
+          [/%.*$/, "comment"],
+          [/\\[a-zA-Z@]+[*]?/, "keyword.command"],
+          [/\\./, "keyword.command"],
+          [/\$\$/, { next: "@displayMath", token: "delimiter.math" }],
+          [/\$/, { next: "@inlineMath", token: "delimiter.math" }],
+          [/[^\\%${}]+/, "string.argument"],
+          [/[{}]/, "delimiter.brace"],
+        ],
+        inlineMath: [
+          [/\$/, { next: "@pop", token: "delimiter.math" }],
+          [/%.*$/, "comment"],
+          [/\\[a-zA-Z@]+[*]?/, "keyword.command"],
+          [/\\./, "keyword.command"],
+          [/[{}[\]()]/, "delimiter.math"],
+          [/[-+*/=<>!,:;]+/, "operator.math"],
+          [/\d+(\.\d+)?/, "number"],
+          [/[^\\$%]+/, "string.math"],
+        ],
+        displayMath: [
+          [/\$\$/, { next: "@pop", token: "delimiter.math" }],
+          [/%.*$/, "comment"],
+          [/\\[a-zA-Z@]+[*]?/, "keyword.command"],
+          [/\\./, "keyword.command"],
+          [/[{}[\]()]/, "delimiter.math"],
+          [/[-+*/=<>!,:;]+/, "operator.math"],
+          [/\d+(\.\d+)?/, "number"],
+          [/[^\\$%]+/, "string.math"],
+        ],
+      },
+    });
+  }
+
+  if (!monaco.languages.getLanguages().some((language) => language.id === "texforge-bibtex")) {
+    monaco.languages.register({
+      extensions: [".bib"],
+      id: "texforge-bibtex",
+    });
+    monaco.languages.setMonarchTokensProvider("texforge-bibtex", {
+      defaultToken: "",
+      tokenizer: {
+        root: [
+          [/%.*$/, "comment"],
+          [/@[a-zA-Z]+/, "keyword.entry"],
+          [/[{}]/, "delimiter.brace"],
+          [/=/, "operator"],
+          [/,/, "delimiter"],
+          [/"([^"\\\\]|\\\\.)*"/, "string"],
+          [/\d{4}/, "number"],
+          [/[a-zA-Z_][\w:-]*(?=\s*=)/, "attribute.name"],
+          [/[a-zA-Z0-9_:+-]+/, "identifier"],
+        ],
+      },
+    });
+  }
+
+  if (!latexCompletionProviderRegistered) {
+    latexCompletionProviderRegistered = true;
+    monaco.languages.registerCompletionItemProvider("texforge-latex", {
+      triggerCharacters: ["\\", "{", ","],
+      provideCompletionItems(model, position) {
+        const linePrefix = model
+          .getValueInRange({
+            endColumn: position.column,
+            endLineNumber: position.lineNumber,
+            startColumn: 1,
+            startLineNumber: position.lineNumber,
+          });
+
+        const commandMatch = linePrefix.match(/\\[a-zA-Z@]*$/);
+        if (commandMatch) {
+          const startColumn = position.column - commandMatch[0].length;
+          const range = {
+            endColumn: position.column,
+            endLineNumber: position.lineNumber,
+            startColumn,
+            startLineNumber: position.lineNumber,
+          };
+
+          const commandPrefix = commandMatch[0].toLowerCase();
+          return {
+            suggestions: LATEX_COMMAND_COMPLETIONS.filter((completion) =>
+              completion.label.toLowerCase().startsWith(commandPrefix)
+            ).map((completion) => toSnippetSuggestion(monaco, completion, range)),
+          };
+        }
+
+        const environmentMatch = linePrefix.match(
+          /\\(?:begin|end)\{([^}]*)$/
+        );
+        if (environmentMatch) {
+          const typedEnvironment = environmentMatch[1] ?? "";
+          const range = {
+            endColumn: position.column,
+            endLineNumber: position.lineNumber,
+            startColumn: position.column - typedEnvironment.length,
+            startLineNumber: position.lineNumber,
+          };
+          const environmentPrefix = typedEnvironment.toLowerCase();
+
+          return {
+            suggestions: LATEX_ENVIRONMENT_COMPLETIONS.filter((completion) =>
+              completion.label.toLowerCase().startsWith(environmentPrefix)
+            ).map((completion) => ({
+              detail: completion.detail,
+              documentation: completion.detail,
+              insertText: completion.insertText,
+              kind: completionKindFor(monaco, completion.kind),
+              label: completion.label,
+              range,
+            })),
+          };
+        }
+
+        return { suggestions: [] };
+      },
+    });
+  }
+
+  monaco.editor.defineTheme("texforge-nocturne", {
+    base: "vs-dark",
+    inherit: true,
+    rules: [
+      { token: "comment", foreground: "6E7681", fontStyle: "italic" },
+      { token: "keyword", foreground: "E7913A" },
+      { token: "keyword.command", foreground: "F0A84B" },
+      { token: "keyword.environment", foreground: "F6C177", fontStyle: "bold" },
+      { token: "keyword.entry", foreground: "F0A84B", fontStyle: "bold" },
+      { token: "string", foreground: "C7DCA8" },
+      { token: "string.argument", foreground: "D8E0A5" },
+      { token: "string.math", foreground: "89C2FF" },
+      { token: "delimiter.math", foreground: "5FB3FF" },
+      { token: "delimiter.brace", foreground: "AAB2BD" },
+      { token: "delimiter.square", foreground: "8EAFD2" },
+      { token: "operator", foreground: "C792EA" },
+      { token: "operator.math", foreground: "7DCFFF" },
+      { token: "number", foreground: "7DCFFF" },
+      { token: "parameter", foreground: "FF9E64" },
+      { token: "attribute.name", foreground: "8BD5CA" },
+      { token: "identifier", foreground: "D6D8DE" },
+    ],
+    colors: {
+      "editor.background": "#17191d",
+      "editor.lineHighlightBackground": "#21252d",
+      "editorLineNumber.foreground": "#5B6470",
+      "editorLineNumber.activeForeground": "#E5E7EB",
+      "editorCursor.foreground": "#F6C177",
+      "editor.selectionBackground": "#2B3240",
+    },
+  });
+};
+
 export default function Editor() {
   const {
     activeFile,
+    bibliography,
     content,
     diagnostics,
     dirtyOpenFiles,
@@ -34,6 +503,7 @@ export default function Editor() {
     isSaving,
     lastSavedLabel,
     openFiles,
+    zotero,
     ui: { editorJumpTarget, pendingCitationInsert },
     actions: {
       clearPendingCitationInsert,
@@ -46,8 +516,20 @@ export default function Editor() {
     },
   } = useWorkspace();
   const editorRef = useRef<MonacoEditorInstance | null>(null);
+  const completionProviderDisposableRef = useRef<{ dispose: () => void } | null>(null);
   const [monaco, setMonaco] = useState<MonacoInstance | null>(null);
   const [cursorPosition, setCursorPosition] = useState({ column: 1, line: 1 });
+  const [workspaceAssistIndex, setWorkspaceAssistIndex] = useState<WorkspaceAssistIndex>({
+    labels: [],
+  });
+  const [wordSuggestionsEnabled, setWordSuggestionsEnabled] = useState(true);
+  const activeFileRef = useRef(activeFile);
+  const bibliographyEntriesRef = useRef(bibliography.entries);
+  const contentRef = useRef(content);
+  const filesRef = useRef(files);
+  const workspaceLabelsRef = useRef<WorkspaceLabel[]>([]);
+  const zoteroItemsRef = useRef(zotero.items);
+  const zoteroSearchCacheRef = useRef(new Map<string, ZoteroRemoteItem[]>());
 
   const openTabs = openFiles.map((path) => {
     const matchingFile = files.find((file) => file.path === path);
@@ -80,6 +562,69 @@ export default function Editor() {
   ).length;
   const activeFileWarningCount =
     activeFileDiagnostics.length - activeFileErrorCount;
+  const editorLanguage = useMemo(
+    () => resolveEditorLanguage(activeFile),
+    [activeFile]
+  );
+
+  useEffect(() => {
+    queueMicrotask(() => {
+      setWordSuggestionsEnabled(readStoredWordSuggestionsPreference());
+    });
+  }, []);
+
+  useEffect(() => {
+    activeFileRef.current = activeFile;
+  }, [activeFile]);
+
+  useEffect(() => {
+    bibliographyEntriesRef.current = bibliography.entries;
+  }, [bibliography.entries]);
+
+  useEffect(() => {
+    contentRef.current = content;
+  }, [content]);
+
+  useEffect(() => {
+    filesRef.current = files;
+  }, [files]);
+
+  useEffect(() => {
+    zoteroItemsRef.current = zotero.items;
+  }, [zotero.items]);
+
+  useEffect(() => {
+    workspaceLabelsRef.current = workspaceAssistIndex.labels;
+  }, [workspaceAssistIndex.labels]);
+
+  useEffect(() => {
+    let cancelled = false;
+
+    void (async () => {
+      try {
+        const response = await fetch("/api/editor/completions", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ action: "workspace-index" }),
+        });
+        const data = (await response.json().catch(() => null)) as
+          | { index?: WorkspaceAssistIndex; ok?: boolean }
+          | null;
+
+        if (cancelled || !response.ok || !data?.index) {
+          return;
+        }
+
+        setWorkspaceAssistIndex({
+          labels: Array.isArray(data.index.labels) ? data.index.labels : [],
+        });
+      } catch {}
+    })();
+
+    return () => {
+      cancelled = true;
+    };
+  }, [files]);
 
   useEffect(() => {
     if (
@@ -171,6 +716,288 @@ export default function Editor() {
     });
   }, [diagnostics, monaco]);
 
+  useEffect(() => {
+    if (!monaco) {
+      return;
+    }
+
+    completionProviderDisposableRef.current?.dispose();
+
+    completionProviderDisposableRef.current = monaco.languages.registerCompletionItemProvider(
+      "texforge-latex",
+      {
+        triggerCharacters: ["\\", "{", ",", "/"],
+        async provideCompletionItems(model, position) {
+          const linePrefix = model.getValueInRange({
+            endColumn: position.column,
+            endLineNumber: position.lineNumber,
+            startColumn: 1,
+            startLineNumber: position.lineNumber,
+          });
+
+          const citeMatch = linePrefix.match(
+            /\\(?:[A-Za-z]*cite[A-Za-z]*|nocite)\*?(?:\[[^\]]*\])*\{([^}]*)$/
+          );
+
+          if (citeMatch) {
+            const rawCiteQuery = citeMatch[1] ?? "";
+            const activeSegment = rawCiteQuery.split(",").at(-1)?.trimStart() ?? "";
+            const normalizedQuery = normalizeLookupValue(activeSegment);
+            const startColumn = position.column - activeSegment.length;
+            const range = {
+              endColumn: position.column,
+              endLineNumber: position.lineNumber,
+              startColumn,
+              startLineNumber: position.lineNumber,
+            };
+            const localSuggestions = bibliographyEntriesRef.current
+              .map((entry) => ({
+                entry,
+                score: Math.max(
+                  scoreLookupMatch(entry.citationKey, normalizedQuery),
+                  scoreLookupMatch(createBibliographyLookupText(entry), normalizedQuery)
+                ),
+              }))
+              .filter((candidate) => candidate.score > 0 || normalizedQuery.length === 0)
+              .sort((left, right) => {
+                if (right.score !== left.score) {
+                  return right.score - left.score;
+                }
+
+                return left.entry.citationKey.localeCompare(right.entry.citationKey);
+              })
+              .slice(0, 8)
+              .map((candidate) => ({
+                detail: formatBibliographyMeta(candidate.entry),
+                documentation: {
+                  isTrusted: true,
+                  value: [
+                    `**${candidate.entry.citationKey}**`,
+                    candidate.entry.title ? candidate.entry.title : null,
+                    formatBibliographyMeta(candidate.entry),
+                    `Source: \`${candidate.entry.path}\``,
+                  ]
+                    .filter((value): value is string => Boolean(value))
+                    .join("\n\n"),
+                },
+                insertText: candidate.entry.citationKey,
+                kind: monaco.languages.CompletionItemKind.Reference,
+                label: candidate.entry.citationKey,
+                range,
+                sortText: `0-${candidate.entry.citationKey}`,
+              }));
+
+            let zoteroSuggestions: Array<{
+              detail: string;
+              documentation: { isTrusted: true; value: string };
+              insertText: string;
+              kind: MonacoNamespace.languages.CompletionItemKind;
+              label: string;
+              range: MonacoNamespace.IRange;
+              sortText: string;
+            }> = [];
+
+            const zoteroSeedItems =
+              normalizedQuery.length === 0
+                ? zoteroItemsRef.current
+                : zoteroItemsRef.current.filter((item) =>
+                    createZoteroLookupText(item).includes(normalizedQuery)
+                  );
+
+            if (normalizedQuery.length > 0) {
+              if (!zoteroSearchCacheRef.current.has(normalizedQuery)) {
+                try {
+                  const response = await fetch("/api/editor/completions", {
+                    method: "POST",
+                    headers: { "Content-Type": "application/json" },
+                    body: JSON.stringify({
+                      action: "zotero-search",
+                      limit: 8,
+                      query: activeSegment.trim(),
+                    }),
+                  });
+                  const data = (await response.json().catch(() => null)) as
+                    | { items?: ZoteroRemoteItem[]; ok?: boolean }
+                    | null;
+
+                  if (response.ok) {
+                    zoteroSearchCacheRef.current.set(
+                      normalizedQuery,
+                      Array.isArray(data?.items) ? data.items : []
+                    );
+                  }
+                } catch {}
+              }
+            }
+
+            const mergedZoteroItems = [
+              ...zoteroSeedItems,
+              ...(zoteroSearchCacheRef.current.get(normalizedQuery) ?? []),
+            ].filter(
+              (item, index, collection) =>
+                collection.findIndex(
+                  (candidate) => candidate.citationKey === item.citationKey
+                ) === index
+            );
+
+            zoteroSuggestions = mergedZoteroItems
+              .map((item) => ({
+                item,
+                score: Math.max(
+                  scoreLookupMatch(item.citationKey, normalizedQuery),
+                  scoreLookupMatch(createZoteroLookupText(item), normalizedQuery)
+                ),
+              }))
+              .filter((candidate) => candidate.score > 0 || normalizedQuery.length === 0)
+              .sort((left, right) => {
+                if (right.score !== left.score) {
+                  return right.score - left.score;
+                }
+
+                return left.item.citationKey.localeCompare(right.item.citationKey);
+              })
+              .slice(0, 8)
+              .map((candidate) => ({
+                detail: `${formatZoteroMeta(candidate.item)} · Zotero`,
+                documentation: {
+                  isTrusted: true as const,
+                  value: [
+                    `**${candidate.item.citationKey}**`,
+                    candidate.item.title ? candidate.item.title : null,
+                    formatZoteroMeta(candidate.item),
+                    candidate.item.formattedReference,
+                  ]
+                    .filter((value): value is string => Boolean(value))
+                    .join("\n\n"),
+                },
+                insertText: candidate.item.citationKey,
+                kind: monaco.languages.CompletionItemKind.Reference,
+                label: candidate.item.citationKey,
+                range,
+                sortText: `1-${candidate.item.citationKey}`,
+              }));
+
+            return {
+              suggestions: [...localSuggestions, ...zoteroSuggestions].filter(
+                (item, index, collection) =>
+                  collection.findIndex(
+                    (candidate) => candidate.label === item.label
+                  ) === index
+              ),
+            };
+          }
+
+          const referenceMatch = linePrefix.match(
+            /\\(?:auto)?(?:eq)?ref\{([^}]*)$/
+          );
+
+          if (referenceMatch) {
+            const typedLabel = referenceMatch[1] ?? "";
+            const normalizedQuery = normalizeLookupValue(typedLabel);
+            const localLabels = extractLabelsFromText(
+              contentRef.current,
+              activeFileRef.current
+            );
+            const allLabels = [...workspaceLabelsRef.current, ...localLabels].filter(
+              (label, index, collection) =>
+                collection.findIndex(
+                  (candidate) => candidate.value === label.value
+                ) === index
+            );
+
+            return {
+              suggestions: allLabels
+                .filter((label) =>
+                  normalizedQuery.length === 0
+                    ? true
+                    : normalizeLookupValue(label.value).includes(normalizedQuery)
+                )
+                .sort((left, right) => left.value.localeCompare(right.value))
+                .slice(0, 24)
+                .map((label) => ({
+                  detail: label.path,
+                  documentation: {
+                    isTrusted: true as const,
+                    value: `Label from \`${label.path}\``,
+                  },
+                  insertText: label.value,
+                  kind: monaco.languages.CompletionItemKind.Reference,
+                  label: label.value,
+                  range: {
+                    endColumn: position.column,
+                    endLineNumber: position.lineNumber,
+                    startColumn: position.column - typedLabel.length,
+                    startLineNumber: position.lineNumber,
+                  },
+                })),
+            };
+          }
+
+          const includeMatch = linePrefix.match(
+            /\\(input|include|bibliography|addbibresource)\{([^}]*)$/
+          );
+
+          if (includeMatch) {
+            const includeCommand = includeMatch[1] as
+              | "addbibresource"
+              | "bibliography"
+              | "include"
+              | "input";
+            const typedPath = includeMatch[2] ?? "";
+            const normalizedQuery = normalizeLookupValue(typedPath);
+            const includeTargets = getTexIncludeTargets(
+              filesRef.current,
+              includeCommand
+            );
+
+            return {
+              suggestions: includeTargets
+                .filter((target) =>
+                  normalizedQuery.length === 0
+                    ? true
+                    : normalizeLookupValue(target.label).includes(normalizedQuery) ||
+                      normalizeLookupValue(target.detail).includes(normalizedQuery)
+                )
+                .sort((left, right) => left.label.localeCompare(right.label))
+                .slice(0, 24)
+                .map((target) => ({
+                  detail: target.detail,
+                  documentation: {
+                    isTrusted: true as const,
+                    value: `Project file: \`${target.detail}\``,
+                  },
+                  insertText: target.insertText,
+                  kind: completionKindFor(monaco, target.kind),
+                  label: target.label,
+                  range: {
+                    endColumn: position.column,
+                    endLineNumber: position.lineNumber,
+                    startColumn: position.column - typedPath.length,
+                    startLineNumber: position.lineNumber,
+                  },
+                })),
+            };
+          }
+
+          return { suggestions: [] };
+        },
+      }
+    );
+
+    return () => {
+      completionProviderDisposableRef.current?.dispose();
+      completionProviderDisposableRef.current = null;
+    };
+  }, [monaco]);
+
+  function toggleWordSuggestions() {
+    setWordSuggestionsEnabled((currentValue) => {
+      const nextValue = !currentValue;
+      setStoredWordSuggestionsPreference(nextValue);
+      return nextValue;
+    });
+  }
+
   return (
     <section className="flex h-full flex-col overflow-hidden rounded-[14px] border border-[var(--tf-border)] bg-[var(--tf-panel)] shadow-[inset_0_1px_0_rgba(255,255,255,0.03)]">
       <div className="shrink-0 border-b border-[var(--tf-border)] bg-[rgba(255,255,255,0.015)]">
@@ -218,6 +1045,18 @@ export default function Editor() {
           <div className="flex shrink-0 items-center gap-1">
             <button
               type="button"
+              onClick={toggleWordSuggestions}
+              className={`rounded-lg border px-2 py-1 text-[10px] font-medium transition ${
+                wordSuggestionsEnabled
+                  ? "border-[rgba(132,184,255,0.18)] bg-[rgba(132,184,255,0.08)] text-[#b7d6ff] hover:bg-[rgba(132,184,255,0.14)]"
+                  : "border-[var(--tf-border)] bg-white/[0.03] text-[var(--tf-text-muted)] hover:border-[var(--tf-border-strong)] hover:bg-white/[0.06] hover:text-[var(--tf-text)]"
+              }`}
+              title="Toggle generic word-based autocomplete"
+            >
+              Words {wordSuggestionsEnabled ? "On" : "Off"}
+            </button>
+            <button
+              type="button"
               onClick={() =>
                 void revealSourceInPreview({
                   column: cursorPosition.column,
@@ -258,28 +1097,10 @@ export default function Editor() {
         {hasActiveFile ? (
           <MonacoEditor
             height="100%"
-            language="latex"
+            language={editorLanguage}
             path={activeFile}
             saveViewState
-            beforeMount={(monaco) => {
-              monaco.editor.defineTheme("texforge-nocturne", {
-                base: "vs-dark",
-                inherit: true,
-                rules: [
-                  { token: "comment", foreground: "7D8693" },
-                  { token: "keyword", foreground: "E7913A" },
-                  { token: "string", foreground: "D7E5B3" },
-                ],
-                colors: {
-                  "editor.background": "#17191d",
-                  "editor.lineHighlightBackground": "#21252d",
-                  "editorLineNumber.foreground": "#5B6470",
-                  "editorLineNumber.activeForeground": "#E5E7EB",
-                  "editorCursor.foreground": "#F6C177",
-                  "editor.selectionBackground": "#2B3240",
-                },
-              });
-            }}
+            beforeMount={registerEditorLanguages}
             onMount={(editor, nextMonaco) => {
               editorRef.current = editor;
               setMonaco(nextMonaco);
@@ -303,6 +1124,11 @@ export default function Editor() {
             value={content}
             onChange={(value) => setContent(value ?? "")}
             options={{
+              quickSuggestions: {
+                comments: false,
+                other: true,
+                strings: true,
+              },
               minimap: { enabled: false },
               fontFamily:
                 '"JetBrains Mono", "SFMono-Regular", Consolas, "Liberation Mono", Menlo, monospace',
@@ -314,7 +1140,10 @@ export default function Editor() {
               scrollBeyondLastLine: false,
               overviewRulerBorder: false,
               renderLineHighlight: "gutter",
+              snippetSuggestions: "top",
+              suggestOnTriggerCharacters: true,
               tabSize: 2,
+              wordBasedSuggestions: wordSuggestionsEnabled ? "currentDocument" : "off",
             }}
           />
         ) : (

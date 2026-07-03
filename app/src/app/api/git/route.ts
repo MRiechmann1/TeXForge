@@ -9,10 +9,13 @@ import {
 } from "@/lib/server/api";
 import {
   checkoutGitReference,
+  configureGitIdentity,
+  connectGitRemote,
   commitGitChanges,
   detectGitRepository,
   discardGitPaths,
   fetchGitRepository,
+  initializeGitRepository,
   pullGitRepository,
   pushGitRepository,
   readGitFileDiff,
@@ -31,12 +34,15 @@ type GitRouteResponse = {
 
 const GIT_GET_MODES = ["diff", "status"] as const;
 const GIT_ACTIONS = [
+  "add-remote",
   "checkout",
   "commit",
   "discard",
   "fetch",
+  "init",
   "pull",
   "push",
+  "set-identity",
   "stage",
   "unstage",
 ] as const;
@@ -102,7 +108,32 @@ export async function POST(req: NextRequest) {
     let git: GitRepositoryState;
     let message: string | undefined;
 
-    if (action === "commit") {
+    if (action === "init") {
+      git = await initializeGitRepository({
+        includeLatexGitIgnore: body.includeLatexGitIgnore === true,
+        mountedWorkspaceRoot,
+        workspaceRoot,
+      });
+      message = "Git repository initialized.";
+    } else if (action === "set-identity") {
+      git = await configureGitIdentity({
+        mountedWorkspaceRoot,
+        scope: readLiteral(body, "scope", ["global", "local"], "local"),
+        userEmail: requireString(body, "userEmail"),
+        userName: requireString(body, "userName"),
+        workspaceRoot,
+      });
+      message = "Git identity saved.";
+    } else if (action === "add-remote") {
+      git = await connectGitRemote({
+        mountedWorkspaceRoot,
+        name: requireString(body, "name"),
+        replaceExisting: body.replaceExisting === true,
+        url: requireString(body, "url"),
+        workspaceRoot,
+      });
+      message = "Remote connected.";
+    } else if (action === "commit") {
       git = await commitGitChanges({
         message: requireString(body, "message"),
         mountedWorkspaceRoot,

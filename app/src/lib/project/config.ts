@@ -1,9 +1,20 @@
 export const TEXFORGE_CONFIG_PATH = "texforge.json";
 export const TEXFORGE_SCHEMA_VERSION = 1;
 
+export type ZoteroLibraryType = "group" | "user";
+
+export type TexforgeZoteroConfig = {
+  apiKey: string | null;
+  betterBibtexExportPaths: string[];
+  libraryId: string | null;
+  libraryLabel: string | null;
+  libraryType: ZoteroLibraryType;
+};
+
 export type TexforgeConfig = {
   bibliography: {
     sources: string[];
+    zotero: TexforgeZoteroConfig;
   };
   build: {
     latexmkArgs: string[];
@@ -29,6 +40,13 @@ export function derivePdfPathForTarget(
 export const DEFAULT_TEXFORGE_CONFIG: TexforgeConfig = {
   bibliography: {
     sources: [],
+    zotero: {
+      apiKey: null,
+      betterBibtexExportPaths: [],
+      libraryId: null,
+      libraryLabel: null,
+      libraryType: "user",
+    },
   },
   build: {
     latexmkArgs: ["-pdf", "-interaction=nonstopmode", "-halt-on-error"],

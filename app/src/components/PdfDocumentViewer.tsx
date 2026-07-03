@@ -4,6 +4,7 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import { ChevronLeft, ChevronRight, Search, ZoomIn, ZoomOut } from "lucide-react";
 
 type PdfJsModule = typeof import("pdfjs-dist/legacy/build/pdf.mjs");
+type PdfTextLayer = InstanceType<PdfJsModule["TextLayer"]>;
 
 type PdfDocumentViewerProps = {
   clearPreviewJumpTarget: () => void;
@@ -43,6 +44,7 @@ type SearchResult = {
 
 const MIN_ZOOM = 0.45;
 const MAX_ZOOM = 2.6;
+const MIN_RENDER_PIXEL_RATIO = 2;
 const PDF_PREVIEW_STATE_STORAGE_KEY = "texforge.pdf-preview-state";
 const ZOOM_STEP = 0.15;
 
@@ -75,6 +77,15 @@ function isPdfCancellationError(error: unknown) {
 
 function clampZoom(value: number) {
   return Math.max(MIN_ZOOM, Math.min(MAX_ZOOM, Number(value.toFixed(2))));
+}
+
+function hasActiveTextSelection() {
+  if (typeof window === "undefined") {
+    return false;
+  }
+
+  const selection = window.getSelection();
+  return !!selection && selection.toString().trim().length > 0;
 }
 
 function normalizeSearchQuery(value: string) {
@@ -223,6 +234,7 @@ export default function PdfDocumentViewer({
   const [searchQuery, setSearchQuery] = useState(initialPreviewState.searchQuery);
   const [searchIndex, setSearchIndex] = useState<SearchIndexEntry[]>([]);
   const [activeSearchIndex, setActiveSearchIndex] = useState(0);
+  const [renderCycle, setRenderCycle] = useState(0);
 
   const normalizedSearchQuery = useMemo(
     () => normalizeSearchQuery(searchQuery),
@@ -395,6 +407,14 @@ export default function PdfDocumentViewer({
       previewJumpTarget.x,
       previewJumpTarget.y
     );
+    const [right] = pageMetrics.viewport.convertToViewportPoint(
+      previewJumpTarget.x + (previewJumpTarget.width ?? previewJumpTarget.h ?? 0),
+      previewJumpTarget.y
+    );
+    const [, bottom] = pageMetrics.viewport.convertToViewportPoint(
+      previewJumpTarget.x,
+      previewJumpTarget.y - (previewJumpTarget.height ?? 0)
+    );
     const existingMarker =
       pageMetrics.shell.querySelector<HTMLElement>("[data-sync-marker]");
 
@@ -404,15 +424,30 @@ export default function PdfDocumentViewer({
 
     const marker = document.createElement("div");
     marker.dataset.syncMarker = "true";
+    const markerLeft = Math.min(left, right);
+    const markerTop = Math.min(top, bottom);
+    const markerWidth = Math.max(18, Math.abs(right - left) || 80);
+    const markerHeight = Math.max(10, Math.abs(bottom - top) || 16);
+    const boundedLeft = Math.max(
+      0,
+      Math.min(markerLeft, pageMetrics.canvas.clientWidth - markerWidth)
+    );
+    const boundedTop = Math.max(
+      0,
+      Math.min(markerTop, pageMetrics.canvas.clientHeight - markerHeight)
+    );
+
     marker.className =
-      "pointer-events-none absolute h-4 w-4 -translate-x-1/2 -translate-y-1/2 rounded-full border-2 border-[var(--tf-accent)] bg-[rgba(231,145,58,0.2)] shadow-[0_0_0_8px_rgba(231,145,58,0.12)]";
-    marker.style.left = `${left}px`;
-    marker.style.top = `${top}px`;
+      "pointer-events-none absolute rounded-[3px] border border-[rgba(91,140,214,0.58)] bg-[rgba(91,140,214,0.16)] shadow-[0_0_0_1px_rgba(255,255,255,0.2)]";
+    marker.style.left = `${boundedLeft}px`;
+    marker.style.top = `${boundedTop}px`;
+    marker.style.width = `${markerWidth}px`;
+    marker.style.height = `${markerHeight}px`;
     pageMetrics.shell.append(marker);
 
     viewport.scrollTo({
       behavior: "smooth",
-      top: Math.max(0, pageMetrics.shell.offsetTop - 18),
+      top: Math.max(0, pageMetrics.shell.offsetTop + boundedTop - viewport.clientHeight * 0.35),
     });
     setCurrentPage(previewJumpTarget.page);
     setPageInput(String(previewJumpTarget.page));
@@ -426,7 +461,7 @@ export default function PdfDocumentViewer({
       window.clearTimeout(timeoutId);
       marker.remove();
     };
-  }, [clearPreviewJumpTarget, previewJumpTarget]);
+  }, [clearPreviewJumpTarget, previewJumpTarget, renderCycle]);
 
   useEffect(() => {
     const host = hostRef.current;
@@ -439,6 +474,7 @@ export default function PdfDocumentViewer({
     let disposed = false;
     let loadingTask: { destroy: () => Promise<void> } | null = null;
     const renderTasks: Array<{ cancel: () => void; promise: Promise<unknown> }> = [];
+    const textLayerTasks: PdfTextLayer[] = [];
 
     pageMetricsRef.current.clear();
 
@@ -538,7 +574,10 @@ export default function PdfDocumentViewer({
           const scale =
             fitMode === "custom" ? zoomLevel : clampZoom(fittedScale);
           const viewport = page.getViewport({ scale });
-          const outputScale = window.devicePixelRatio || 1;
+          const outputScale = Math.max(
+            MIN_RENDER_PIXEL_RATIO,
+            window.devicePixelRatio || 1
+          );
 
           const pageShell = document.createElement("article");
           pageShell.dataset.pageNumber = String(pageNumber);
@@ -548,10 +587,15 @@ export default function PdfDocumentViewer({
           const canvas = document.createElement("canvas");
           canvas.className =
             "block rounded-none border border-[rgba(16,20,27,0.12)] bg-white shadow-[0_18px_42px_rgba(5,8,12,0.16)]";
-          canvas.width = Math.floor(viewport.width * outputScale);
-          canvas.height = Math.floor(viewport.height * outputScale);
-          canvas.style.width = `${Math.floor(viewport.width)}px`;
-          canvas.style.height = `${Math.floor(viewport.height)}px`;
+          canvas.width = Math.ceil(viewport.width * outputScale);
+          canvas.height = Math.ceil(viewport.height * outputScale);
+          canvas.style.width = `${viewport.width}px`;
+          canvas.style.height = `${viewport.height}px`;
+
+          const textLayer = document.createElement("div");
+          textLayer.className = "tf-pdf-text-layer";
+          textLayer.style.width = `${viewport.width}px`;
+          textLayer.style.height = `${viewport.height}px`;
 
           const canvasContext = canvas.getContext("2d");
 
@@ -560,10 +604,24 @@ export default function PdfDocumentViewer({
           }
 
           pageShell.classList.add("relative");
-          canvas.addEventListener("dblclick", (event) => {
+          const triggerPreviewJump = (event: MouseEvent) => {
+            if (hasActiveTextSelection()) {
+              return;
+            }
+
             const bounds = canvas.getBoundingClientRect();
             const viewportX = event.clientX - bounds.left;
             const viewportY = event.clientY - bounds.top;
+
+            if (
+              viewportX < 0 ||
+              viewportY < 0 ||
+              viewportX > bounds.width ||
+              viewportY > bounds.height
+            ) {
+              return;
+            }
+
             const [pdfX, pdfY] = viewport.convertToPdfPoint(viewportX, viewportY);
 
             void onPreviewClickRef.current({
@@ -571,7 +629,17 @@ export default function PdfDocumentViewer({
               x: pdfX,
               y: pdfY,
             });
+          };
+
+          pageShell.addEventListener("click", (event) => {
+            if (!event.metaKey && !event.ctrlKey) {
+              return;
+            }
+
+            triggerPreviewJump(event);
           });
+
+          pageShell.addEventListener("dblclick", triggerPreviewJump);
 
           const renderTask = page.render({
             canvasContext,
@@ -587,7 +655,20 @@ export default function PdfDocumentViewer({
             break;
           }
 
+          const textLayerTask = new pdfjs.TextLayer({
+            container: textLayer,
+            textContentSource: textContent,
+            viewport,
+          });
+          textLayerTasks.push(textLayerTask);
+          await textLayerTask.render();
+
+          if (disposed) {
+            break;
+          }
+
           pageShell.append(canvas);
+          pageShell.append(textLayer);
           pageMetricsRef.current.set(pageNumber, {
             canvas,
             shell: pageShell,
@@ -605,6 +686,7 @@ export default function PdfDocumentViewer({
 
         if (!disposed) {
           setSearchIndex(nextSearchIndex);
+          setRenderCycle((value) => value + 1);
 
           const viewport = scrollRef.current;
           const nextPageNumber = Math.min(
@@ -642,6 +724,7 @@ export default function PdfDocumentViewer({
     return () => {
       disposed = true;
       renderTasks.forEach((task) => task.cancel());
+      textLayerTasks.forEach((task) => task.cancel());
       void loadingTask?.destroy();
       pageMetrics.clear();
       host.innerHTML = "";
@@ -702,6 +785,28 @@ export default function PdfDocumentViewer({
 
   return (
     <div className="flex h-full min-h-0 flex-col bg-[linear-gradient(180deg,_rgba(255,255,255,0.02),_rgba(215,219,227,0.18))]">
+      <style jsx global>{`
+        .tf-pdf-text-layer {
+          position: absolute;
+          inset: 0;
+          overflow: hidden;
+          cursor: text;
+          user-select: text;
+          -webkit-user-select: text;
+          forced-color-adjust: none;
+        }
+
+        .tf-pdf-text-layer :is(span, br) {
+          position: absolute;
+          color: transparent;
+          white-space: pre;
+          transform-origin: 0% 0%;
+        }
+
+        .tf-pdf-text-layer ::selection {
+          background: rgba(91, 140, 214, 0.28);
+        }
+      `}</style>
       <div className="flex shrink-0 flex-wrap items-center gap-1.5 border-b border-[rgba(16,20,27,0.08)] bg-[rgba(255,255,255,0.88)] px-2 py-1.5">
         <div className="flex items-center gap-0.5 rounded-lg border border-[rgba(16,20,27,0.08)] bg-white px-1 py-0.5 shadow-[0_8px_18px_rgba(5,8,12,0.06)]">
           <button
@@ -790,6 +895,10 @@ export default function PdfDocumentViewer({
           >
             Fit page
           </button>
+        </div>
+
+        <div className="ml-auto rounded-lg border border-[rgba(16,20,27,0.08)] bg-white/80 px-2 py-1 text-[10px] font-medium uppercase tracking-[0.14em] text-[#6a7482] shadow-[0_8px_18px_rgba(5,8,12,0.04)]">
+          Jump to source: Ctrl/Cmd + click
         </div>
 
       </div>

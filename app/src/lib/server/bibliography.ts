@@ -1,4 +1,4 @@
-import { readFile } from "fs/promises";
+import { readFile, stat } from "fs/promises";
 
 import { loadProjectConfig } from "@/lib/server/project-config";
 import {
@@ -6,6 +6,7 @@ import {
   resolveWorkspacePath,
 } from "@/lib/server/workspace";
 import type {
+  BibliographyAttachment,
   BibliographyEntry,
   BibliographyFile,
   BibliographyIndex,
@@ -22,6 +23,7 @@ export async function indexBibliography(options: {
   workspaceRoot: string;
 }): Promise<BibliographyIndex> {
   const entries = await listWorkspaceEntries(options.workspaceRoot);
+  const watch = await readBibliographyWatchState(options.workspaceRoot);
   const bibliographyFiles = await selectBibliographyFiles(
     entries.filter(
       (entry): entry is WorkspaceFile =>
@@ -74,6 +76,67 @@ export async function indexBibliography(options: {
     totalEntries: indexedEntries.length,
     totalFiles: indexedFiles.length,
     totalIssues: issues.length,
+    watch,
+  };
+}
+
+export async function readBibliographyWatchState(workspaceRoot: string) {
+  const project = await loadProjectConfig(workspaceRoot);
+  const exportPaths = [
+    ...new Set(project.config.bibliography.zotero.betterBibtexExportPaths),
+  ];
+
+  if (exportPaths.length === 0) {
+    return {
+      availableExportPaths: [],
+      enabled: false,
+      exportPaths: [],
+      fingerprint: "",
+      missingExportPaths: [],
+      newestUpdateAt: null,
+    };
+  }
+
+  const availableExportEntries: Array<{
+    modifiedAt: string;
+    path: string;
+    size: number;
+  }> = [];
+
+  for (const exportPath of exportPaths) {
+    try {
+      const { resolvedPath } = resolveWorkspacePath(exportPath, {
+        workspaceRoot,
+      });
+      const fileStats = await stat(resolvedPath);
+
+      if (!fileStats.isFile()) {
+        continue;
+      }
+
+      availableExportEntries.push({
+        modifiedAt: fileStats.mtime.toISOString(),
+        path: exportPath,
+        size: fileStats.size,
+      });
+    } catch {}
+  }
+
+  return {
+    availableExportPaths: availableExportEntries.map((entry) => entry.path),
+    enabled: true,
+    exportPaths,
+    fingerprint: availableExportEntries
+      .map((entry) => `${entry.path}:${entry.size}:${entry.modifiedAt}`)
+      .join("|"),
+    missingExportPaths: exportPaths.filter(
+      (exportPath) =>
+        !availableExportEntries.some((entry) => entry.path === exportPath)
+    ),
+    newestUpdateAt:
+      availableExportEntries
+        .map((entry) => entry.modifiedAt)
+        .sort((left, right) => right.localeCompare(left))[0] ?? null,
   };
 }
 
@@ -117,15 +180,22 @@ export function parseBibliographyEntries(
     const fields = parseBibFields(body);
     const venue =
       VENUE_FIELDS.map((fieldName) => fields[fieldName]).find(Boolean) ?? null;
+    const publication = venue ?? fields.series ?? fields.school ?? null;
 
     entries.push({
+      attachments: parseAttachmentMetadata(fields),
       authors: parseAuthorList(fields.author ?? fields.editor ?? ""),
+      collections: parseMetadataList(fields.groups ?? fields.collections ?? ""),
       citationKey,
       doi: fields.doi ?? null,
       entryType,
       fields,
       line: countLines(contentWithoutComments.slice(0, match.index)),
       path: filePath,
+      publication,
+      tags: parseMetadataList(
+        fields.keywords ?? fields.tags ?? fields["keyword"] ?? ""
+      ),
       title: fields.title ?? null,
       venue,
       year: fields.year ?? fields.date ?? null,
@@ -142,7 +212,10 @@ async function selectBibliographyFiles(
   workspaceRoot: string
 ) {
   const project = await loadProjectConfig(workspaceRoot);
-  const configuredSources = new Set(project.config.bibliography.sources);
+  const configuredSources = new Set([
+    ...project.config.bibliography.sources,
+    ...project.config.bibliography.zotero.betterBibtexExportPaths,
+  ]);
 
   if (configuredSources.size === 0) {
     return discoveredFiles;
@@ -411,6 +484,98 @@ function parseAuthorList(value: string) {
     .split(/\s+and\s+/i)
     .map((author) => normalizeBibValue(author))
     .filter(Boolean);
+}
+
+function parseMetadataList(value: string) {
+  if (!value.trim()) {
+    return [];
+  }
+
+  return value
+    .split(/[;,]/)
+    .map((entry) => normalizeBibValue(entry))
+    .filter(Boolean);
+}
+
+function parseAttachmentMetadata(fields: Record<string, string>) {
+  const attachments: BibliographyAttachment[] = [];
+
+  if (fields.file) {
+    parseAttachmentField(fields.file).forEach((attachment) =>
+      attachments.push(attachment)
+    );
+  }
+
+  if (fields.pdf) {
+    attachments.push(createAttachment(null, fields.pdf, "application/pdf"));
+  }
+
+  if (fields["local-url"]) {
+    attachments.push(createAttachment("Local URL", fields["local-url"], null));
+  }
+
+  if (fields.url) {
+    attachments.push(createAttachment("URL", fields.url, null));
+  }
+
+  return dedupeAttachments(attachments);
+}
+
+function parseAttachmentField(value: string) {
+  return value
+    .split(";")
+    .map((entry) => entry.trim())
+    .filter(Boolean)
+    .map((entry) => {
+      const parts = entry.split(":");
+
+      if (parts.length >= 3) {
+        return createAttachment(
+          parts[0] || null,
+          parts.slice(1, -1).join(":") || "",
+          parts.at(-1) || null
+        );
+      }
+
+      if (parts.length === 2) {
+        return createAttachment(parts[0] || null, parts[1] || "", null);
+      }
+
+      return createAttachment(null, entry, null);
+    })
+    .filter((attachment) => attachment.target.length > 0);
+}
+
+function createAttachment(
+  label: string | null,
+  target: string,
+  mimeType: string | null
+): BibliographyAttachment {
+  const normalizedTarget = target.trim().replaceAll("\\", "/");
+  const normalizedLabel = label?.trim() || null;
+  const normalizedMimeType = mimeType?.trim() || null;
+
+  return {
+    kind: /^https?:\/\//i.test(normalizedTarget) ? "url" : "file",
+    label: normalizedLabel,
+    mimeType: normalizedMimeType,
+    target: normalizedTarget,
+  };
+}
+
+function dedupeAttachments(attachments: BibliographyAttachment[]) {
+  const seen = new Set<string>();
+
+  return attachments.filter((attachment) => {
+    const key = `${attachment.kind}:${attachment.target}:${attachment.mimeType ?? ""}`;
+
+    if (seen.has(key)) {
+      return false;
+    }
+
+    seen.add(key);
+    return true;
+  });
 }
 
 function stripLineComments(value: string) {

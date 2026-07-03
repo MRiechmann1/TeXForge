@@ -16,6 +16,7 @@ import {
   derivePdfPathForTarget,
   type ProjectConfigResponse,
   type TexforgeConfig,
+  type TexforgeZoteroConfig,
 } from "@/lib/project/config";
 import type {
   MountedProjectsRoot,
@@ -29,7 +30,12 @@ import type {
   WorkspaceEntry,
   WorkspaceFile,
   WorkspaceProject,
+  WorkspaceProjectCreateTemplate,
   WorkspaceSearchMatch,
+  ZoteroRemoteCollection,
+  ZoteroRemoteItem,
+  ZoteroRemoteLibrary,
+  ZoteroSyncState,
 } from "@/lib/workspace/types";
 
 export type CompileState = "idle" | "running" | "success" | "error";
@@ -106,6 +112,7 @@ type WorkspaceContextValue = {
   mountedProjectsRoot: MountedProjectsRoot;
   workspacePath: string;
   workspaces: WorkspaceProject[];
+  zotero: ZoteroSyncState;
   ui: {
     commandPaletteOpen: boolean;
     commandPaletteMode: CommandPaletteMode;
@@ -132,8 +139,10 @@ type WorkspaceContextValue = {
     createWorkspaceProject: (input: {
       path: string;
       projectName?: string;
-      template: "article" | "beamer" | "empty" | "report";
+      template: WorkspaceProjectCreateTemplate;
+      templateFile?: File | null;
     }) => Promise<boolean>;
+    discoverZoteroLibraries: () => Promise<ZoteroRemoteLibrary[]>;
     importWorkspaceProject: (input: {
       path: string;
       projectName?: string;
@@ -148,9 +157,29 @@ type WorkspaceContextValue = {
       confirmationPath: string
     ) => Promise<boolean>;
     checkoutGitReference: (reference: string) => Promise<boolean>;
+    cloneWorkspaceProjectFromRemote: (input: {
+      branch?: string;
+      path: string;
+      projectName?: string;
+      remoteUrl: string;
+    }) => Promise<boolean>;
+    browseZoteroCollections: () => Promise<ZoteroRemoteCollection[]>;
+    connectGitRemote: (input: {
+      name?: string;
+      replaceExisting?: boolean;
+      url: string;
+    }) => Promise<boolean>;
+    configureGitIdentity: (input: {
+      scope: "global" | "local";
+      userEmail: string;
+      userName: string;
+    }) => Promise<boolean>;
     discardGitPaths: (paths: string[]) => Promise<boolean>;
     deleteEntry: (entryPath: string) => Promise<boolean>;
     fetchGitRepository: () => Promise<boolean>;
+    initializeGitRepository: (options?: {
+      includeLatexGitIgnore?: boolean;
+    }) => Promise<boolean>;
     insertCitationKey: (citationKey: string) => boolean;
     openCommandPalette: (mode?: CommandPaletteMode) => void;
     openProjectSwitcher: () => void;
@@ -177,6 +206,9 @@ type WorkspaceContextValue = {
       placeholder?: string;
       title: string;
     }) => Promise<string | null>;
+    refreshZoteroItems: (
+      options?: { collectionKey?: string | null; limit?: number }
+    ) => Promise<ZoteroRemoteItem[]>;
     pullGitRepository: () => Promise<boolean>;
     pushGitRepository: () => Promise<boolean>;
     refreshFiles: () => Promise<WorkspaceEntry[]>;
@@ -212,6 +244,9 @@ type WorkspaceContextValue = {
     toggleCommandPalette: () => void;
     toggleProjectSwitcher: () => void;
     unstageGitPaths: (paths: string[]) => Promise<boolean>;
+    updateProjectZoteroSettings: (
+      input: TexforgeZoteroConfig
+    ) => Promise<boolean>;
   };
 };
 
@@ -244,6 +279,13 @@ type GitRepositoryResponse = {
 
 type BibliographyResponse = {
   bibliography?: BibliographyIndex;
+  watch?: BibliographyIndex["watch"];
+};
+
+type ZoteroResponse = {
+  collections?: ZoteroRemoteCollection[];
+  items?: ZoteroRemoteItem[];
+  libraries?: ZoteroRemoteLibrary[];
 };
 
 type WorkspaceCatalogResponse = {
@@ -312,12 +354,20 @@ const GENERATED_EXTENSIONS = new Set([
 
 const AUTO_COMPILE_STORAGE_KEY = "texforge.auto-compile";
 const AUTO_COMPILE_DEBOUNCE_MS = 1200;
+const BIBLIOGRAPHY_WATCH_POLL_MS = 5000;
 const DEFAULT_FILE = "main.tex";
 const RECENT_WORKSPACES_STORAGE_KEY = "texforge.recent-workspaces";
 const DEFAULT_PROJECT_CONFIG: ProjectConfigState = {
   config: {
     bibliography: {
       sources: [],
+      zotero: {
+        apiKey: null,
+        betterBibtexExportPaths: [],
+        libraryId: null,
+        libraryLabel: null,
+        libraryType: "user",
+      },
     },
     build: {
       latexmkArgs: ["-pdf", "-interaction=nonstopmode", "-halt-on-error"],
@@ -342,10 +392,13 @@ const DEFAULT_GIT_STATE: GitRepositoryState = {
   commits: [],
   currentBranch: null,
   hasGit: true,
+  identityConfigured: false,
   isRepository: false,
   remotes: [],
   rootPath: null,
   stagedChanges: [],
+  userEmail: null,
+  userName: null,
   unstagedChanges: [],
 };
 const DEFAULT_BIBLIOGRAPHY_INDEX: BibliographyIndex = {
@@ -353,10 +406,94 @@ const DEFAULT_BIBLIOGRAPHY_INDEX: BibliographyIndex = {
   files: [],
   generatedAt: "",
   issues: [],
+  watch: {
+    availableExportPaths: [],
+    enabled: false,
+    exportPaths: [],
+    fingerprint: "",
+    missingExportPaths: [],
+    newestUpdateAt: null,
+  },
   totalEntries: 0,
   totalFiles: 0,
   totalIssues: 0,
 };
+const DEFAULT_ZOTERO_SYNC_STATE: ZoteroSyncState = {
+  collections: [],
+  error: null,
+  issues: [],
+  items: [],
+  lastSyncedAt: null,
+  libraries: [],
+  selectedCollectionKey: null,
+  status: "idle",
+};
+
+function parseBibliographyWatch(
+  value: unknown,
+  fallback: BibliographyIndex["watch"]
+) {
+  if (
+    typeof value !== "object" ||
+    value === null ||
+    typeof (value as Record<string, unknown>).enabled !== "boolean" ||
+    !Array.isArray((value as Record<string, unknown>).exportPaths) ||
+    !Array.isArray((value as Record<string, unknown>).availableExportPaths) ||
+    !Array.isArray((value as Record<string, unknown>).missingExportPaths) ||
+    typeof (value as Record<string, unknown>).fingerprint !== "string" ||
+    !(
+      typeof (value as Record<string, unknown>).newestUpdateAt === "string" ||
+      (value as Record<string, unknown>).newestUpdateAt === null
+    )
+  ) {
+    return fallback;
+  }
+
+  return {
+    availableExportPaths: (value as Record<string, unknown>).availableExportPaths.filter(
+      (entry): entry is string => typeof entry === "string"
+    ),
+    enabled: (value as Record<string, unknown>).enabled as boolean,
+    exportPaths: (value as Record<string, unknown>).exportPaths.filter(
+      (entry): entry is string => typeof entry === "string"
+    ),
+    fingerprint: (value as Record<string, unknown>).fingerprint as string,
+    missingExportPaths: (value as Record<string, unknown>).missingExportPaths.filter(
+      (entry): entry is string => typeof entry === "string"
+    ),
+    newestUpdateAt: (value as Record<string, unknown>).newestUpdateAt as string | null,
+  };
+}
+
+function deriveZoteroSyncIssues(
+  config: TexforgeZoteroConfig,
+  syncError: string | null
+) {
+  const issues: ZoteroSyncState["issues"] = [];
+
+  if (config.apiKey && !config.libraryId) {
+    issues.push({
+      message: "A Zotero API key is configured, but no live Zotero library is selected yet.",
+      severity: "warning",
+    });
+  }
+
+  if (!config.apiKey && config.libraryId) {
+    issues.push({
+      message: "A Zotero library is selected, but the Zotero API key is missing.",
+      severity: "warning",
+    });
+  }
+
+  if (syncError) {
+    issues.push({
+      message: syncError,
+      severity: "error",
+    });
+  }
+
+  return issues;
+}
 
 function parseWorkspaceProject(value: unknown): WorkspaceProject | null {
   if (typeof value !== "object" || value === null) {
@@ -764,6 +901,7 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
   const [bibliography, setBibliography] = useState<BibliographyIndex>(
     DEFAULT_BIBLIOGRAPHY_INDEX
   );
+  const [zotero, setZotero] = useState<ZoteroSyncState>(DEFAULT_ZOTERO_SYNC_STATE);
   const [git, setGit] = useState<GitRepositoryState>(DEFAULT_GIT_STATE);
   const [gitDiff, setGitDiff] = useState<{
     diff: GitFileDiff | null;
@@ -977,10 +1115,23 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
         typeof data.bibliography.totalEntries === "number" &&
         typeof data.bibliography.totalFiles === "number" &&
         typeof data.bibliography.totalIssues === "number"
-          ? data.bibliography
+          ? {
+              ...data.bibliography,
+              watch: parseBibliographyWatch(
+                data.bibliography.watch,
+                DEFAULT_BIBLIOGRAPHY_INDEX.watch
+              ),
+            }
           : DEFAULT_BIBLIOGRAPHY_INDEX;
 
       setBibliography(nextBibliography);
+      setZotero((currentValue) => ({
+        ...currentValue,
+        issues: deriveZoteroSyncIssues(
+          project.config.bibliography.zotero,
+          currentValue.error
+        ),
+      }));
       return nextBibliography;
     } catch (error) {
       setLog(
@@ -989,6 +1140,23 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
           : "Unable to index bibliography sources."
       );
       return bibliography;
+    }
+  }
+
+  async function refreshBibliographyWatchStatus() {
+    try {
+      const response = await fetch("/api/bibliography?mode=status", {
+        cache: "no-store",
+      });
+      const data = await readJsonOrThrow<BibliographyResponse>(response);
+      const nextWatch = parseBibliographyWatch(
+        data.watch,
+        DEFAULT_BIBLIOGRAPHY_INDEX.watch
+      );
+
+      return nextWatch;
+    } catch {
+      return bibliography.watch;
     }
   }
 
@@ -1006,10 +1174,13 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
         Array.isArray(data.git.branches) &&
         Array.isArray(data.git.commits) &&
         typeof data.git.hasGit === "boolean" &&
+        typeof data.git.identityConfigured === "boolean" &&
         typeof data.git.isRepository === "boolean" &&
         Array.isArray(data.git.remotes) &&
         (typeof data.git.rootPath === "string" || data.git.rootPath === null) &&
         Array.isArray(data.git.stagedChanges) &&
+        (typeof data.git.userEmail === "string" || data.git.userEmail === null) &&
+        (typeof data.git.userName === "string" || data.git.userName === null) &&
         Array.isArray(data.git.unstagedChanges)
           ? data.git
           : DEFAULT_GIT_STATE;
@@ -1126,6 +1297,13 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
       setPreviewPdfFile(
         derivePdfPathForTarget(nextProject.config, nextCompileTarget)
       );
+      setZotero((currentValue) => ({
+        ...currentValue,
+        issues: deriveZoteroSyncIssues(
+          nextProject.config.bibliography.zotero,
+          currentValue.error
+        ),
+      }));
       return nextProject;
     } catch (error) {
       setLog(
@@ -1134,6 +1312,217 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
           : "Unable to read texforge.json."
       );
       return project;
+    }
+  }
+
+  async function updateProjectZoteroSettings(input: TexforgeZoteroConfig) {
+    try {
+      const response = await fetch("/api/project", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          action: "update-zotero-settings",
+          ...input,
+        }),
+      });
+      const data = await readJsonOrThrow<ProjectConfigResponse & { message?: string }>(
+        response
+      );
+      const discoveredCompileTargets = Array.isArray(data.compileTargets)
+        ? data.compileTargets.filter(
+            (target): target is string => typeof target === "string"
+          )
+        : [];
+      const nextProject = {
+        compileTargets:
+          discoveredCompileTargets.length > 0
+            ? discoveredCompileTargets
+            : [data.config.mainFile],
+        config: data.config,
+        configPath: data.configPath,
+        exists: data.exists,
+      };
+      const nextCompileTarget = pickCompileTarget(
+        nextProject.compileTargets,
+        compileTarget,
+        nextProject.config.mainFile
+      );
+
+      setProject(nextProject);
+      setCompileTargetState(nextCompileTarget);
+      setPreviewPdfFile(
+        derivePdfPathForTarget(nextProject.config, nextCompileTarget)
+      );
+      setZotero(DEFAULT_ZOTERO_SYNC_STATE);
+      const nextBibliography = await refreshBibliographyIndex();
+      setZotero((currentValue) => ({
+        ...currentValue,
+        issues: deriveZoteroSyncIssues(
+          nextProject.config.bibliography.zotero,
+          null
+        ),
+      }));
+      await refreshWorkspaces();
+      setLog(data.message ?? "Updated Zotero settings.");
+      return true;
+    } catch (error) {
+      setLog(
+        error instanceof Error
+          ? error.message
+          : "Unable to update Zotero settings."
+      );
+      return false;
+    }
+  }
+
+  async function discoverZoteroLibraries() {
+    setZotero((currentValue) => ({
+      ...currentValue,
+      error: null,
+      status: "loading",
+    }));
+
+    try {
+      const response = await fetch("/api/zotero", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ action: "discover-libraries" }),
+      });
+      const data = await readJsonOrThrow<ZoteroResponse>(response);
+      const libraries = Array.isArray(data.libraries) ? data.libraries : [];
+
+      setZotero((currentValue) => ({
+        ...currentValue,
+        error: null,
+        issues: deriveZoteroSyncIssues(
+          project.config.bibliography.zotero,
+          null
+        ),
+        lastSyncedAt: new Date().toISOString(),
+        libraries,
+        status: "ready",
+      }));
+      return libraries;
+    } catch (error) {
+      const message =
+        error instanceof Error ? error.message : "Unable to discover Zotero libraries.";
+
+      setZotero((currentValue) => ({
+        ...currentValue,
+        error: message,
+        issues: deriveZoteroSyncIssues(
+          project.config.bibliography.zotero,
+          message
+        ),
+        status: "error",
+      }));
+      setLog(message);
+      return [] as ZoteroRemoteLibrary[];
+    }
+  }
+
+  async function browseZoteroCollections() {
+    setZotero((currentValue) => ({
+      ...currentValue,
+      error: null,
+      status: "loading",
+    }));
+
+    try {
+      const response = await fetch("/api/zotero", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ action: "browse-collections" }),
+      });
+      const data = await readJsonOrThrow<ZoteroResponse>(response);
+      const collections = Array.isArray(data.collections) ? data.collections : [];
+
+      setZotero((currentValue) => ({
+        ...currentValue,
+        collections,
+        error: null,
+        issues: deriveZoteroSyncIssues(
+          project.config.bibliography.zotero,
+          null
+        ),
+        lastSyncedAt: new Date().toISOString(),
+        status: "ready",
+      }));
+      return collections;
+    } catch (error) {
+      const message =
+        error instanceof Error ? error.message : "Unable to browse Zotero collections.";
+
+      setZotero((currentValue) => ({
+        ...currentValue,
+        error: message,
+        issues: deriveZoteroSyncIssues(
+          project.config.bibliography.zotero,
+          message
+        ),
+        status: "error",
+      }));
+      setLog(message);
+      return [] as ZoteroRemoteCollection[];
+    }
+  }
+
+  async function refreshZoteroItems(options?: {
+    collectionKey?: string | null;
+    limit?: number;
+  }) {
+    setZotero((currentValue) => ({
+      ...currentValue,
+      error: null,
+      status: "loading",
+    }));
+
+    try {
+      const response = await fetch("/api/zotero", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          action: "preview-items",
+          collectionKey: options?.collectionKey ?? null,
+          limit: options?.limit ?? null,
+        }),
+      });
+      const data = await readJsonOrThrow<ZoteroResponse>(response);
+      const items = Array.isArray(data.items) ? data.items : [];
+
+      setZotero((currentValue) => ({
+        ...currentValue,
+        error: null,
+        items,
+        issues: deriveZoteroSyncIssues(
+          project.config.bibliography.zotero,
+          null
+        ),
+        lastSyncedAt: new Date().toISOString(),
+        selectedCollectionKey: options?.collectionKey ?? null,
+        status: "ready",
+      }));
+      setLog(
+        items.length > 0
+          ? `Loaded ${items.length} live Zotero item${items.length === 1 ? "" : "s"}.`
+          : "No live Zotero items matched that scope."
+      );
+      return items;
+    } catch (error) {
+      const message =
+        error instanceof Error ? error.message : "Unable to refresh live Zotero items.";
+
+      setZotero((currentValue) => ({
+        ...currentValue,
+        error: message,
+        issues: deriveZoteroSyncIssues(
+          project.config.bibliography.zotero,
+          message
+        ),
+        status: "error",
+      }));
+      setLog(message);
+      return [] as ZoteroRemoteItem[];
     }
   }
 
@@ -1387,6 +1776,7 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
     setCompileTargetState(DEFAULT_FILE);
     setDiagnostics([]);
     setBibliography(DEFAULT_BIBLIOGRAPHY_INDEX);
+    setZotero(DEFAULT_ZOTERO_SYNC_STATE);
     setGit(DEFAULT_GIT_STATE);
     setGitDiff({ diff: null, error: null, isLoading: false });
     setPendingCitationInsert(null);
@@ -1485,7 +1875,8 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
   async function createWorkspaceProject(input: {
     path: string;
     projectName?: string;
-    template: "article" | "beamer" | "empty" | "report";
+    template: WorkspaceProjectCreateTemplate;
+    templateFile?: File | null;
   }) {
     const normalizedWorkspacePath = normalizeClientPath(input.path);
 
@@ -1505,17 +1896,36 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
       return false;
     }
 
+    if (input.template === "custom" && !input.templateFile) {
+      setLog("Select a ZIP file for the custom template.");
+      return false;
+    }
+
     try {
-      const response = await fetch("/api/workspace", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          action: "create",
-          path: normalizedWorkspacePath,
-          projectName: input.projectName,
-          template: input.template,
-        }),
-      });
+      const response =
+        input.template === "custom"
+          ? await fetch("/api/workspace", {
+              method: "POST",
+              body: (() => {
+                const formData = new FormData();
+                formData.set("action", "create");
+                formData.set("path", normalizedWorkspacePath);
+                formData.set("projectName", input.projectName ?? "");
+                formData.set("template", input.template);
+                formData.set("templateFile", input.templateFile as File);
+                return formData;
+              })(),
+            })
+          : await fetch("/api/workspace", {
+              method: "POST",
+              headers: { "Content-Type": "application/json" },
+              body: JSON.stringify({
+                action: "create",
+                path: normalizedWorkspacePath,
+                projectName: input.projectName,
+                template: input.template,
+              }),
+            });
       const data = await readJsonOrThrow<WorkspaceCatalogResponse>(response);
       const workspaceCatalog = parseWorkspaceCatalog(data.catalog);
 
@@ -1581,6 +1991,227 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
     } catch (error) {
       setLog(
         error instanceof Error ? error.message : "Unable to import the project."
+      );
+      return false;
+    }
+  }
+
+  async function configureGitIdentity(input: {
+    scope: "global" | "local";
+    userEmail: string;
+    userName: string;
+  }) {
+    const userName = input.userName.trim();
+    const userEmail = input.userEmail.trim();
+
+    if (!userName || !userEmail) {
+      setLog("Both Git user name and email are required.");
+      return false;
+    }
+
+    return runGitMutation(
+      {
+        action: "set-identity",
+        scope: input.scope,
+        userEmail,
+        userName,
+      },
+      "Git identity saved.",
+      { rehydrateActiveFile: false }
+    );
+  }
+
+  async function promptForGitIdentity(options?: {
+    initialScope?: "global" | "local";
+    title?: string;
+  }) {
+    const userName = await requestTextInput({
+      confirmLabel: "Next",
+      defaultValue: git.userName ?? "",
+      title: options?.title ?? "Git user.name",
+    });
+
+    if (!userName) {
+      return false;
+    }
+
+    const userEmail = await requestTextInput({
+      confirmLabel: "Next",
+      defaultValue: git.userEmail ?? "",
+      title: "Git user.email",
+    });
+
+    if (!userEmail) {
+      return false;
+    }
+
+    const scope = await requestChoice<"local" | "global">({
+      choices:
+        options?.initialScope === "global"
+          ? [
+              {
+                label: "Global",
+                value: "global",
+              },
+              {
+                label: "Local",
+                value: "local",
+              },
+            ]
+          : [
+              {
+                label: "Local",
+                value: "local",
+              },
+              {
+                label: "Global",
+                value: "global",
+              },
+            ],
+      message:
+        "Local saves the identity for just this repository. Global reuses it across TeXForge projects.",
+      title: "Save Git identity where?",
+    });
+
+    if (!scope) {
+      return false;
+    }
+
+    return configureGitIdentity({
+      scope,
+      userEmail,
+      userName,
+    });
+  }
+
+  async function ensureGitIdentityForCommit() {
+    if (git.identityConfigured) {
+      return true;
+    }
+
+    return promptForGitIdentity({
+      initialScope: git.isRepository ? "local" : "global",
+      title: "Git user.name is required before committing",
+    });
+  }
+
+  async function initializeGitRepository(options?: {
+    includeLatexGitIgnore?: boolean;
+  }) {
+    if (git.isRepository) {
+      setLog("This workspace is already inside a Git repository.");
+      return false;
+    }
+
+    return runGitMutation(
+      {
+        action: "init",
+        includeLatexGitIgnore: options?.includeLatexGitIgnore === true,
+      },
+      "Git repository initialized.",
+      { rehydrateActiveFile: false }
+    );
+  }
+
+  async function connectGitRemote(input: {
+    name?: string;
+    replaceExisting?: boolean;
+    url: string;
+  }) {
+    const remoteName = (input.name ?? "origin").trim() || "origin";
+    const remoteUrl = input.url.trim();
+
+    if (!remoteUrl) {
+      setLog("A remote repository URL is required.");
+      return false;
+    }
+
+    if (!git.isRepository) {
+      setLog("Initialize a Git repository before connecting a remote.");
+      return false;
+    }
+
+    const shouldReplace =
+      input.replaceExisting ??
+      (git.remotes.includes(remoteName) &&
+        (await requestConfirmation({
+          confirmLabel: "Replace",
+          title: `Replace remote ${remoteName}?`,
+        })));
+
+    if (git.remotes.includes(remoteName) && !shouldReplace) {
+      return false;
+    }
+
+    return runGitMutation(
+      {
+        action: "add-remote",
+        name: remoteName,
+        replaceExisting: shouldReplace,
+        url: remoteUrl,
+      },
+      "Remote connected.",
+      { rehydrateActiveFile: false }
+    );
+  }
+
+  async function cloneWorkspaceProjectFromRemote(input: {
+    branch?: string;
+    path: string;
+    projectName?: string;
+    remoteUrl: string;
+  }) {
+    const normalizedWorkspacePath = normalizeClientPath(input.path);
+
+    if (!normalizedWorkspacePath) {
+      setLog("A project path is required.");
+      return false;
+    }
+
+    if (!input.remoteUrl.trim()) {
+      setLog("A remote repository URL is required.");
+      return false;
+    }
+
+    if (
+      dirtyOpenFiles.length > 0 &&
+      !(await requestConfirmation({
+        confirmLabel: "Clone",
+        message: "Unsaved tab changes will be discarded.",
+        title: "Clone and switch projects?",
+      }))
+    ) {
+      return false;
+    }
+
+    try {
+      const response = await fetch("/api/workspace", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          action: "clone-remote",
+          branch: input.branch,
+          path: normalizedWorkspacePath,
+          projectName: input.projectName,
+          remoteUrl: input.remoteUrl,
+        }),
+      });
+      const data = await readJsonOrThrow<WorkspaceCatalogResponse>(response);
+      const workspaceCatalog = parseWorkspaceCatalog(data.catalog);
+
+      setWorkspacePath(workspaceCatalog.activeWorkspace.path);
+      setMountedProjectsRoot(workspaceCatalog.mountedProjectsRoot);
+      setWorkspaces(workspaceCatalog.projects);
+      setProjectSwitcherOpen(false);
+      resetWorkspaceView();
+      await loadCurrentWorkspace(workspaceCatalog);
+      setLog(`Cloned project ${workspaceCatalog.activeWorkspace.path}.`);
+      return true;
+    } catch (error) {
+      setLog(
+        error instanceof Error
+          ? error.message
+          : "Unable to clone the remote repository."
       );
       return false;
     }
@@ -1956,6 +2587,12 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
   }
 
   async function commitGitChanges(message: string) {
+    const identityReady = await ensureGitIdentityForCommit();
+
+    if (!identityReady) {
+      return false;
+    }
+
     const savedAllDirtyFiles = await saveDirtyOpenFiles();
 
     if (!savedAllDirtyFiles) {
@@ -2554,6 +3191,48 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
   const runAutoCompile = useEffectEvent(() => {
     void compileProject();
   });
+  const pollBibliographyWatch = useEffectEvent(() => {
+    void (async () => {
+      const nextWatch = await refreshBibliographyWatchStatus();
+
+      if (!nextWatch.enabled) {
+        if (bibliography.watch.enabled) {
+          setBibliography((currentValue) => ({
+            ...currentValue,
+            watch: nextWatch,
+          }));
+        }
+
+        return;
+      }
+
+      if (nextWatch.fingerprint === bibliography.watch.fingerprint) {
+        if (
+          nextWatch.availableExportPaths.join("|") !==
+            bibliography.watch.availableExportPaths.join("|") ||
+          nextWatch.exportPaths.join("|") !== bibliography.watch.exportPaths.join("|") ||
+          nextWatch.newestUpdateAt !== bibliography.watch.newestUpdateAt
+        ) {
+          setBibliography((currentValue) => ({
+            ...currentValue,
+            watch: nextWatch,
+          }));
+        }
+
+        return;
+      }
+
+      const nextBibliography = await refreshBibliographyIndex();
+
+      if (nextBibliography.watch.fingerprint !== bibliography.watch.fingerprint) {
+        setLog(
+          nextBibliography.watch.availableExportPaths.length > 0
+            ? "Detected a Better BibTeX export change and refreshed the bibliography index."
+            : "Zotero export watch updated."
+        );
+      }
+    })();
+  });
 
   useEffect(() => {
     queueMicrotask(() => {
@@ -2589,6 +3268,21 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
     dirtyOpenFiles,
   ]);
 
+  useEffect(() => {
+    if (!bibliography.watch.enabled) {
+      return;
+    }
+
+    pollBibliographyWatch();
+    const intervalId = window.setInterval(() => {
+      pollBibliographyWatch();
+    }, BIBLIOGRAPHY_WATCH_POLL_MS);
+
+    return () => {
+      window.clearInterval(intervalId);
+    };
+  }, [bibliography.watch.enabled]);
+
   const value: WorkspaceContextValue = {
     activeFile,
     autoCompileEnabled,
@@ -2621,6 +3315,7 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
     sourceFiles,
     workspacePath,
     workspaces,
+    zotero,
     ui: {
     commandPaletteOpen,
     commandPaletteMode,
@@ -2640,6 +3335,8 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
       clearEditorJumpTarget: () => setEditorJumpTarget(null),
       clearPreviewJumpTarget: () => setPreviewJumpTarget(null),
       checkoutGitReference,
+      cloneWorkspaceProjectFromRemote,
+      browseZoteroCollections,
       closeGitDiff: () =>
         setGitDiff({ diff: null, error: null, isLoading: false }),
       closeActiveFile,
@@ -2650,9 +3347,13 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
       closeProjectSwitcher: () => setProjectSwitcherOpen(false),
       compileProject,
       commitGitChanges,
+      configureGitIdentity,
+      connectGitRemote,
       createDirectory,
       createFile,
       createWorkspaceProject,
+      discoverZoteroLibraries,
+      initializeGitRepository,
       importWorkspaceEntries,
       importWorkspaceProject,
       archiveWorkspaceProject,
@@ -2678,6 +3379,7 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
       refreshGitDiff,
       refreshGitRepository,
       refreshProjectConfig,
+      refreshZoteroItems,
       refreshWorkspaces,
       renameWorkspaceProject,
       renameEntry,
@@ -2699,6 +3401,7 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
       toggleProjectSwitcher: () =>
         setProjectSwitcherOpen((currentValue) => !currentValue),
       unstageGitPaths,
+      updateProjectZoteroSettings,
     },
   };
 

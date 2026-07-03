@@ -2,6 +2,7 @@
 
 import {
   Archive,
+  FileArchive,
   FolderOpen,
   GitBranch,
   Pencil,
@@ -14,7 +15,10 @@ import {
 import { useMemo, useState, type FormEvent } from "react";
 
 import { useWorkspace } from "@/features/workspace/WorkspaceProvider";
-import type { WorkspaceProject } from "@/lib/workspace/types";
+import type {
+  WorkspaceProject,
+  WorkspaceProjectCreateTemplate,
+} from "@/lib/workspace/types";
 
 function formatProjectLastOpened(value: string | null) {
   if (!value) {
@@ -70,6 +74,7 @@ export default function ProjectSwitcher() {
       archiveWorkspaceProject,
       closeProjectSwitcher,
       createWorkspaceProject,
+      cloneWorkspaceProjectFromRemote,
       deleteWorkspaceProject,
       importWorkspaceProject,
       renameWorkspaceProject,
@@ -82,9 +87,9 @@ export default function ProjectSwitcher() {
   const [createFormOpen, setCreateFormOpen] = useState(false);
   const [createProjectPath, setCreateProjectPath] = useState("projects/new-paper");
   const [createProjectName, setCreateProjectName] = useState("New Paper");
-  const [createProjectTemplate, setCreateProjectTemplate] = useState<
-    "article" | "beamer" | "empty" | "report"
-  >("article");
+  const [createProjectTemplate, setCreateProjectTemplate] =
+    useState<WorkspaceProjectCreateTemplate>("article");
+  const [createTemplateFile, setCreateTemplateFile] = useState<File | null>(null);
 
   const normalizedQuery = query.trim().toLowerCase();
   const sortedProjects = useMemo(() => sortProjects(workspaces), [workspaces]);
@@ -112,8 +117,10 @@ export default function ProjectSwitcher() {
       path: createProjectPath,
       projectName: createProjectName.trim() || undefined,
       template: createProjectTemplate,
+      templateFile: createTemplateFile,
     });
     setCreateFormOpen(false);
+    setCreateTemplateFile(null);
   }
 
   async function importProject() {
@@ -136,6 +143,55 @@ export default function ProjectSwitcher() {
     void importWorkspaceProject({
       path: projectPath,
       projectName: projectName?.trim() ? projectName : undefined,
+    });
+  }
+
+  async function cloneRemoteProject() {
+    const remoteUrl = await requestTextInput({
+      confirmLabel: "Next",
+      defaultValue: "",
+      title: "Remote repository URL",
+    });
+
+    if (!remoteUrl) {
+      return;
+    }
+
+    const projectPath = await requestTextInput({
+      confirmLabel: "Next",
+      defaultValue: "projects/cloned-project",
+      title: "Destination project path",
+    });
+
+    if (!projectPath) {
+      return;
+    }
+
+    const projectName = await requestTextInput({
+      confirmLabel: "Next",
+      defaultValue: "",
+      title: "Project name override",
+    });
+
+    if (projectName === null) {
+      return;
+    }
+
+    const branch = await requestTextInput({
+      confirmLabel: "Clone",
+      defaultValue: "",
+      title: "Optional branch or tag",
+    });
+
+    if (branch === null) {
+      return;
+    }
+
+    void cloneWorkspaceProjectFromRemote({
+      branch: branch.trim() || undefined,
+      path: projectPath,
+      projectName: projectName.trim() || undefined,
+      remoteUrl,
     });
   }
 
@@ -228,6 +284,14 @@ export default function ProjectSwitcher() {
               </button>
               <button
                 type="button"
+                onClick={cloneRemoteProject}
+                className="inline-flex items-center gap-1.5 rounded-lg border border-[rgba(132,184,255,0.22)] bg-[rgba(132,184,255,0.08)] px-3 py-1.5 text-xs font-medium text-[#b7d6ff] transition hover:bg-[rgba(132,184,255,0.14)]"
+              >
+                <GitBranch className="h-3.5 w-3.5" />
+                Clone repo
+              </button>
+              <button
+                type="button"
                 onClick={closeProjectSwitcher}
                 className="inline-flex h-8 w-8 items-center justify-center rounded-full border border-[var(--tf-border)] bg-white/[0.03] text-[var(--tf-text)] transition hover:border-[var(--tf-border-strong)] hover:bg-white/[0.06]"
                 title="Close projects"
@@ -240,7 +304,7 @@ export default function ProjectSwitcher() {
           {createFormOpen ? (
             <form
               onSubmit={createProject}
-              className="mt-4 grid gap-2 rounded-[14px] border border-[var(--tf-border)] bg-[var(--tf-surface)] p-3 md:grid-cols-[1fr_1fr_auto_auto]"
+              className="mt-4 grid gap-2 rounded-[14px] border border-[var(--tf-border)] bg-[var(--tf-surface)] p-3 md:grid-cols-2"
             >
               <label className="grid gap-1 text-[10px] uppercase tracking-[0.14em] text-[var(--tf-text-muted)]">
                 Path
@@ -263,9 +327,14 @@ export default function ProjectSwitcher() {
                 <select
                   value={createProjectTemplate}
                   onChange={(event) =>
-                    setCreateProjectTemplate(
-                      event.target.value as "article" | "beamer" | "empty" | "report"
-                    )
+                    {
+                      const nextTemplate = event.target.value as WorkspaceProjectCreateTemplate;
+                      setCreateProjectTemplate(nextTemplate);
+
+                      if (nextTemplate !== "custom") {
+                        setCreateTemplateFile(null);
+                      }
+                    }
                   }
                   className="rounded-lg border border-[var(--tf-border)] bg-[rgba(9,12,18,0.72)] px-2 py-1.5 text-sm normal-case tracking-normal text-[var(--tf-text)] outline-none focus:border-[var(--tf-border-strong)]"
                 >
@@ -273,9 +342,31 @@ export default function ProjectSwitcher() {
                   <option value="report">Report</option>
                   <option value="beamer">Beamer</option>
                   <option value="empty">Empty</option>
+                  <option value="custom">Custom ZIP</option>
                 </select>
               </label>
-              <div className="flex items-end gap-2">
+
+              {createProjectTemplate === "custom" ? (
+                <label className="grid gap-1 text-[10px] uppercase tracking-[0.14em] text-[var(--tf-text-muted)]">
+                  Template ZIP
+                  <span className="flex cursor-pointer items-center gap-2 rounded-lg border border-[var(--tf-border)] bg-[rgba(9,12,18,0.72)] px-2 py-1.5 text-sm normal-case tracking-normal text-[var(--tf-text)] transition hover:border-[var(--tf-border-strong)]">
+                    <FileArchive className="h-4 w-4 shrink-0 text-[var(--tf-accent)]" />
+                    <span className="truncate">
+                      {createTemplateFile?.name ?? "Choose .zip file"}
+                    </span>
+                    <input
+                      type="file"
+                      accept=".zip,application/zip"
+                      className="sr-only"
+                      onChange={(event) =>
+                        setCreateTemplateFile(event.target.files?.[0] ?? null)
+                      }
+                    />
+                  </span>
+                </label>
+              ) : null}
+
+              <div className="flex items-end gap-2 md:col-span-2">
                 <button
                   type="submit"
                   className="rounded-lg bg-[var(--tf-accent)] px-3 py-1.5 text-xs font-semibold text-[var(--tf-accent-ink)] transition hover:brightness-105"
@@ -284,7 +375,10 @@ export default function ProjectSwitcher() {
                 </button>
                 <button
                   type="button"
-                  onClick={() => setCreateFormOpen(false)}
+                  onClick={() => {
+                    setCreateFormOpen(false);
+                    setCreateTemplateFile(null);
+                  }}
                   className="rounded-lg border border-[var(--tf-border)] bg-white/[0.03] px-3 py-1.5 text-xs font-medium text-[var(--tf-text)] transition hover:border-[var(--tf-border-strong)] hover:bg-white/[0.06]"
                 >
                   Cancel

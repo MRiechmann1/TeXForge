@@ -1,4 +1,5 @@
 import { execFile } from "child_process";
+import path from "path";
 import { promisify } from "util";
 
 import { RouteError } from "@/lib/server/api";
@@ -44,7 +45,7 @@ export async function resolveSourceToPreviewSync(options: {
     [
       "view",
       "-i",
-      `${Math.max(1, options.line)}:${Math.max(1, options.column)}:0:${inputPath}`,
+      `${Math.max(1, options.line)}:${Math.max(1, options.column)}:${inputPath}`,
       "-o",
       pdfPath,
     ],
@@ -96,7 +97,7 @@ export async function resolvePreviewToSourceSync(options: {
   return {
     column: Math.max(1, readOptionalNumber(record.Column) ?? 1),
     line: Math.max(1, readRequiredPositiveNumber(record.Line, "SyncTeX line")),
-    path: normalizeWorkspacePath(inputPath),
+    path: normalizeSyncTeXInputPath(inputPath, options.workspaceRoot),
   } satisfies SyncTeXBackwardResult;
 }
 
@@ -223,4 +224,32 @@ function readRequiredNumber(value: string | undefined, label: string) {
 
 function readRequiredPositiveNumber(value: string | undefined, label: string) {
   return Math.max(1, Math.floor(readRequiredNumber(value, label)));
+}
+
+function normalizeSyncTeXInputPath(inputPath: string, workspaceRoot: string) {
+  const normalizedInputPath = inputPath.replaceAll("\\", "/");
+  const normalizedWorkspaceRoot = workspaceRoot.replaceAll("\\", "/");
+
+  if (normalizedInputPath.startsWith("/")) {
+    const workspaceRootWithoutTrailingSlash = normalizedWorkspaceRoot.replace(/\/+$/, "");
+
+    if (normalizedInputPath === workspaceRootWithoutTrailingSlash) {
+      return "";
+    }
+
+    if (
+      normalizedInputPath.startsWith(`${workspaceRootWithoutTrailingSlash}/`)
+    ) {
+      const relativePath = path
+        .posix
+        .normalize(
+          normalizedInputPath.slice(workspaceRootWithoutTrailingSlash.length + 1)
+        )
+        .replace(/^\/+/, "");
+
+      return normalizeWorkspacePath(relativePath);
+    }
+  }
+
+  return normalizeWorkspacePath(path.posix.normalize(normalizedInputPath));
 }

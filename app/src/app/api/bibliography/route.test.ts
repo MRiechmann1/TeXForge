@@ -16,6 +16,9 @@ describe("bibliography route integration", () => {
   author = {Donald E. Knuth},
   title = {Literate Programming},
   journal = {The Computer Journal},
+  keywords = {programming, tools},
+  groups = {Foundations; Writing},
+  file = {Paper:attachments/knuth.pdf:application/pdf;Publisher:https://example.com/knuth:link},
   year = {1984},
   doi = {10.1093/comjnl/27.2.97}
 }
@@ -39,11 +42,20 @@ describe("bibliography route integration", () => {
     const body = (await response.json()) as {
       bibliography: {
         entries: Array<{
+          attachments: Array<{
+            kind: string;
+            label: string | null;
+            mimeType: string | null;
+            target: string;
+          }>;
           authors: string[];
+          collections: string[];
           citationKey: string;
           doi: string | null;
           entryType: string;
           path: string;
+          publication: string | null;
+          tags: string[];
           title: string | null;
           venue: string | null;
           year: string | null;
@@ -72,19 +84,40 @@ describe("bibliography route integration", () => {
     expect(body.bibliography.entries).toEqual(
       expect.arrayContaining([
         expect.objectContaining({
+          attachments: [
+            {
+              kind: "file",
+              label: "Paper",
+              mimeType: "application/pdf",
+              target: "attachments/knuth.pdf",
+            },
+            {
+              kind: "url",
+              label: "Publisher",
+              mimeType: "link",
+              target: "https://example.com/knuth",
+            },
+          ],
           authors: ["Donald E. Knuth"],
+          collections: ["Foundations", "Writing"],
           citationKey: "knuth1984",
           doi: "10.1093/comjnl/27.2.97",
           entryType: "article",
           path: "references.bib",
+          publication: "The Computer Journal",
+          tags: ["programming", "tools"],
           title: "Literate Programming",
           venue: "The Computer Journal",
           year: "1984",
         }),
         expect.objectContaining({
+          attachments: [],
           authors: ["Leslie Lamport"],
           citationKey: "lamport1994",
           entryType: "book",
+          publication: "Addison-Wesley",
+          tags: [],
+          collections: [],
           title: "LaTeX: A Document Preparation System",
           venue: "Addison-Wesley",
           year: "1994",
@@ -135,6 +168,112 @@ describe("bibliography route integration", () => {
     expect(body.bibliography.entries).toEqual([
       expect.objectContaining({ citationKey: "primary2026" }),
     ]);
+  });
+
+  test("includes configured Better BibTeX export paths in the index", async () => {
+    const workspaceRoot = await createWorkspace({
+      "texforge.json": JSON.stringify({
+        bibliography: {
+          sources: ["primary.bib"],
+          zotero: {
+            betterBibtexExportPaths: ["zotero/export.bib"],
+            libraryType: "user",
+          },
+        },
+        mainFile: "main.tex",
+        schemaVersion: 1,
+      }),
+      "main.tex": "\\documentclass{article}\n",
+      "primary.bib": "@article{primary2026, title = {Primary}, year = {2026}}\n",
+      "zotero/export.bib":
+        "@book{zotero2026, title = {Zotero Export}, year = {2026}}\n",
+    });
+
+    setWorkspaceRoot(workspaceRoot);
+    const route = await importRouteModule<BibliographyRouteModule>(
+      new URL("./route.ts", import.meta.url)
+    );
+
+    const response = await route.GET(getRequest("/api/bibliography"));
+    const body = (await response.json()) as {
+      bibliography: {
+        entries: Array<{ citationKey: string }>;
+        files: Array<{ path: string }>;
+        totalEntries: number;
+        totalFiles: number;
+      };
+      ok: boolean;
+    };
+
+    expect(response.status).toBe(200);
+    expect(body.ok).toBe(true);
+    expect(body.bibliography.totalFiles).toBe(2);
+    expect(body.bibliography.totalEntries).toBe(2);
+    expect(body.bibliography.files).toEqual([
+      { entries: 1, path: "primary.bib" },
+      { entries: 1, path: "zotero/export.bib" },
+    ]);
+    expect(body.bibliography.entries).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({ citationKey: "primary2026" }),
+        expect.objectContaining({ citationKey: "zotero2026" }),
+      ])
+    );
+    expect(body.bibliography.watch).toEqual(
+      expect.objectContaining({
+        availableExportPaths: ["zotero/export.bib"],
+        enabled: true,
+        exportPaths: ["zotero/export.bib"],
+      })
+    );
+    expect(body.bibliography.watch.fingerprint.length).toBeGreaterThan(0);
+  });
+
+  test("returns bibliography watch status without rebuilding the whole index", async () => {
+    const workspaceRoot = await createWorkspace({
+      "texforge.json": JSON.stringify({
+        bibliography: {
+          sources: [],
+          zotero: {
+            betterBibtexExportPaths: ["zotero/export.bib", "zotero/missing.bib"],
+            libraryType: "user",
+          },
+        },
+        mainFile: "main.tex",
+        schemaVersion: 1,
+      }),
+      "main.tex": "\\documentclass{article}\n",
+      "zotero/export.bib":
+        "@book{zotero2026, title = {Zotero Export}, year = {2026}}\n",
+    });
+
+    setWorkspaceRoot(workspaceRoot);
+    const route = await importRouteModule<BibliographyRouteModule>(
+      new URL("./route.ts", import.meta.url)
+    );
+
+    const response = await route.GET(getRequest("/api/bibliography?mode=status"));
+    const body = (await response.json()) as {
+      ok: boolean;
+      watch: {
+        availableExportPaths: string[];
+        enabled: boolean;
+        exportPaths: string[];
+        fingerprint: string;
+        newestUpdateAt: string | null;
+      };
+    };
+
+    expect(response.status).toBe(200);
+    expect(body.ok).toBe(true);
+    expect(body.watch.enabled).toBe(true);
+    expect(body.watch.exportPaths).toEqual([
+      "zotero/export.bib",
+      "zotero/missing.bib",
+    ]);
+    expect(body.watch.availableExportPaths).toEqual(["zotero/export.bib"]);
+    expect(body.watch.fingerprint).toContain("zotero/export.bib");
+    expect(body.watch.newestUpdateAt).not.toBeNull();
   });
 
   test("reports duplicate keys, missing citations, and malformed entries", async () => {

@@ -1,6 +1,9 @@
-import { mkdir, readFile, readdir, rename, rm, stat, writeFile } from "fs/promises";
+import { execFile as execFileCallback } from "child_process";
+import { mkdir, mkdtemp, readFile, readdir, rename, rm, stat, writeFile } from "fs/promises";
 import path from "path";
 import type { NextRequest } from "next/server";
+import os from "os";
+import { promisify } from "util";
 
 import { RouteError } from "@/lib/server/api";
 import {
@@ -48,6 +51,7 @@ const IGNORED_DISCOVERY_DIRECTORIES = new Set([
   "node_modules",
   "out",
 ]);
+const execFile = promisify(execFileCallback);
 
 type PathKind = WorkspaceEntry["kind"];
 type CookieReader = Pick<NextRequest["cookies"], "get">;
@@ -69,6 +73,9 @@ type WorkspaceProjectScaffold = {
 
 type PartialBibliographyConfig = {
   sources?: unknown;
+  zotero?: {
+    betterBibtexExportPaths?: unknown;
+  };
 };
 
 type WorkspaceRegistry = {
@@ -281,6 +288,108 @@ export async function createWorkspaceProject(options: {
     path: normalizedProjectPath,
     projectName: scaffold.projectName,
   };
+}
+
+export async function createWorkspaceProjectFromArchive(options: {
+  archiveBuffer: Buffer;
+  archiveName?: string;
+  projectName?: string;
+  projectPath: string;
+}) {
+  const normalizedProjectPath = normalizeWorkspacePath(options.projectPath);
+  const { resolvedPath } = resolveWorkspacePath(normalizedProjectPath);
+
+  try {
+    await assertWorkspaceEntry(normalizedProjectPath);
+    throw new RouteError("That project path already exists.", {
+      code: "PATH_EXISTS",
+      status: 409,
+    });
+  } catch (error) {
+    if (!(error instanceof RouteError) || error.code !== "PATH_NOT_FOUND") {
+      throw error;
+    }
+  }
+
+  await mkdir(resolvedPath, { recursive: true });
+
+  try {
+    await extractTemplateArchiveIntoProject(
+      options.archiveBuffer,
+      resolvedPath,
+      options.archiveName
+    );
+    await collapseSingleRootDirectory(resolvedPath);
+    const importedProject = await importWorkspaceProject({
+      projectName: options.projectName,
+      projectPath: normalizedProjectPath,
+    });
+
+    return importedProject;
+  } catch (error) {
+    await rm(resolvedPath, { force: true, recursive: true });
+    throw error;
+  }
+}
+
+export async function cloneWorkspaceProjectFromRemote(options: {
+  branch?: string;
+  projectName?: string;
+  projectPath: string;
+  remoteUrl: string;
+}) {
+  const normalizedProjectPath = normalizeWorkspacePath(options.projectPath);
+  const remoteUrl = options.remoteUrl.trim();
+  const branch = options.branch?.trim();
+  const { resolvedPath } = resolveWorkspacePath(normalizedProjectPath);
+
+  if (!remoteUrl) {
+    throw new RouteError("A remote repository URL is required.", {
+      code: "MISSING_REMOTE_URL",
+      status: 400,
+    });
+  }
+
+  try {
+    await assertWorkspaceEntry(normalizedProjectPath);
+    throw new RouteError("That project path already exists.", {
+      code: "PATH_EXISTS",
+      status: 409,
+    });
+  } catch (error) {
+    if (!(error instanceof RouteError) || error.code !== "PATH_NOT_FOUND") {
+      throw error;
+    }
+  }
+
+  await mkdir(path.dirname(resolvedPath), { recursive: true });
+
+  try {
+    await execFile(
+      "git",
+      [
+        "clone",
+        ...(branch ? ["--branch", branch] : []),
+        remoteUrl,
+        resolvedPath,
+      ],
+      {
+        windowsHide: true,
+      }
+    );
+
+    return importWorkspaceProject({
+      projectName: options.projectName,
+      projectPath: normalizedProjectPath,
+    });
+  } catch {
+    await rm(resolvedPath, { force: true, recursive: true });
+
+    throw new RouteError("Unable to clone the remote repository into this workspace.", {
+      code: "GIT_CLONE_FAILED",
+      status: 409,
+    });
+  }
 }
 
 export async function importWorkspaceProject(options: {
@@ -811,6 +920,140 @@ function createWorkspaceProjectScaffold(options: {
   };
 }
 
+async function extractTemplateArchiveIntoProject(
+  archiveBuffer: Buffer,
+  destinationPath: string,
+  archiveName = "template.zip"
+) {
+  const tempDirectory = await mkdtemp(path.join(os.tmpdir(), "texforge-template-"));
+  const archivePath = path.join(tempDirectory, archiveName);
+
+  try {
+    await writeFile(archivePath, archiveBuffer);
+    await validateArchiveEntries(archivePath);
+    await extractArchive(archivePath, destinationPath);
+  } finally {
+    await rm(tempDirectory, { force: true, recursive: true });
+  }
+}
+
+async function validateArchiveEntries(archivePath: string) {
+  const rawEntries = await listArchiveEntries(archivePath);
+
+  if (rawEntries.length === 0) {
+    throw new RouteError("The uploaded ZIP template is empty.", {
+      code: "EMPTY_ARCHIVE",
+      status: 400,
+    });
+  }
+
+  const hasInvalidEntry = rawEntries.some((entry) => {
+    const normalizedEntry = entry.replaceAll("\\", "/").trim();
+
+    if (!normalizedEntry || normalizedEntry.endsWith("/")) {
+      return false;
+    }
+
+    if (normalizedEntry.startsWith("/") || /^[A-Za-z]:/.test(normalizedEntry)) {
+      return true;
+    }
+
+    return normalizedEntry
+      .split("/")
+      .filter(Boolean)
+      .some((segment) => segment === "." || segment === "..");
+  });
+
+  if (hasInvalidEntry) {
+    throw new RouteError("The uploaded ZIP contains an unsafe file path.", {
+      code: "INVALID_ARCHIVE",
+      status: 400,
+    });
+  }
+}
+
+async function listArchiveEntries(archivePath: string) {
+  if (process.platform === "win32") {
+    const { stdout } = await execFile(
+      "powershell",
+      [
+        "-NoProfile",
+        "-Command",
+        [
+          "Add-Type -AssemblyName System.IO.Compression.FileSystem",
+          `$zip = [System.IO.Compression.ZipFile]::OpenRead('${escapePowerShellString(
+            archivePath
+          )}')`,
+          "$zip.Entries | ForEach-Object { $_.FullName }",
+          "$zip.Dispose()",
+        ].join("; "),
+      ],
+      { windowsHide: true }
+    );
+
+    return stdout
+      .split(/\r?\n/)
+      .map((line) => line.trim())
+      .filter(Boolean);
+  }
+
+  const { stdout } = await execFile("unzip", ["-Z1", archivePath]);
+  return stdout
+    .split(/\r?\n/)
+    .map((line) => line.trim())
+    .filter(Boolean);
+}
+
+async function extractArchive(archivePath: string, destinationPath: string) {
+  if (process.platform === "win32") {
+    await execFile(
+      "powershell",
+      [
+        "-NoProfile",
+        "-Command",
+        `Expand-Archive -LiteralPath '${escapePowerShellString(
+          archivePath
+        )}' -DestinationPath '${escapePowerShellString(destinationPath)}' -Force`,
+      ],
+      { windowsHide: true }
+    );
+    return;
+  }
+
+  await execFile("unzip", ["-q", archivePath, "-d", destinationPath]);
+}
+
+async function collapseSingleRootDirectory(projectPath: string) {
+  while (true) {
+    const entries = await readdir(projectPath, { withFileTypes: true });
+    const visibleEntries = entries.filter((entry) => entry.name !== "__MACOSX");
+    const rootFiles = visibleEntries.filter((entry) => entry.isFile());
+    const rootDirectories = visibleEntries.filter((entry) => entry.isDirectory());
+
+    if (rootFiles.length > 0 || rootDirectories.length !== 1) {
+      return;
+    }
+
+    const nestedDirectory = rootDirectories[0];
+    const nestedDirectoryPath = path.join(projectPath, nestedDirectory.name);
+    const nestedEntries = await readdir(nestedDirectoryPath, { withFileTypes: true });
+
+    await Promise.all(
+      nestedEntries.map(async (entry) => {
+        await rename(
+          path.join(nestedDirectoryPath, entry.name),
+          path.join(projectPath, entry.name)
+        );
+      })
+    );
+    await rm(nestedDirectoryPath, { force: true, recursive: true });
+  }
+}
+
+function escapePowerShellString(value: string) {
+  return value.replaceAll("'", "''");
+}
+
 async function readWorkspaceRegistry(): Promise<WorkspaceRegistry> {
   const registryPath = path.join(
     WORKSPACE_ROOT,
@@ -875,8 +1118,18 @@ function readBibliographySources(
     .map((source) => source.trim())
     .filter(Boolean)
     .map((source) => normalizeWorkspacePath(source));
+  const normalizedExportPaths = Array.isArray(
+    bibliography.zotero?.betterBibtexExportPaths
+  )
+    ? bibliography.zotero.betterBibtexExportPaths
+        .filter((source): source is string => typeof source === "string")
+        .map((source) => source.trim())
+        .filter(Boolean)
+        .map((source) => normalizeWorkspacePath(source))
+    : [];
+  const mergedSources = [...new Set([...normalizedSources, ...normalizedExportPaths])];
 
-  return normalizedSources.length > 0 ? normalizedSources : fallbackSources;
+  return mergedSources.length > 0 ? mergedSources : fallbackSources;
 }
 
 async function readEntryFileState(

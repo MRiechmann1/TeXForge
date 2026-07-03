@@ -1,7 +1,7 @@
 FROM node:22-bookworm
 
 RUN apt-get update && apt-get install -y \
-  git latexmk texlive-latex-base texlive-latex-extra texlive-fonts-recommended biber \
+  git unzip latexmk texlive-latex-base texlive-latex-extra texlive-fonts-recommended biber \
   && rm -rf /var/lib/apt/lists/*
 
 WORKDIR /app

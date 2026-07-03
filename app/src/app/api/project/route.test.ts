@@ -4,6 +4,8 @@ import {
   createWorkspace,
   getRequest,
   importRouteModule,
+  jsonRequest,
+  readWorkspaceFile,
   setWorkspaceRoot,
 } from "@/test/workspace-test-utils";
 
@@ -45,5 +47,53 @@ describe("project route integration", () => {
     expect(body.ok).toBe(true);
     expect(body.config.mainFile).toBe("paper.tex");
     expect(body.compileTargets).toEqual(["paper.tex", "appendix.tex"]);
+  });
+
+  test("updates Zotero settings in texforge.json", async () => {
+    const workspaceRoot = await createWorkspace({
+      "main.tex": "\\documentclass{article}\n\\begin{document}\nHi\n\\end{document}\n",
+    });
+
+    setWorkspaceRoot(workspaceRoot);
+    const route = await importRouteModule<ProjectRouteModule>(
+      new URL("./route.ts", import.meta.url)
+    );
+    const response = await route.POST(
+      jsonRequest("POST", "/api/project", {
+        action: "update-zotero-settings",
+        apiKey: "secret-token",
+        betterBibtexExportPaths: ["references.bib", "zotero/library.bib"],
+        libraryId: "12345",
+        libraryLabel: "My Zotero Library",
+        libraryType: "group",
+      })
+    );
+    const body = (await response.json()) as {
+      config: {
+        bibliography: {
+          zotero: {
+            apiKey: string | null;
+            betterBibtexExportPaths: string[];
+            libraryId: string | null;
+            libraryLabel: string | null;
+            libraryType: string;
+          };
+        };
+      };
+      ok: boolean;
+    };
+
+    expect(response.status).toBe(200);
+    expect(body.ok).toBe(true);
+    expect(body.config.bibliography.zotero).toEqual({
+      apiKey: "secret-token",
+      betterBibtexExportPaths: ["references.bib", "zotero/library.bib"],
+      libraryId: "12345",
+      libraryLabel: "My Zotero Library",
+      libraryType: "group",
+    });
+    await expect(readWorkspaceFile(workspaceRoot, "texforge.json")).resolves.toContain(
+      '"libraryLabel": "My Zotero Library"'
+    );
   });
 });

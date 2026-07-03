@@ -56,6 +56,19 @@ function isPanelLayout(
   });
 }
 
+function isTypingTarget(target: EventTarget | null) {
+  if (!(target instanceof HTMLElement)) {
+    return false;
+  }
+
+  if (target.isContentEditable) {
+    return true;
+  }
+
+  const tagName = target.tagName;
+  return tagName === "INPUT" || tagName === "TEXTAREA" || tagName === "SELECT";
+}
+
 function readPersistedPanelLayout(
   storageKey: string,
   panelIds: readonly string[],
@@ -175,6 +188,14 @@ function WorkspaceShell() {
 
   useEffect(() => {
     function onKeyDown(event: KeyboardEvent) {
+      if (isTypingTarget(event.target)) {
+        if (event.key === "Escape") {
+          runHotkeyClosePalette();
+        }
+
+        return;
+      }
+
       const wantsPalette = (event.metaKey || event.ctrlKey) && event.key === "k";
       const wantsFileOpen =
         (event.metaKey || event.ctrlKey) && event.key.toLowerCase() === "p";
@@ -182,7 +203,7 @@ function WorkspaceShell() {
       const wantsCompile =
         (event.metaKey || event.ctrlKey) && event.key === "Enter";
       const wantsRefresh =
-        !event.metaKey && !event.ctrlKey && !event.altKey && event.key === "r";
+        (event.metaKey || event.ctrlKey) && event.key.toLowerCase() === "r";
 
       if (wantsPalette) {
         event.preventDefault();

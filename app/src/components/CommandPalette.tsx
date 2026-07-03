@@ -178,11 +178,15 @@ function createCitationSearchText(entry: BibliographyEntry) {
     entry.citationKey,
     entry.entryType,
     entry.title,
+    entry.publication,
     entry.venue,
     entry.year,
     entry.doi,
     entry.path,
     ...entry.authors,
+    ...entry.tags,
+    ...entry.collections,
+    ...entry.attachments.map((attachment) => attachment.label ?? attachment.target),
   ]
     .filter(
       (value): value is string =>
@@ -234,9 +238,15 @@ function createCitationLabel(entry: BibliographyEntry) {
 function createCitationMeta(entry: BibliographyEntry) {
   const author = entry.authors[0] ?? "Unknown author";
   const year = entry.year ?? "n.d.";
-  const venue = entry.venue ? `, ${entry.venue}` : "";
+  const publication = entry.publication ? `, ${entry.publication}` : "";
+  const tags =
+    entry.tags.length > 0 ? ` | tags: ${entry.tags.slice(0, 2).join(", ")}` : "";
+  const collections =
+    entry.collections.length > 0
+      ? ` | collections: ${entry.collections.slice(0, 2).join(", ")}`
+      : "";
 
-  return `${author}, ${year}${venue} (${entry.path}:${entry.line})`;
+  return `${author}, ${year}${publication}${tags}${collections} (${entry.path}:${entry.line})`;
 }
 
 function createWorkspaceMeta(workspace: WorkspaceProject) {

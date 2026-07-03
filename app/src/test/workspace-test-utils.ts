@@ -55,6 +55,19 @@ export function postRequest(url: string, headers?: Record<string, string>) {
   });
 }
 
+export function multipartRequest(
+  method: "POST",
+  url: string,
+  formData: FormData,
+  headers?: Record<string, string>
+) {
+  return new NextRequest(`http://localhost${url}`, {
+    body: formData,
+    headers,
+    method,
+  });
+}
+
 export async function importRouteModule<T>(moduleUrl: string | URL) {
   vi.resetModules();
 

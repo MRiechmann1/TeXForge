@@ -18,6 +18,7 @@ import {
   FolderPlus,
   Pencil,
   Plus,
+  Search,
   TriangleAlert,
   Trash2,
   Upload,
@@ -26,6 +27,7 @@ import {
 
 import { useWorkspace } from "@/features/workspace/WorkspaceProvider";
 import type {
+  BibliographyAttachment,
   BibliographyEntry,
   CompileDiagnostic,
   GitDiffScope,
@@ -401,8 +403,86 @@ function formatGitChange(change: GitFileChange) {
 function formatCitationEntry(entry: BibliographyEntry) {
   const author = entry.authors[0] ?? "Unknown author";
   const year = entry.year ?? "n.d.";
+  const publication = entry.publication ? `, ${entry.publication}` : "";
 
-  return `${author}, ${year}`;
+  return `${author}, ${year}${publication}`;
+}
+
+function formatCitationReference(entry: BibliographyEntry) {
+  const title = entry.title ? ` ${entry.title}.` : "";
+  const authorList =
+    entry.authors.length > 0 ? entry.authors.join(", ") : "Unknown author";
+  const publication = entry.publication ? ` ${entry.publication}.` : "";
+  const year = entry.year ? ` ${entry.year}.` : "";
+  const doi = entry.doi ? ` DOI: ${entry.doi}.` : "";
+
+  return `${authorList}.${year}${title}${publication}${doi}`.trim();
+}
+
+function normalizeCitationSearchQuery(value: string) {
+  return value.trim().toLowerCase();
+}
+
+function createCitationSearchText(entry: BibliographyEntry) {
+  return [
+    entry.citationKey,
+    entry.entryType,
+    entry.title,
+    entry.publication,
+    entry.venue,
+    entry.year,
+    entry.doi,
+    entry.path,
+    ...entry.authors,
+    ...entry.tags,
+    ...entry.collections,
+    ...entry.attachments.map((attachment) =>
+      [attachment.label, attachment.target, attachment.mimeType]
+        .filter((value): value is string => Boolean(value))
+        .join(" ")
+    ),
+  ]
+    .filter((value): value is string | number => value !== null && value !== undefined)
+    .join(" ")
+    .toLowerCase();
+}
+
+function entryMatchesCollection(
+  entry: BibliographyEntry,
+  collectionLabel: string | null
+) {
+  if (!collectionLabel) {
+    return true;
+  }
+
+  const normalizedLabel = collectionLabel.toLowerCase();
+  return entry.collections.some(
+    (collection) =>
+      collection.toLowerCase() === normalizedLabel ||
+      collection.toLowerCase().includes(normalizedLabel) ||
+      normalizedLabel.includes(collection.toLowerCase())
+  );
+}
+
+function resolveWorkspaceAttachment(
+  attachment: BibliographyAttachment,
+  filePaths: Set<string>
+) {
+  const normalizedTarget = attachment.target.replace(/^\.\/+/, "");
+
+  if (filePaths.has(normalizedTarget)) {
+    return normalizedTarget;
+  }
+
+  return null;
+}
+
+function isIsoTimestampNewer(left: string | null, right: string | null) {
+  if (!left || !right) {
+    return false;
+  }
+
+  return new Date(left).getTime() > new Date(right).getTime();
 }
 
 function getDiffLineClass(line: string) {
@@ -747,47 +827,65 @@ export default function Sidebar() {
     bibliography,
     diagnostics,
     directories,
+    files,
     git,
     gitDiff,
     generatedFiles,
     mountedProjectsRoot,
+    project,
     sourceFiles,
     workspacePath,
     workspaces,
+    zotero,
     actions: {
+      browseZoteroCollections,
       checkoutGitReference,
+      cloneWorkspaceProjectFromRemote,
       closeGitDiff,
       commitGitChanges,
+      configureGitIdentity,
+      connectGitRemote,
       createDirectory,
       createFile,
+      discoverZoteroLibraries,
       importWorkspaceEntries,
+      initializeGitRepository,
+      insertCitationKey,
       openProjectSwitcher,
       discardGitPaths,
       deleteEntry,
       fetchGitRepository,
       openFile,
+      openFileAtPosition,
       pullGitRepository,
       pushGitRepository,
+      requestChoice,
       requestConfirmation,
       requestTextInput,
       refreshBibliographyIndex,
       refreshGitRepository,
       refreshGitDiff,
+      refreshZoteroItems,
       renameEntry,
       showGitDiff,
       stageGitPaths,
       switchWorkspace,
       unstageGitPaths,
+      updateProjectZoteroSettings,
     },
   } = useWorkspace();
   const [expandedDirectoryMap, setExpandedDirectoryMap] = useState<
     Record<string, string[]>
   >({});
   const [activeTab, setActiveTab] = useState<SidebarTab>("files");
+  const [citationPreviewLimit, setCitationPreviewLimit] = useState("6");
+  const [citationQuery, setCitationQuery] = useState("");
+  const [livePreviewLimit, setLivePreviewLimit] = useState("6");
   const [renamingPath, setRenamingPath] = useState<string | null>(null);
   const [isDraggingImport, setIsDraggingImport] = useState(false);
   const fileImportInputRef = useRef<HTMLInputElement | null>(null);
   const folderImportInputRef = useRef<HTMLInputElement | null>(null);
+  const previousLivePreviewLimitRef = useRef(livePreviewLimit);
   const workspaceStorageKey = normalizeWorkspaceStorageKey(workspacePath);
   const expandedDirectories = useMemo(
     () => new Set(expandedDirectoryMap[workspaceStorageKey] ?? []),
@@ -820,6 +918,80 @@ export default function Sidebar() {
     (diagnostic) => diagnostic.severity === "error"
   ).length;
   const totalWarningCount = diagnostics.length - totalErrorCount;
+  const workspaceFilePaths = useMemo(
+    () => new Set(files.map((file) => file.path)),
+    [files]
+  );
+  const bibliographyStatusRows = useMemo(() => {
+    const rows: Array<{ message: string; severity: "error" | "warning" }> = [];
+
+    if (bibliography.watch.missingExportPaths.length > 0) {
+      rows.push({
+        message:
+          bibliography.watch.missingExportPaths.length === 1
+            ? `Missing Better BibTeX export: ${bibliography.watch.missingExportPaths[0]}`
+            : `Missing Better BibTeX exports: ${bibliography.watch.missingExportPaths.join(", ")}`,
+        severity: "warning",
+      });
+    }
+
+    if (
+      isIsoTimestampNewer(
+        bibliography.watch.newestUpdateAt,
+        bibliography.generatedAt || null
+      )
+    ) {
+      rows.push({
+        message:
+          "A Better BibTeX export changed after the current bibliography index was generated.",
+        severity: "warning",
+      });
+    }
+
+    return rows;
+  }, [
+    bibliography.generatedAt,
+    bibliography.watch.missingExportPaths,
+    bibliography.watch.newestUpdateAt,
+  ]);
+  const selectedZoteroCollection = useMemo(
+    () =>
+      zotero.collections.find(
+        (collection) => collection.key === zotero.selectedCollectionKey
+      ) ?? null,
+    [zotero.collections, zotero.selectedCollectionKey]
+  );
+  const normalizedCitationQuery = useMemo(
+    () => normalizeCitationSearchQuery(citationQuery),
+    [citationQuery]
+  );
+  const filteredBibliographyEntries = useMemo(() => {
+    return bibliography.entries.filter((entry) => {
+      if (
+        !entryMatchesCollection(entry, selectedZoteroCollection?.label ?? null)
+      ) {
+        return false;
+      }
+
+      if (normalizedCitationQuery.length === 0) {
+        return true;
+      }
+
+      return createCitationSearchText(entry).includes(normalizedCitationQuery);
+    });
+  }, [
+    bibliography.entries,
+    normalizedCitationQuery,
+    selectedZoteroCollection,
+  ]);
+  const visibleCitationEntries = useMemo(
+    () => filteredBibliographyEntries.slice(0, Number(citationPreviewLimit)),
+    [citationPreviewLimit, filteredBibliographyEntries]
+  );
+  const visibleZoteroItems = useMemo(
+    () => zotero.items.slice(0, Number(livePreviewLimit)),
+    [livePreviewLimit, zotero.items]
+  );
   const visibleExpandedDirectories = useMemo(() => {
     const nextValue = new Set(expandedDirectories);
     collectAncestorPaths(activeFile).forEach((entryPath) =>
@@ -827,6 +999,29 @@ export default function Sidebar() {
     );
     return nextValue;
   }, [activeFile, expandedDirectories]);
+
+  useEffect(() => {
+    if (previousLivePreviewLimitRef.current === livePreviewLimit) {
+      return;
+    }
+
+    previousLivePreviewLimitRef.current = livePreviewLimit;
+
+    if (zotero.status === "idle" || zotero.lastSyncedAt === null) {
+      return;
+    }
+
+    void refreshZoteroItems({
+      collectionKey: zotero.selectedCollectionKey,
+      limit: Number(livePreviewLimit),
+    }).catch(() => {});
+  }, [
+    livePreviewLimit,
+    refreshZoteroItems,
+    zotero.lastSyncedAt,
+    zotero.selectedCollectionKey,
+    zotero.status,
+  ]);
 
   function updateExpandedDirectories(
     updater: (currentValue: Set<string>) => Set<string>
@@ -1006,6 +1201,130 @@ export default function Sidebar() {
     void commitGitChanges(message).catch(() => {});
   }
 
+  async function promptForGitIdentity() {
+    const userName = await requestTextInput({
+      confirmLabel: "Next",
+      defaultValue: git.userName ?? "",
+      title: "Git user.name",
+    });
+
+    if (!userName) {
+      return;
+    }
+
+    const userEmail = await requestTextInput({
+      confirmLabel: "Next",
+      defaultValue: git.userEmail ?? "",
+      title: "Git user.email",
+    });
+
+    if (!userEmail) {
+      return;
+    }
+
+    const scope = await requestConfirmation({
+      confirmLabel: "Use global",
+      message:
+        "Use global if you want this name and email reused across projects. Choose Cancel to save it only for this repository.",
+      title: "Save Git identity globally?",
+    });
+
+    void configureGitIdentity({
+      scope: scope ? "global" : "local",
+      userEmail,
+      userName,
+    }).catch(() => {});
+  }
+
+  async function promptForRemote() {
+    const remoteUrl = await requestTextInput({
+      confirmLabel: "Next",
+      defaultValue: "",
+      title: "Remote repository URL",
+    });
+
+    if (!remoteUrl) {
+      return;
+    }
+
+    const remoteName = await requestTextInput({
+      confirmLabel: "Connect",
+      defaultValue: "origin",
+      title: "Remote name",
+    });
+
+    if (!remoteName) {
+      return;
+    }
+
+    void connectGitRemote({
+      name: remoteName,
+      url: remoteUrl,
+    }).catch(() => {});
+  }
+
+  async function promptForCloneFromRemote() {
+    const remoteUrl = await requestTextInput({
+      confirmLabel: "Next",
+      defaultValue: "",
+      title: "Clone remote repository",
+    });
+
+    if (!remoteUrl) {
+      return;
+    }
+
+    const projectPath = await requestTextInput({
+      confirmLabel: "Next",
+      defaultValue: "projects/cloned-project",
+      title: "Destination project path",
+    });
+
+    if (!projectPath) {
+      return;
+    }
+
+    const projectName = await requestTextInput({
+      confirmLabel: "Next",
+      defaultValue: "",
+      title: "Project name override",
+    });
+
+    if (projectName === null) {
+      return;
+    }
+
+    const branch = await requestTextInput({
+      confirmLabel: "Clone",
+      defaultValue: "",
+      title: "Optional branch or tag",
+    });
+
+    if (branch === null) {
+      return;
+    }
+
+    void cloneWorkspaceProjectFromRemote({
+      branch: branch.trim() || undefined,
+      path: projectPath,
+      projectName: projectName.trim() || undefined,
+      remoteUrl,
+    }).catch(() => {});
+  }
+
+  async function promptForGitInit() {
+    const includeLatexGitIgnore = await requestConfirmation({
+      confirmLabel: "Use .gitignore",
+      message:
+        "Add a LaTeX-focused `.gitignore` with common build artifacts. Choose Cancel to initialize without it.",
+      title: "Initialize Git with a LaTeX .gitignore?",
+    });
+
+    void initializeGitRepository({
+      includeLatexGitIgnore,
+    }).catch(() => {});
+  }
+
   async function promptForCheckout() {
     const reference = await requestTextInput({
       confirmLabel: "Checkout",
@@ -1018,6 +1337,327 @@ export default function Sidebar() {
     }
 
     void checkoutGitReference(reference).catch(() => {});
+  }
+
+  async function copyToClipboard(value: string, successMessage: string) {
+    try {
+      await navigator.clipboard.writeText(value);
+      return successMessage;
+    } catch {
+      return null;
+    }
+  }
+
+  async function copyCitationKey(entry: BibliographyEntry) {
+    const message = await copyToClipboard(
+      entry.citationKey,
+      `Copied citation key ${entry.citationKey}.`
+    );
+
+    if (!message) {
+      void requestTextInput({
+        confirmLabel: "Close",
+        defaultValue: entry.citationKey,
+        title: "Copy citation key",
+      });
+      return;
+    }
+  }
+
+  async function copyCitationReference(entry: BibliographyEntry) {
+    const reference = formatCitationReference(entry);
+    const message = await copyToClipboard(
+      reference,
+      `Copied a formatted reference for ${entry.citationKey}.`
+    );
+
+    if (!message) {
+      void requestTextInput({
+        confirmLabel: "Close",
+        defaultValue: reference,
+        title: "Copy formatted reference",
+      });
+      return;
+    }
+  }
+
+  async function openCitationSource(entry: BibliographyEntry) {
+    await openFileAtPosition(entry.path, {
+      column: 1,
+      endColumn: 1,
+      line: entry.line,
+    });
+  }
+
+  async function revealCitationAttachment(entry: BibliographyEntry) {
+    const attachment = entry.attachments[0];
+
+    if (!attachment) {
+      return;
+    }
+
+    const workspaceAttachmentPath =
+      attachment.kind === "file"
+        ? resolveWorkspaceAttachment(attachment, workspaceFilePaths)
+        : null;
+
+    if (workspaceAttachmentPath) {
+      await openFile(workspaceAttachmentPath);
+      return;
+    }
+
+    const attachmentSummary = [
+      attachment.label ?? (attachment.kind === "url" ? "Attachment URL" : "Attachment"),
+      attachment.target,
+      attachment.mimeType ? `Type: ${attachment.mimeType}` : null,
+    ]
+      .filter((value): value is string => Boolean(value))
+      .join(" | ");
+
+    const copied = await copyToClipboard(
+      attachmentSummary,
+      `Copied attachment details for ${entry.citationKey}.`
+    );
+
+    if (!copied) {
+      void requestTextInput({
+        confirmLabel: "Close",
+        defaultValue: attachmentSummary,
+        title: "Attachment metadata",
+      });
+    }
+  }
+
+  async function promptForZoteroSettings() {
+    const bibliographyFiles = sourceFiles
+      .filter((file) => file.extension.toLowerCase() === ".bib")
+      .sort((left, right) => left.path.localeCompare(right.path));
+    let betterBibtexExportPaths =
+      project.config.bibliography.zotero.betterBibtexExportPaths;
+
+    if (bibliographyFiles.length > 0) {
+      const exportPathMode = await requestChoice<
+        "choose-existing" | "clear" | "manual"
+      >({
+        choices: [
+          { label: "Choose project .bib", value: "choose-existing" },
+          { label: "Manual path", value: "manual" },
+          { label: "Clear export", value: "clear" },
+        ],
+        message:
+          "Pick an exported bibliography file from the current project, or fall back to manual entry.",
+        title: "Better BibTeX export source",
+      });
+
+      if (!exportPathMode) {
+        return;
+      }
+
+      if (exportPathMode === "clear") {
+        betterBibtexExportPaths = [];
+      } else if (exportPathMode === "choose-existing") {
+        const selectedBibFile = await requestChoice<string>({
+          choices: bibliographyFiles.slice(0, 12).map((file) => ({
+            label: file.name,
+            value: file.path,
+          })),
+          message: "Choose the `.bib` export file TeXForge should watch for this project.",
+          title: "Select bibliography file",
+        });
+
+        if (!selectedBibFile) {
+          return;
+        }
+
+        betterBibtexExportPaths = [selectedBibFile];
+      } else {
+        const exportPathsInput = await requestTextInput({
+          confirmLabel: "Next",
+          defaultValue:
+            project.config.bibliography.zotero.betterBibtexExportPaths.join(", "),
+          message:
+            "Enter workspace-relative Better BibTeX export paths as a comma-separated list. Leave blank to clear them.",
+          title: "Better BibTeX export paths",
+        });
+
+        if (exportPathsInput === null) {
+          return;
+        }
+
+        betterBibtexExportPaths = exportPathsInput
+          .split(",")
+          .map((entry) => entry.trim())
+          .filter(Boolean);
+      }
+    } else {
+      const exportPathsInput = await requestTextInput({
+        confirmLabel: "Next",
+        defaultValue:
+          project.config.bibliography.zotero.betterBibtexExportPaths.join(", "),
+        message:
+          "No `.bib` files were found in the project yet, so enter a workspace-relative export path manually.",
+        title: "Better BibTeX export paths",
+      });
+
+      if (exportPathsInput === null) {
+        return;
+      }
+
+      betterBibtexExportPaths = exportPathsInput
+        .split(",")
+        .map((entry) => entry.trim())
+        .filter(Boolean);
+    }
+
+    const libraryLabel = await requestTextInput({
+      confirmLabel: "Next",
+      defaultValue: project.config.bibliography.zotero.libraryLabel ?? "",
+      message:
+        "Optional label shown in TeXForge, for example your library or collection name.",
+      title: "Zotero library label",
+    });
+
+    if (libraryLabel === null) {
+      return;
+    }
+
+    const credentialMode = await requestChoice<"clear" | "keep" | "update">({
+      choices: [
+        { label: "Keep current", value: "keep" },
+        { label: "Update API", value: "update" },
+        { label: "Clear API", value: "clear" },
+      ],
+      message:
+        "Optional direct API credentials are only needed for the later sync flow.",
+      title: "Zotero API credentials",
+    });
+
+    if (!credentialMode) {
+      return;
+    }
+
+    let libraryId = project.config.bibliography.zotero.libraryId;
+    let libraryType = project.config.bibliography.zotero.libraryType;
+    let apiKey = project.config.bibliography.zotero.apiKey;
+
+    if (credentialMode === "clear") {
+      libraryId = null;
+      apiKey = null;
+    }
+
+    if (credentialMode === "update") {
+      const nextLibraryId = await requestTextInput({
+        confirmLabel: "Next",
+        defaultValue: libraryId ?? "",
+        message: "Optional Zotero library identifier used for direct API sync.",
+        title: "Zotero library ID",
+      });
+
+      if (nextLibraryId === null) {
+        return;
+      }
+
+      const nextLibraryType = await requestChoice<"group" | "user">({
+        choices: [
+          { label: "User library", value: "user" },
+          { label: "Group library", value: "group" },
+        ],
+        title: "Zotero library type",
+      });
+
+      if (!nextLibraryType) {
+        return;
+      }
+
+      const nextApiKey = await requestTextInput({
+        confirmLabel: "Save",
+        defaultValue: apiKey ?? "",
+        message: "Optional Zotero API key for direct sync.",
+        title: "Zotero API key",
+      });
+
+      if (nextApiKey === null) {
+        return;
+      }
+
+      libraryId = nextLibraryId.trim() || null;
+      libraryType = nextLibraryType;
+      apiKey = nextApiKey.trim() || null;
+    }
+
+    void updateProjectZoteroSettings({
+      apiKey,
+      betterBibtexExportPaths,
+      libraryId,
+      libraryLabel: libraryLabel.trim() || null,
+      libraryType,
+    }).catch(() => {});
+  }
+
+  async function promptForZoteroLibraryDiscovery() {
+    const libraries = await discoverZoteroLibraries();
+
+    if (libraries.length === 0) {
+      return;
+    }
+
+    const selectedLibrary = await requestChoice<string>({
+      choices: libraries.slice(0, 12).map((library) => ({
+        label: library.label,
+        value: `${library.type}:${library.id}`,
+      })),
+      message: "Choose the Zotero library TeXForge should use for live sync.",
+      title: "Select Zotero library",
+    });
+
+    if (!selectedLibrary) {
+      return;
+    }
+
+    const [libraryType, libraryId] = selectedLibrary.split(":");
+    const library = libraries.find(
+      (entry) => entry.id === libraryId && entry.type === libraryType
+    );
+
+    if (!library) {
+      return;
+    }
+
+    void updateProjectZoteroSettings({
+      ...project.config.bibliography.zotero,
+      libraryId: library.id,
+      libraryLabel: library.label,
+      libraryType: library.type,
+    }).catch(() => {});
+  }
+
+  async function promptForZoteroCollections() {
+    const collections = await browseZoteroCollections();
+
+    if (collections.length === 0) {
+      return;
+    }
+
+    const collectionChoice = await requestChoice<string>({
+      choices: [
+        { label: "Top-level items", value: "__all__" },
+        ...collections.slice(0, 11).map((collection) => ({
+          label: collection.label,
+          value: collection.key,
+        })),
+      ],
+      message: "Choose a Zotero collection to preview live items from.",
+      title: "Browse Zotero collections",
+    });
+
+    if (!collectionChoice) {
+      return;
+    }
+
+    void refreshZoteroItems({
+      collectionKey: collectionChoice === "__all__" ? null : collectionChoice,
+      limit: Number(livePreviewLimit),
+    }).catch(() => {});
   }
 
   async function switchGitBranch(reference: string) {
@@ -1057,6 +1697,29 @@ export default function Sidebar() {
     void importWorkspaceEntries(droppedEntries).catch(() => {});
   }
 
+  async function openImportPicker() {
+    const importMode = await requestChoice<"files" | "folder">({
+      choices: [
+        { label: "Files", value: "files" },
+        { label: "Folder", value: "folder" },
+      ],
+      message:
+        "Choose whether to import individual files or a whole folder tree.",
+      title: "Import into workspace",
+    });
+
+    if (!importMode) {
+      return;
+    }
+
+    if (importMode === "folder") {
+      folderImportInputRef.current?.click();
+      return;
+    }
+
+    fileImportInputRef.current?.click();
+  }
+
   return (
     <aside className="flex h-full flex-col overflow-hidden rounded-[14px] border border-[var(--tf-border)] bg-[var(--tf-panel)]">
       <div className="shrink-0 border-b border-[var(--tf-border)] px-2.5 py-2">
@@ -1078,38 +1741,6 @@ export default function Sidebar() {
               title="Open project switcher"
             >
               Projects
-            </button>
-            <button
-              type="button"
-              onClick={() => promptForFile()}
-              className="flex h-7 w-7 items-center justify-center rounded-lg border border-[var(--tf-border)] bg-white/[0.03] text-[var(--tf-text)] transition hover:border-[var(--tf-border-strong)] hover:bg-white/[0.06]"
-              title="New file"
-            >
-              <Plus className="h-3.5 w-3.5" />
-            </button>
-            <button
-              type="button"
-              onClick={() => promptForDirectory()}
-              className="flex h-7 w-7 items-center justify-center rounded-lg border border-[var(--tf-border)] bg-white/[0.03] text-[var(--tf-text)] transition hover:border-[var(--tf-border-strong)] hover:bg-white/[0.06]"
-              title="New folder"
-            >
-              <FolderPlus className="h-3.5 w-3.5" />
-            </button>
-            <button
-              type="button"
-              onClick={() => fileImportInputRef.current?.click()}
-              className="flex h-7 w-7 items-center justify-center rounded-lg border border-[var(--tf-border)] bg-white/[0.03] text-[var(--tf-text)] transition hover:border-[var(--tf-border-strong)] hover:bg-white/[0.06]"
-              title="Import files"
-            >
-              <Upload className="h-3.5 w-3.5" />
-            </button>
-            <button
-              type="button"
-              onClick={() => folderImportInputRef.current?.click()}
-              className="flex h-7 items-center justify-center rounded-lg border border-[var(--tf-border)] bg-white/[0.03] px-2 text-[10px] font-medium uppercase tracking-[0.14em] text-[var(--tf-text)] transition hover:border-[var(--tf-border-strong)] hover:bg-white/[0.06]"
-              title="Import folder"
-            >
-              Folder
             </button>
             <input
               ref={fileImportInputRef}
@@ -1152,8 +1783,17 @@ export default function Sidebar() {
             </option>
           ))}
         </select>
-        <div className="mt-2 space-y-1.5 rounded-[10px] border border-[var(--tf-border)] bg-white/[0.02] px-2 py-2">
-          <div className="flex flex-wrap items-center gap-1 text-[9px] uppercase tracking-[0.14em] text-[var(--tf-text-muted)]">
+        <div className="mt-2 rounded-[12px] border border-[var(--tf-border)] bg-white/[0.02] px-2 py-1.5">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div className="min-w-0">
+              <div className="truncate text-[11px] font-medium text-[var(--tf-text)]">
+                {currentWorkspace?.projectName ?? mountedProjectsRoot.name}
+              </div>
+              <div className="truncate text-[9px] uppercase tracking-[0.14em] text-[var(--tf-text-muted)]">
+                {workspacePath || "workspace root"}
+              </div>
+            </div>
+            <div className="flex flex-wrap items-center gap-1 text-[9px] uppercase tracking-[0.14em] text-[var(--tf-text-muted)]">
             <span
               className={`rounded-full border px-1.5 py-0.5 ${
                 currentWorkspace?.entryFileState === "ready"
@@ -1172,17 +1812,19 @@ export default function Sidebar() {
               {currentWorkspace?.bibliographySources.length ?? 0} bib
             </span>
           </div>
-          <div className="text-[10px] leading-4 text-[var(--tf-text-soft)]">
-            Main file: {currentWorkspace?.mainFile ?? "not configured"}
           </div>
-          <div className="truncate text-[10px] leading-4 text-[var(--tf-text-muted)]">
+          <div className="mt-1 grid gap-0.5 text-[10px] leading-4 text-[var(--tf-text-soft)]">
+            Main file: {currentWorkspace?.mainFile ?? "not configured"}
+            <div className="truncate text-[10px] text-[var(--tf-text-muted)]">
             Last opened: {formatProjectLastOpened(currentWorkspace?.lastOpenedAt ?? null)}
+            </div>
           </div>
         </div>
       </div>
 
       <div className="flex min-h-0 flex-1 flex-col px-2 py-2">
-        <div className="mb-2 grid grid-cols-2 gap-1">
+        <div className="mb-2 rounded-[14px] border border-[var(--tf-border)] bg-[rgba(255,255,255,0.025)] p-1">
+          <div className="grid grid-cols-2 gap-1">
           {SIDEBAR_TABS.map((tab) => {
             const selected = tab.id === activeTab;
 
@@ -1191,16 +1833,17 @@ export default function Sidebar() {
                 key={tab.id}
                 type="button"
                 onClick={() => setActiveTab(tab.id)}
-                className={`min-w-0 rounded-md px-2 py-1.5 text-left text-xs font-medium transition ${
+                className={`min-w-0 rounded-[10px] border px-2 py-1.5 text-left text-xs font-medium transition ${
                   selected
-                    ? "bg-white/[0.07] text-[var(--tf-text)]"
-                    : "text-[var(--tf-text-muted)] hover:bg-white/[0.04] hover:text-[var(--tf-text)]"
+                    ? "border-[rgba(231,145,58,0.22)] bg-[rgba(231,145,58,0.12)] text-[var(--tf-text)]"
+                    : "border-transparent text-[var(--tf-text-muted)] hover:bg-white/[0.04] hover:text-[var(--tf-text)]"
                 }`}
               >
                 <span className="block truncate">{tab.label}</span>
               </button>
             );
           })}
+          </div>
         </div>
 
         <div className="min-h-0 flex-1 overflow-auto pr-1" style={{ scrollbarGutter: "stable" }}>
@@ -1224,6 +1867,32 @@ export default function Sidebar() {
           <div className="mb-1.5 flex items-center justify-between text-[10px] uppercase tracking-[0.18em] text-[var(--tf-text-muted)]">
             <span>Workspace tree</span>
             <span>{sourceFiles.length} files</span>
+          </div>
+          <div className="mb-2 flex items-center justify-end gap-1.5">
+              <button
+                type="button"
+                onClick={() => promptForFile()}
+                className="flex h-7 w-7 items-center justify-center rounded-lg border border-[var(--tf-border)] bg-white/[0.03] text-[var(--tf-text)] transition hover:border-[var(--tf-border-strong)] hover:bg-white/[0.06]"
+                title="New file"
+              >
+                <Plus className="h-3.5 w-3.5" />
+              </button>
+              <button
+                type="button"
+                onClick={() => promptForDirectory()}
+                className="flex h-7 w-7 items-center justify-center rounded-lg border border-[var(--tf-border)] bg-white/[0.03] text-[var(--tf-text)] transition hover:border-[var(--tf-border-strong)] hover:bg-white/[0.06]"
+                title="New folder"
+              >
+                <FolderPlus className="h-3.5 w-3.5" />
+              </button>
+              <button
+                type="button"
+                onClick={() => void openImportPicker()}
+                className="flex h-7 w-7 items-center justify-center rounded-lg border border-[rgba(132,184,255,0.22)] bg-[rgba(132,184,255,0.08)] text-[#b7d6ff] transition hover:bg-[rgba(132,184,255,0.14)]"
+                title="Import files or folder"
+              >
+                <Upload className="h-3.5 w-3.5" />
+              </button>
           </div>
           <div className="mb-2 flex flex-wrap items-center gap-1 text-[10px] uppercase tracking-[0.16em] text-[var(--tf-text-muted)]">
             <span className="rounded-full border border-[rgba(235,96,91,0.24)] bg-[rgba(235,96,91,0.1)] px-1.5 py-0.5 text-[#f1a29d]">
@@ -1284,88 +1953,379 @@ export default function Sidebar() {
             </span>
           </div>
 
-          <div className="rounded-[18px] border border-[var(--tf-border)] bg-[var(--tf-surface)] p-2.5 shadow-[inset_0_1px_0_rgba(255,255,255,0.03)]">
-            <div className="flex items-start gap-2">
-              <BookOpen className="mt-0.5 h-4 w-4 shrink-0 text-[var(--tf-accent)]" />
-              <div className="min-w-0">
-                <div className="text-[12px] leading-4.5 text-[var(--tf-text)]">
-                  {bibliography.totalEntries} indexed citation
-                  {bibliography.totalEntries === 1 ? "" : "s"}
+          <div className="space-y-1.5">
+            <div className="rounded-[16px] border border-[var(--tf-border)] bg-[var(--tf-surface)] p-2 shadow-[inset_0_1px_0_rgba(255,255,255,0.03)]">
+              <div className="flex items-start gap-2">
+                <BookOpen className="mt-0.5 h-4 w-4 shrink-0 text-[var(--tf-accent)]" />
+                <div className="min-w-0">
+                  <div className="text-[12px] leading-4.5 text-[var(--tf-text)]">
+                    {bibliography.totalEntries} indexed citation
+                    {bibliography.totalEntries === 1 ? "" : "s"}
+                  </div>
+                  <div className="mt-1 text-[11px] leading-4.5 text-[var(--tf-text-soft)]">
+                    {bibliography.totalFiles > 0
+                      ? bibliography.files.map((file) => file.path).join(", ")
+                      : "No .bib files detected yet."}
+                  </div>
                 </div>
-                <div className="mt-1 text-[11px] leading-4.5 text-[var(--tf-text-soft)]">
-                  {bibliography.totalFiles > 0
-                    ? bibliography.files.map((file) => file.path).join(", ")
-                    : "No .bib files detected yet."}
+              </div>
+              <div className="mt-2 flex flex-wrap gap-1">
+                <span className="rounded-full border border-[rgba(104,184,132,0.22)] bg-[rgba(104,184,132,0.08)] px-2 py-0.5 text-[10px] uppercase tracking-[0.14em] text-[#b9e6c6]">
+                  {bibliography.totalEntries} keys
+                </span>
+                <span
+                  className={`rounded-full border px-2 py-0.5 text-[10px] uppercase tracking-[0.14em] ${
+                    bibliography.totalIssues > 0
+                      ? "border-[rgba(235,96,91,0.22)] bg-[rgba(235,96,91,0.08)] text-[#f1a29d]"
+                      : "border-[var(--tf-border)] bg-white/[0.03] text-[var(--tf-text-muted)]"
+                  }`}
+                >
+                  {bibliography.totalIssues} issue
+                  {bibliography.totalIssues === 1 ? "" : "s"}
+                </span>
+                <button
+                  type="button"
+                  onClick={() => void refreshBibliographyIndex()}
+                  className="rounded-full border border-[var(--tf-border)] bg-white/[0.03] px-2.5 py-0.5 text-[9px] font-medium uppercase tracking-[0.14em] text-[var(--tf-text)] transition hover:border-[var(--tf-border-strong)] hover:bg-white/[0.06]"
+                >
+                  Refresh
+                </button>
+                <button
+                  type="button"
+                  onClick={promptForZoteroSettings}
+                  className="rounded-full border border-[rgba(132,184,255,0.22)] bg-[rgba(132,184,255,0.08)] px-2.5 py-0.5 text-[9px] font-medium uppercase tracking-[0.14em] text-[#b7d6ff] transition hover:bg-[rgba(132,184,255,0.14)]"
+                >
+                  Zotero
+                </button>
+                <button
+                  type="button"
+                  onClick={() => void promptForZoteroLibraryDiscovery()}
+                  className="rounded-full border border-[rgba(132,184,255,0.22)] bg-[rgba(132,184,255,0.08)] px-2.5 py-0.5 text-[9px] font-medium uppercase tracking-[0.14em] text-[#b7d6ff] transition hover:bg-[rgba(132,184,255,0.14)]"
+                >
+                  Discover
+                </button>
+                <button
+                  type="button"
+                  onClick={() => void promptForZoteroCollections()}
+                  className="rounded-full border border-[var(--tf-border)] bg-white/[0.03] px-2.5 py-0.5 text-[9px] font-medium uppercase tracking-[0.14em] text-[var(--tf-text)] transition hover:border-[var(--tf-border-strong)] hover:bg-white/[0.06]"
+                >
+                  Collections
+                </button>
+                <button
+                  type="button"
+                  onClick={() =>
+                  void refreshZoteroItems({
+                      collectionKey: zotero.selectedCollectionKey,
+                      limit: Number(livePreviewLimit),
+                    })
+                  }
+                  className="rounded-full border border-[rgba(104,184,132,0.22)] bg-[rgba(104,184,132,0.08)] px-2.5 py-0.5 text-[9px] font-medium uppercase tracking-[0.14em] text-[#b9e6c6] transition hover:bg-[rgba(104,184,132,0.14)]"
+                >
+                  Live refresh
+                </button>
+              </div>
+              <div className="mt-2 grid gap-1.5 md:grid-cols-[minmax(0,1fr)_auto_auto]">
+                <label className="relative block">
+                  <span className="sr-only">Search citations</span>
+                  <Search className="pointer-events-none absolute left-2 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-[var(--tf-text-muted)]" />
+                  <input
+                    type="text"
+                    value={citationQuery}
+                    onChange={(event) => setCitationQuery(event.target.value)}
+                    placeholder="Search citations, authors, tags, DOI..."
+                    className="w-full rounded-2xl border border-[var(--tf-border)] bg-[rgba(9,12,18,0.72)] py-1.5 pl-7 pr-3 text-[11px] text-[var(--tf-text)] outline-none transition hover:border-[var(--tf-border-strong)] focus:border-[var(--tf-border-strong)]"
+                  />
+                </label>
+                <label className="flex items-center gap-2 rounded-2xl border border-[var(--tf-border)] bg-[rgba(9,12,18,0.5)] px-2 py-1 text-[10px] uppercase tracking-[0.14em] text-[var(--tf-text-muted)]">
+                  Local
+                  <select
+                    value={citationPreviewLimit}
+                    onChange={(event) => setCitationPreviewLimit(event.target.value)}
+                    className="rounded-xl border border-[var(--tf-border)] bg-[rgba(9,12,18,0.82)] px-2 py-1 text-[10px] text-[var(--tf-text)] outline-none"
+                  >
+                    <option value="4">4</option>
+                    <option value="6">6</option>
+                    <option value="8">8</option>
+                    <option value="12">12</option>
+                  </select>
+                </label>
+                <label className="flex items-center gap-2 rounded-2xl border border-[var(--tf-border)] bg-[rgba(9,12,18,0.5)] px-2 py-1 text-[10px] uppercase tracking-[0.14em] text-[var(--tf-text-muted)]">
+                  Live
+                  <select
+                    value={livePreviewLimit}
+                    onChange={(event) => setLivePreviewLimit(event.target.value)}
+                    className="rounded-xl border border-[var(--tf-border)] bg-[rgba(9,12,18,0.82)] px-2 py-1 text-[10px] text-[var(--tf-text)] outline-none"
+                  >
+                    <option value="3">3</option>
+                    <option value="6">6</option>
+                    <option value="8">8</option>
+                    <option value="12">12</option>
+                  </select>
+                </label>
+              </div>
+              <div className="mt-2 rounded-[14px] border border-[rgba(132,184,255,0.16)] bg-[rgba(132,184,255,0.05)] px-2 py-1.5">
+                <div className="flex flex-wrap items-center gap-1 text-[10px] uppercase tracking-[0.14em] text-[var(--tf-text-muted)]">
+                  <span className="rounded-full border border-[rgba(132,184,255,0.22)] bg-[rgba(132,184,255,0.08)] px-2 py-0.5 text-[#b7d6ff]">
+                    {project.config.bibliography.zotero.libraryLabel ?? "No Zotero label"}
+                  </span>
+                  <span className="rounded-full border border-[var(--tf-border)] bg-white/[0.03] px-2 py-0.5">
+                    {project.config.bibliography.zotero.betterBibtexExportPaths.length} export
+                    {project.config.bibliography.zotero.betterBibtexExportPaths.length === 1
+                      ? ""
+                      : "s"}
+                  </span>
+                  <span className="rounded-full border border-[var(--tf-border)] bg-white/[0.03] px-2 py-0.5">
+                    {project.config.bibliography.zotero.apiKey ? "API ready" : "API optional"}
+                  </span>
+                  <span className="rounded-full border border-[var(--tf-border)] bg-white/[0.03] px-2 py-0.5">
+                    {bibliography.watch.enabled
+                      ? `${bibliography.watch.availableExportPaths.length}/${bibliography.watch.exportPaths.length} watched`
+                      : "Watch off"}
+                  </span>
                 </div>
+
+                <div className="mt-1 text-[10px] leading-4 text-[var(--tf-text-soft)]">
+                  {project.config.bibliography.zotero.betterBibtexExportPaths.length > 0
+                    ? project.config.bibliography.zotero.betterBibtexExportPaths.join(", ")
+                    : "No Better BibTeX export paths configured yet."}
+                </div>
+                <div className="mt-0.5 text-[10px] leading-4 text-[var(--tf-text-muted)]">
+                  {project.config.bibliography.zotero.libraryId
+                    ? `${project.config.bibliography.zotero.libraryType} library ${project.config.bibliography.zotero.libraryId}`
+                    : "Direct Zotero API sync is not configured yet."}
+                </div>
+                <div className="mt-0.5 text-[10px] leading-4 text-[var(--tf-text-muted)]">
+                  {zotero.lastSyncedAt
+                    ? `Live sync ${zotero.status} at ${new Intl.DateTimeFormat(undefined, {
+                        hour: "2-digit",
+                        minute: "2-digit",
+                        second: "2-digit",
+                      }).format(new Date(zotero.lastSyncedAt))}`
+                    : "Live Zotero sync has not run yet."}
+                </div>
+                {selectedZoteroCollection ? (
+                  <div className="mt-1 flex flex-wrap items-center gap-1.5 text-[10px] uppercase tracking-[0.14em] text-[var(--tf-text-muted)]">
+                    <span className="rounded-full border border-[rgba(231,145,58,0.2)] bg-[rgba(231,145,58,0.1)] px-2 py-0.5 text-[#f3bf80]">
+                      Filtering local citations by {selectedZoteroCollection.label}
+                    </span>
+                    <button
+                      type="button"
+                      onClick={() =>
+                        void refreshZoteroItems({
+                          collectionKey: null,
+                          limit: Number(livePreviewLimit),
+                        })
+                      }
+                      className="rounded-full border border-[var(--tf-border)] bg-white/[0.03] px-2 py-0.5 text-[9px] font-medium uppercase tracking-[0.12em] text-[var(--tf-text)] transition hover:border-[var(--tf-border-strong)] hover:bg-white/[0.06]"
+                    >
+                      Clear collection
+                    </button>
+                  </div>
+                ) : null}
               </div>
             </div>
 
-            <div className="mt-2 flex flex-wrap gap-1.5">
-              <span className="rounded-full border border-[rgba(104,184,132,0.22)] bg-[rgba(104,184,132,0.08)] px-2 py-0.5 text-[10px] uppercase tracking-[0.14em] text-[#b9e6c6]">
-                {bibliography.totalEntries} keys
-              </span>
-              <span
-                className={`rounded-full border px-2 py-0.5 text-[10px] uppercase tracking-[0.14em] ${
-                  bibliography.totalIssues > 0
-                    ? "border-[rgba(235,96,91,0.22)] bg-[rgba(235,96,91,0.08)] text-[#f1a29d]"
-                    : "border-[var(--tf-border)] bg-white/[0.03] text-[var(--tf-text-muted)]"
-                }`}
-              >
-                {bibliography.totalIssues} issue
-                {bibliography.totalIssues === 1 ? "" : "s"}
-              </span>
-              <button
-                type="button"
-                onClick={() => void refreshBibliographyIndex()}
-                className="rounded-full border border-[var(--tf-border)] bg-white/[0.03] px-2.5 py-0.5 text-[9px] font-medium uppercase tracking-[0.14em] text-[var(--tf-text)] transition hover:border-[var(--tf-border-strong)] hover:bg-white/[0.06]"
-              >
-                Refresh
-              </button>
-            </div>
-
-            {bibliography.issues.length > 0 ? (
-              <div className="mt-2 space-y-1">
-                {bibliography.issues.slice(0, 3).map((issue) => (
-                  <div
-                    key={`${issue.kind}:${issue.path}:${issue.line}:${issue.citationKey ?? ""}`}
-                    className={`rounded-2xl border px-2 py-1.5 text-[11px] leading-4 ${
-                      issue.severity === "error"
-                        ? "border-[rgba(235,96,91,0.2)] bg-[rgba(235,96,91,0.08)] text-[#f1a29d]"
-                        : "border-[rgba(231,145,58,0.2)] bg-[rgba(231,145,58,0.08)] text-[#f3bf80]"
-                    }`}
-                  >
-                    <div className="font-medium">{issue.message}</div>
-                    <div className="mt-0.5 truncate text-[10px] text-[var(--tf-text-muted)]">
-                      {issue.path}:{issue.line}
+            {bibliographyStatusRows.length > 0 || zotero.issues.length > 0 ? (
+              <div className="rounded-[16px] border border-[var(--tf-border)] bg-[var(--tf-surface)] p-2 shadow-[inset_0_1px_0_rgba(255,255,255,0.03)]">
+                <div className="space-y-1">
+                  {bibliographyStatusRows.map((statusRow, index) => (
+                    <div
+                      key={`bibliography-status-${index}`}
+                      className={`rounded-2xl border px-2 py-1.5 text-[11px] leading-4 ${
+                        statusRow.severity === "error"
+                          ? "border-[rgba(235,96,91,0.2)] bg-[rgba(235,96,91,0.08)] text-[#ffd2ce]"
+                          : "border-[rgba(231,145,58,0.2)] bg-[rgba(231,145,58,0.08)] text-[#f3bf80]"
+                      }`}
+                    >
+                      {statusRow.message}
                     </div>
-                  </div>
-                ))}
+                  ))}
+                  {zotero.issues.map((issue, index) => (
+                    <div
+                      key={`zotero-issue-${index}`}
+                      className={`rounded-2xl border px-2 py-1.5 text-[11px] leading-4 ${
+                        issue.severity === "error"
+                          ? "border-[rgba(235,96,91,0.2)] bg-[rgba(235,96,91,0.08)] text-[#ffd2ce]"
+                          : "border-[rgba(231,145,58,0.2)] bg-[rgba(231,145,58,0.08)] text-[#f3bf80]"
+                      }`}
+                    >
+                      {issue.message}
+                    </div>
+                  ))}
+                </div>
               </div>
             ) : null}
 
-            <div className="mt-2 space-y-1">
+            {zotero.items.length > 0 ? (
+              <div className="rounded-[16px] border border-[rgba(132,184,255,0.16)] bg-[rgba(132,184,255,0.05)] p-2">
+                <div className="mb-1 flex items-center justify-between text-[10px] uppercase tracking-[0.14em] text-[var(--tf-text-muted)]">
+                  <span>
+                    Live preview
+                    {selectedZoteroCollection
+                      ? ` (${selectedZoteroCollection.label})`
+                      : zotero.selectedCollectionKey
+                        ? ` (${zotero.selectedCollectionKey})`
+                        : ""}
+                  </span>
+                  <span>{zotero.items.length} items</span>
+                </div>
+                <div className="space-y-1">
+                  {visibleZoteroItems.map((item) => (
+                    <div
+                      key={item.itemKey}
+                      className="rounded-2xl border border-[rgba(132,184,255,0.14)] bg-[rgba(255,255,255,0.02)] px-2 py-1.5"
+                    >
+                      <div className="truncate font-mono text-[10px] text-[#b7d6ff]">
+                        {item.citationKey}
+                      </div>
+                      <div className="mt-0.5 truncate text-[11px] text-[var(--tf-text)]">
+                        {item.title ?? "Untitled Zotero item"}
+                      </div>
+                      <div className="mt-0.5 truncate text-[10px] text-[var(--tf-text-soft)]">
+                        {item.authors[0] ?? "Unknown author"}
+                        {item.year ? `, ${item.year}` : ""}
+                        {item.publication ? `, ${item.publication}` : ""}
+                      </div>
+                    </div>
+                  ))}
+                </div>
+              </div>
+            ) : null}
+
+            {bibliography.issues.length > 0 ? (
+              <div className="rounded-[16px] border border-[rgba(231,145,58,0.16)] bg-[rgba(231,145,58,0.05)] p-2">
+                <div className="space-y-1">
+                  {bibliography.issues.slice(0, 3).map((issue) => (
+                    <div
+                      key={`${issue.kind}:${issue.path}:${issue.line}:${issue.citationKey ?? ""}`}
+                      className={`rounded-2xl border px-2 py-1.5 text-[11px] leading-4 ${
+                        issue.severity === "error"
+                          ? "border-[rgba(235,96,91,0.2)] bg-[rgba(235,96,91,0.08)] text-[#f1a29d]"
+                          : "border-[rgba(231,145,58,0.2)] bg-[rgba(231,145,58,0.08)] text-[#f3bf80]"
+                      }`}
+                    >
+                      <div className="font-medium">{issue.message}</div>
+                      <div className="mt-0.5 truncate text-[10px] text-[var(--tf-text-muted)]">
+                        {issue.path}:{issue.line}
+                      </div>
+                    </div>
+                  ))}
+                </div>
+              </div>
+            ) : null}
+
+            <div className="rounded-[16px] border border-[rgba(104,184,132,0.16)] bg-[rgba(104,184,132,0.05)] p-2">
               {bibliography.entries.length > 0 ? (
-                bibliography.entries.slice(0, 4).map((entry) => (
-                  <div
-                    key={`${entry.path}:${entry.citationKey}`}
-                    className="rounded-2xl border border-[rgba(104,184,132,0.18)] bg-[rgba(104,184,132,0.06)] px-2 py-1.5"
-                  >
-                    <div className="flex items-center justify-between gap-2">
-                      <span className="truncate font-mono text-[11px] text-[#b9e6c6]">
-                        {entry.citationKey}
-                      </span>
-                      <span className="shrink-0 text-[9px] uppercase tracking-[0.14em] text-[var(--tf-text-muted)]">
-                        {entry.entryType}
-                      </span>
-                    </div>
-                    <div className="mt-0.5 truncate text-[10px] text-[var(--tf-text-soft)]">
-                      {entry.title ?? formatCitationEntry(entry)}
-                    </div>
-                    <div className="mt-0.5 truncate text-[10px] text-[var(--tf-text-muted)]">
-                      {formatCitationEntry(entry)}
-                    </div>
+                <>
+                  <div className="mb-1 flex items-center justify-between gap-2 px-1 text-[10px] uppercase tracking-[0.14em] text-[var(--tf-text-muted)]">
+                    <span>
+                      {normalizedCitationQuery.length > 0
+                        ? `${filteredBibliographyEntries.length} match${
+                            filteredBibliographyEntries.length === 1 ? "" : "es"
+                          }`
+                        : `${filteredBibliographyEntries.length} visible citation${
+                            filteredBibliographyEntries.length === 1 ? "" : "s"
+                          }`}
+                    </span>
+                    <span>Showing {visibleCitationEntries.length}</span>
                   </div>
-                ))
+                  {filteredBibliographyEntries.length > 0 ? (
+                    <div className="space-y-1">
+                      {visibleCitationEntries.map((entry) => (
+                        <div
+                          key={`${entry.path}:${entry.citationKey}`}
+                          className="rounded-2xl border border-[rgba(104,184,132,0.18)] bg-[rgba(104,184,132,0.06)] px-2 py-1.5"
+                        >
+                          <div className="flex items-center justify-between gap-2">
+                            <span className="truncate font-mono text-[11px] text-[#b9e6c6]">
+                              {entry.citationKey}
+                            </span>
+                            <span className="shrink-0 text-[9px] uppercase tracking-[0.14em] text-[var(--tf-text-muted)]">
+                              {entry.entryType}
+                            </span>
+                          </div>
+                          <div className="mt-0.5 truncate text-[10px] text-[var(--tf-text-soft)]">
+                            {entry.title ?? formatCitationEntry(entry)}
+                          </div>
+                          <div className="mt-0.5 truncate text-[10px] text-[var(--tf-text-muted)]">
+                            {formatCitationEntry(entry)}
+                          </div>
+                          <div className="mt-1 flex flex-wrap gap-1">
+                            <button
+                              type="button"
+                              onClick={() => {
+                                insertCitationKey(entry.citationKey);
+                              }}
+                              className="rounded-full border border-[rgba(104,184,132,0.18)] bg-[rgba(104,184,132,0.08)] px-2 py-0.5 text-[9px] font-medium uppercase tracking-[0.12em] text-[#b9e6c6] transition hover:bg-[rgba(104,184,132,0.14)]"
+                            >
+                              Insert
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => void copyCitationKey(entry)}
+                              className="rounded-full border border-[var(--tf-border)] bg-white/[0.03] px-2 py-0.5 text-[9px] font-medium uppercase tracking-[0.12em] text-[var(--tf-text)] transition hover:border-[var(--tf-border-strong)] hover:bg-white/[0.06]"
+                            >
+                              Copy key
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => void copyCitationReference(entry)}
+                              className="rounded-full border border-[var(--tf-border)] bg-white/[0.03] px-2 py-0.5 text-[9px] font-medium uppercase tracking-[0.12em] text-[var(--tf-text)] transition hover:border-[var(--tf-border-strong)] hover:bg-white/[0.06]"
+                            >
+                              Copy ref
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => void openCitationSource(entry)}
+                              className="rounded-full border border-[rgba(132,184,255,0.18)] bg-[rgba(132,184,255,0.08)] px-2 py-0.5 text-[9px] font-medium uppercase tracking-[0.12em] text-[#b7d6ff] transition hover:bg-[rgba(132,184,255,0.14)]"
+                            >
+                              Source
+                            </button>
+                            {entry.attachments.length > 0 ? (
+                              <button
+                                type="button"
+                                onClick={() => void revealCitationAttachment(entry)}
+                                className="rounded-full border border-[rgba(231,145,58,0.18)] bg-[rgba(231,145,58,0.08)] px-2 py-0.5 text-[9px] font-medium uppercase tracking-[0.12em] text-[#f3bf80] transition hover:bg-[rgba(231,145,58,0.14)]"
+                              >
+                                Attachment
+                              </button>
+                            ) : null}
+                          </div>
+                          {entry.tags.length > 0 || entry.collections.length > 0 ? (
+                            <div className="mt-1 flex flex-wrap gap-1">
+                              {entry.tags.slice(0, 2).map((tag) => (
+                                <span
+                                  key={`${entry.citationKey}:tag:${tag}`}
+                                  className="rounded-full border border-[rgba(132,184,255,0.18)] bg-[rgba(132,184,255,0.08)] px-1.5 py-0.5 text-[9px] uppercase tracking-[0.12em] text-[#b7d6ff]"
+                                >
+                                  {tag}
+                                </span>
+                              ))}
+                              {entry.collections.slice(0, 1).map((collection) => (
+                                <span
+                                  key={`${entry.citationKey}:collection:${collection}`}
+                                  className="rounded-full border border-[rgba(231,145,58,0.18)] bg-[rgba(231,145,58,0.08)] px-1.5 py-0.5 text-[9px] uppercase tracking-[0.12em] text-[#f3bf80]"
+                                >
+                                  {collection}
+                                </span>
+                              ))}
+                            </div>
+                          ) : null}
+                          {entry.attachments.length > 0 ? (
+                            <div className="mt-1 truncate text-[10px] text-[var(--tf-text-muted)]">
+                              {entry.attachments[0].kind === "url" ? "Linked URL" : "Linked file"}:{" "}
+                              {entry.attachments[0].target}
+                            </div>
+                          ) : null}
+                        </div>
+                      ))}
+                    </div>
+                  ) : (
+                    <div className="rounded-2xl border border-dashed border-[var(--tf-border)] px-2 py-1.5 text-[11px] text-[var(--tf-text-soft)]">
+                      No citations match the current search or collection filter.
+                    </div>
+                  )}
+                </>
               ) : (
                 <div className="rounded-2xl border border-dashed border-[var(--tf-border)] px-2 py-1.5 text-[11px] text-[var(--tf-text-soft)]">
                   Add a `.bib` file to index citation keys.
@@ -1404,56 +2364,24 @@ export default function Sidebar() {
                 : "Git status, staging, and commits will appear here next."}
             </div>
 
+            {git.hasGit ? (
+              <div className="mt-2 flex flex-wrap gap-1 text-[10px] uppercase tracking-[0.16em] text-[var(--tf-text-muted)]">
+                <span className="rounded-full border border-[var(--tf-border)] bg-[rgba(255,255,255,0.03)] px-1.5 py-0.5">
+                  {git.identityConfigured
+                    ? `${git.userName ?? "Git user"} <${git.userEmail ?? ""}>`
+                    : "Identity missing"}
+                </span>
+              </div>
+            ) : null}
+
+            {!git.identityConfigured && git.hasGit ? (
+              <div className="mt-2 rounded-2xl border border-[rgba(235,96,91,0.18)] bg-[rgba(235,96,91,0.08)] px-2 py-1.5 text-[11px] leading-4.5 text-[#ffd2ce]">
+                Set `user.name` and `user.email` before creating commits.
+              </div>
+            ) : null}
+
             {git.isRepository ? (
               <>
-                <div className="mt-2 flex flex-wrap gap-1.5">
-                  <button
-                    type="button"
-                    onClick={() => void refreshGitRepository()}
-                    className="rounded-full border border-[var(--tf-border)] bg-white/[0.03] px-2.5 py-0.5 text-[9px] font-medium uppercase tracking-[0.14em] text-[var(--tf-text)] transition hover:border-[var(--tf-border-strong)] hover:bg-white/[0.06]"
-                  >
-                    Refresh
-                  </button>
-                  <button
-                    type="button"
-                    onClick={promptForCommit}
-                    className="rounded-full border border-[rgba(231,145,58,0.24)] bg-[rgba(231,145,58,0.12)] px-2.5 py-0.5 text-[9px] font-medium uppercase tracking-[0.14em] text-[#f3bf80] transition hover:bg-[rgba(231,145,58,0.18)]"
-                  >
-                    Commit
-                  </button>
-                  <button
-                    type="button"
-                    onClick={promptForCheckout}
-                    className="rounded-full border border-[var(--tf-border)] bg-white/[0.03] px-2.5 py-0.5 text-[9px] font-medium uppercase tracking-[0.14em] text-[var(--tf-text)] transition hover:border-[var(--tf-border-strong)] hover:bg-white/[0.06]"
-                  >
-                    Checkout
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => void fetchGitRepository()}
-                    disabled={git.remotes.length === 0}
-                    className="rounded-full border border-[var(--tf-border)] bg-white/[0.03] px-2.5 py-0.5 text-[9px] font-medium uppercase tracking-[0.14em] text-[var(--tf-text)] transition hover:border-[var(--tf-border-strong)] hover:bg-white/[0.06] disabled:cursor-default disabled:opacity-45"
-                  >
-                    Fetch
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => void pullGitRepository()}
-                    disabled={git.remotes.length === 0}
-                    className="rounded-full border border-[rgba(132,184,255,0.22)] bg-[rgba(132,184,255,0.08)] px-2.5 py-0.5 text-[9px] font-medium uppercase tracking-[0.14em] text-[#b7d6ff] transition hover:bg-[rgba(132,184,255,0.14)] disabled:cursor-default disabled:opacity-45"
-                  >
-                    Pull
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => void pushGitRepository()}
-                    disabled={git.remotes.length === 0}
-                    className="rounded-full border border-[rgba(104,184,132,0.22)] bg-[rgba(104,184,132,0.08)] px-2.5 py-0.5 text-[9px] font-medium uppercase tracking-[0.14em] text-[#b9e6c6] transition hover:bg-[rgba(104,184,132,0.14)] disabled:cursor-default disabled:opacity-45"
-                  >
-                    Push
-                  </button>
-                </div>
-
                 <div className="mt-2 flex flex-wrap gap-1 text-[10px] uppercase tracking-[0.16em] text-[var(--tf-text-muted)]">
                   <span className="rounded-full border border-[var(--tf-border)] bg-[rgba(255,255,255,0.03)] px-1.5 py-0.5">
                     Branch {git.currentBranch ?? "detached"}
@@ -1479,10 +2407,69 @@ export default function Sidebar() {
                   </span>
                 </div>
 
-                <div className="mt-3 grid gap-1.5">
-                  <label className="text-[10px] uppercase tracking-[0.16em] text-[var(--tf-text-muted)]">
-                    Branch switch
-                  </label>
+                <div className="mt-3 space-y-1.5">
+                  <div className="flex flex-wrap gap-1.5">
+                    <button
+                      type="button"
+                      onClick={promptForCommit}
+                      className="rounded-full border border-[rgba(231,145,58,0.24)] bg-[rgba(231,145,58,0.12)] px-2.5 py-0.5 text-[9px] font-medium uppercase tracking-[0.14em] text-[#f3bf80] transition hover:bg-[rgba(231,145,58,0.18)]"
+                    >
+                      Commit
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => void refreshGitRepository()}
+                      className="rounded-full border border-[var(--tf-border)] bg-white/[0.03] px-2.5 py-0.5 text-[9px] font-medium uppercase tracking-[0.14em] text-[var(--tf-text)] transition hover:border-[var(--tf-border-strong)] hover:bg-white/[0.06]"
+                    >
+                      Refresh
+                    </button>
+                    <button
+                      type="button"
+                      onClick={promptForCheckout}
+                      className="rounded-full border border-[var(--tf-border)] bg-white/[0.03] px-2.5 py-0.5 text-[9px] font-medium uppercase tracking-[0.14em] text-[var(--tf-text)] transition hover:border-[var(--tf-border-strong)] hover:bg-white/[0.06]"
+                    >
+                      Checkout
+                    </button>
+                    <button
+                      type="button"
+                      onClick={promptForGitIdentity}
+                      className="rounded-full border border-[var(--tf-border)] bg-white/[0.03] px-2.5 py-0.5 text-[9px] font-medium uppercase tracking-[0.14em] text-[var(--tf-text)] transition hover:border-[var(--tf-border-strong)] hover:bg-white/[0.06]"
+                    >
+                      Identity
+                    </button>
+                    <button
+                      type="button"
+                      onClick={promptForRemote}
+                      className="rounded-full border border-[var(--tf-border)] bg-white/[0.03] px-2.5 py-0.5 text-[9px] font-medium uppercase tracking-[0.14em] text-[var(--tf-text)] transition hover:border-[var(--tf-border-strong)] hover:bg-white/[0.06]"
+                    >
+                      Remote
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => void fetchGitRepository()}
+                      disabled={git.remotes.length === 0}
+                      className="rounded-full border border-[var(--tf-border)] bg-white/[0.03] px-2.5 py-0.5 text-[9px] font-medium uppercase tracking-[0.14em] text-[var(--tf-text)] transition hover:border-[var(--tf-border-strong)] hover:bg-white/[0.06] disabled:cursor-default disabled:opacity-45"
+                    >
+                      Fetch
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => void pullGitRepository()}
+                      disabled={git.remotes.length === 0}
+                      className="rounded-full border border-[rgba(132,184,255,0.22)] bg-[rgba(132,184,255,0.08)] px-2.5 py-0.5 text-[9px] font-medium uppercase tracking-[0.14em] text-[#b7d6ff] transition hover:bg-[rgba(132,184,255,0.14)] disabled:cursor-default disabled:opacity-45"
+                    >
+                      Pull
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => void pushGitRepository()}
+                      disabled={git.remotes.length === 0}
+                      className="rounded-full border border-[rgba(104,184,132,0.22)] bg-[rgba(104,184,132,0.08)] px-2.5 py-0.5 text-[9px] font-medium uppercase tracking-[0.14em] text-[#b9e6c6] transition hover:bg-[rgba(104,184,132,0.14)] disabled:cursor-default disabled:opacity-45"
+                    >
+                      Push
+                    </button>
+                  </div>
+
                   <select
                     value={git.currentBranch ?? ""}
                     onChange={(event) => switchGitBranch(event.target.value)}
@@ -1505,9 +2492,9 @@ export default function Sidebar() {
                     <div className="text-[10px] uppercase tracking-[0.16em] text-[var(--tf-text-muted)]">
                       Staged
                     </div>
-                    <div className="mt-1 space-y-1">
+                    <div className="mt-1 max-h-44 space-y-1 overflow-auto pr-1">
                       {git.stagedChanges.length > 0 ? (
-                        git.stagedChanges.slice(0, 3).map((change) => (
+                        git.stagedChanges.map((change) => (
                           <div
                             key={`staged:${change.path}:${change.kind}`}
                             className="rounded-2xl border border-[rgba(231,145,58,0.18)] bg-[rgba(231,145,58,0.08)] px-2 py-1.5 text-[11px] leading-4 text-[var(--tf-text)]"
@@ -1543,9 +2530,9 @@ export default function Sidebar() {
                     <div className="text-[10px] uppercase tracking-[0.16em] text-[var(--tf-text-muted)]">
                       Unstaged
                     </div>
-                    <div className="mt-1 space-y-1">
+                    <div className="mt-1 max-h-52 space-y-1 overflow-auto pr-1">
                       {git.unstagedChanges.length > 0 ? (
-                        git.unstagedChanges.slice(0, 3).map((change) => (
+                        git.unstagedChanges.map((change) => (
                           <div
                             key={`unstaged:${change.path}:${change.kind}`}
                             className="rounded-2xl border border-[rgba(132,184,255,0.18)] bg-[rgba(132,184,255,0.06)] px-2 py-1.5 text-[11px] leading-4 text-[var(--tf-text)]"
@@ -1630,7 +2617,31 @@ export default function Sidebar() {
                   </div>
                 </div>
               </>
-            ) : null}
+            ) : (
+              <div className="mt-3 flex flex-wrap gap-1.5">
+                <button
+                  type="button"
+                  onClick={promptForGitInit}
+                  className="rounded-full border border-[rgba(231,145,58,0.24)] bg-[rgba(231,145,58,0.12)] px-2.5 py-0.5 text-[9px] font-medium uppercase tracking-[0.14em] text-[#f3bf80] transition hover:bg-[rgba(231,145,58,0.18)]"
+                >
+                  Init repo
+                </button>
+                <button
+                  type="button"
+                  onClick={promptForCloneFromRemote}
+                  className="rounded-full border border-[rgba(132,184,255,0.22)] bg-[rgba(132,184,255,0.08)] px-2.5 py-0.5 text-[9px] font-medium uppercase tracking-[0.14em] text-[#b7d6ff] transition hover:bg-[rgba(132,184,255,0.14)]"
+                >
+                  Clone remote
+                </button>
+                <button
+                  type="button"
+                  onClick={promptForGitIdentity}
+                  className="rounded-full border border-[var(--tf-border)] bg-white/[0.03] px-2.5 py-0.5 text-[9px] font-medium uppercase tracking-[0.14em] text-[var(--tf-text)] transition hover:border-[var(--tf-border-strong)] hover:bg-white/[0.06]"
+                >
+                  Set identity
+                </button>
+              </div>
+            )}
           </div>
         </section>
 

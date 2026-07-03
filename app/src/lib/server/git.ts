@@ -1,6 +1,6 @@
 import path from "path";
 import { spawn } from "child_process";
-import { readFile, rm, stat } from "fs/promises";
+import { readFile, rm, stat, writeFile } from "fs/promises";
 
 import { RouteError } from "@/lib/server/api";
 import { normalizeWorkspacePath, resolveWorkspacePath } from "@/lib/server/workspace";
@@ -32,10 +32,17 @@ type GitStatusSnapshot = {
   unstagedChanges: GitFileChange[];
 };
 
+type GitIdentity = {
+  identityConfigured: boolean;
+  userEmail: string | null;
+  userName: string | null;
+};
+
 export async function detectGitRepository(options: {
   mountedWorkspaceRoot: string;
   workspaceRoot: string;
 }): Promise<GitRepositoryState> {
+  const identity = await readGitIdentity(options.workspaceRoot);
   const insideWorkTree = await runGitCommand(
     ["rev-parse", "--is-inside-work-tree"],
     options.workspaceRoot
@@ -49,10 +56,13 @@ export async function detectGitRepository(options: {
       commits: [],
       currentBranch: null,
       hasGit: false,
+      identityConfigured: false,
       isRepository: false,
       remotes: [],
       rootPath: null,
       stagedChanges: [],
+      userEmail: null,
+      userName: null,
       unstagedChanges: [],
     };
   }
@@ -68,10 +78,13 @@ export async function detectGitRepository(options: {
       commits: [],
       currentBranch: null,
       hasGit: true,
+      identityConfigured: identity.identityConfigured,
       isRepository: false,
       remotes: [],
       rootPath: null,
       stagedChanges: [],
+      userEmail: identity.userEmail,
+      userName: identity.userName,
       unstagedChanges: [],
     };
   }
@@ -89,10 +102,13 @@ export async function detectGitRepository(options: {
       commits: [],
       currentBranch: null,
       hasGit: true,
+      identityConfigured: identity.identityConfigured,
       isRepository: true,
       remotes: [],
       rootPath: null,
       stagedChanges: [],
+      userEmail: identity.userEmail,
+      userName: identity.userName,
       unstagedChanges: [],
     };
   }
@@ -125,6 +141,7 @@ export async function detectGitRepository(options: {
     commits,
     currentBranch: statusResult.currentBranch,
     hasGit: true,
+    identityConfigured: identity.identityConfigured,
     isRepository: true,
     remotes,
     rootPath: toWorkspaceRelativePath(
@@ -132,8 +149,130 @@ export async function detectGitRepository(options: {
       topLevel.result.stdout.trim()
     ),
     stagedChanges: statusResult.stagedChanges,
+    userEmail: identity.userEmail,
+    userName: identity.userName,
     unstagedChanges: statusResult.unstagedChanges,
   };
+}
+
+export async function initializeGitRepository(options: {
+  includeLatexGitIgnore?: boolean;
+  mountedWorkspaceRoot: string;
+  workspaceRoot: string;
+}) {
+  const gitState = await detectGitRepository(options);
+
+  if (!gitState.hasGit) {
+    throw new RouteError("Git is not available in this environment.", {
+      code: "GIT_UNAVAILABLE",
+      status: 503,
+    });
+  }
+
+  if (gitState.isRepository) {
+    throw new RouteError("This workspace is already inside a Git repository.", {
+      code: "GIT_REPOSITORY_EXISTS",
+      status: 409,
+    });
+  }
+
+  await runGitCommandOrThrow(
+    ["init", "--initial-branch=main"],
+    options.workspaceRoot
+  );
+
+  if (options.includeLatexGitIgnore) {
+    await ensureLatexGitIgnore(options.workspaceRoot);
+  }
+
+  return detectGitRepository(options);
+}
+
+export async function configureGitIdentity(options: {
+  mountedWorkspaceRoot: string;
+  scope: "global" | "local";
+  userEmail: string;
+  userName: string;
+  workspaceRoot: string;
+}) {
+  const userName = options.userName.trim();
+  const userEmail = options.userEmail.trim();
+
+  if (!userName) {
+    throw new RouteError("A Git user name is required.", {
+      code: "MISSING_GIT_USER_NAME",
+      status: 400,
+    });
+  }
+
+  if (!userEmail) {
+    throw new RouteError("A Git user email is required.", {
+      code: "MISSING_GIT_USER_EMAIL",
+      status: 400,
+    });
+  }
+
+  if (options.scope === "local") {
+    await ensureGitRepositoryAvailable(options);
+  } else {
+    const gitState = await detectGitRepository(options);
+
+    if (!gitState.hasGit) {
+      throw new RouteError("Git is not available in this environment.", {
+        code: "GIT_UNAVAILABLE",
+        status: 503,
+      });
+    }
+  }
+
+  const scopeArgs = options.scope === "global" ? ["--global"] : [];
+  await runGitCommandOrThrow(
+    ["config", ...scopeArgs, "user.name", userName],
+    options.workspaceRoot
+  );
+  await runGitCommandOrThrow(
+    ["config", ...scopeArgs, "user.email", userEmail],
+    options.workspaceRoot
+  );
+  return detectGitRepository(options);
+}
+
+export async function connectGitRemote(options: {
+  mountedWorkspaceRoot: string;
+  name: string;
+  replaceExisting?: boolean;
+  url: string;
+  workspaceRoot: string;
+}) {
+  const name = options.name.trim();
+  const url = options.url.trim();
+
+  if (!name) {
+    throw new RouteError("A remote name is required.", {
+      code: "MISSING_GIT_REMOTE_NAME",
+      status: 400,
+    });
+  }
+
+  if (!url) {
+    throw new RouteError("A remote URL is required.", {
+      code: "MISSING_GIT_REMOTE_URL",
+      status: 400,
+    });
+  }
+
+  const repositoryState = await ensureGitRepositoryAvailable(options);
+  const hasRemote = repositoryState.remotes.includes(name);
+
+  await runGitCommandOrThrow(
+    hasRemote
+      ? options.replaceExisting
+        ? ["remote", "set-url", name, url]
+        : ["remote", "add", name, url]
+      : ["remote", "add", name, url],
+    options.workspaceRoot
+  );
+  return detectGitRepository(options);
 }
 
 export async function stageGitPaths(options: {
@@ -205,7 +344,8 @@ export async function commitGitChanges(options: {
     });
   }
 
-  await ensureGitRepositoryAvailable(options);
+  const gitState = await ensureGitRepositoryAvailable(options);
+  ensureGitIdentityConfigured(gitState);
   await runGitCommandOrThrow(["commit", "-m", message], options.workspaceRoot);
   return detectGitRepository(options);
 }
@@ -243,8 +383,20 @@ export async function pushGitRepository(options: {
   mountedWorkspaceRoot: string;
   workspaceRoot: string;
 }) {
-  await ensureGitRepositoryAvailable(options);
-  await runGitCommandOrThrow(["push"], options.workspaceRoot);
+  const gitState = await ensureGitRepositoryAvailable(options);
+  const currentBranch =
+    gitState.currentBranch &&
+    gitState.branches.find(
+      (branch) => !branch.remote && branch.name === gitState.currentBranch
+    );
+  const hasUpstream = !!currentBranch?.upstream;
+
+  await runGitCommandOrThrow(
+    hasUpstream || !gitState.currentBranch
+      ? ["push"]
+      : ["push", "-u", gitState.remotes[0] ?? "origin", gitState.currentBranch],
+    options.workspaceRoot
+  );
   return detectGitRepository(options);
 }
 
@@ -410,6 +562,79 @@ async function ensureGitRepositoryAvailable(options: {
   }
 
   return gitState;
+}
+
+async function readGitIdentity(workspaceRoot: string): Promise<GitIdentity> {
+  const [userName, userEmail] = await Promise.all([
+    readGitConfigValue(["config", "user.name"], workspaceRoot),
+    readGitConfigValue(["config", "user.email"], workspaceRoot),
+  ]);
+
+  return {
+    identityConfigured: !!userName && !!userEmail,
+    userEmail,
+    userName,
+  };
+}
+
+async function readGitConfigValue(args: string[], cwd: string) {
+  const result = await runGitCommand(args, cwd);
+
+  if (result.kind === "missing-binary") {
+    return null;
+  }
+
+  if (result.result.code !== 0) {
+    return null;
+  }
+
+  const value = result.result.stdout.trim();
+  return value.length > 0 ? value : null;
+}
+
+function ensureGitIdentityConfigured(gitState: GitRepositoryState) {
+  if (gitState.identityConfigured) {
+    return;
+  }
+
+  throw new RouteError(
+    "Git user.name and user.email are not configured. Set them before creating commits.",
+    {
+      code: "GIT_IDENTITY_MISSING",
+      status: 409,
+    }
+  );
+}
+
+async function ensureLatexGitIgnore(workspaceRoot: string) {
+  const gitIgnorePath = path.join(workspaceRoot, ".gitignore");
+
+  try {
+    await stat(gitIgnorePath);
+    return;
+  } catch {}
+
+  await writeFile(
+    gitIgnorePath,
+    [
+      "*.aux",
+      "*.bbl",
+      "*.bcf",
+      "*.blg",
+      "*.fdb_latexmk",
+      "*.fls",
+      "*.lof",
+      "*.log",
+      "*.lot",
+      "*.out",
+      "*.pdf",
+      "*.run.xml",
+      "*.synctex.gz",
+      "*.toc",
+      "",
+    ].join("\n"),
+    "utf8"
+  );
 }
 
 async function listGitBranches(workspaceRoot: string): Promise<GitBranch[]> {

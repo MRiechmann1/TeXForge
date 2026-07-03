@@ -35,16 +35,27 @@ export type CompileDiagnostic = {
 };
 
 export type BibliographyEntry = {
+  attachments: BibliographyAttachment[];
   authors: string[];
+  collections: string[];
   citationKey: string;
   doi: string | null;
   entryType: string;
   fields: Record<string, string>;
   line: number;
   path: string;
+  publication: string | null;
+  tags: string[];
   title: string | null;
   venue: string | null;
   year: string | null;
+};
+
+export type BibliographyAttachment = {
+  kind: "file" | "url";
+  label: string | null;
+  mimeType: string | null;
+  target: string;
 };
 
 export type BibliographyFile = {
@@ -71,9 +82,58 @@ export type BibliographyIndex = {
   files: BibliographyFile[];
   generatedAt: string;
   issues: BibliographyIssue[];
+  watch: {
+    availableExportPaths: string[];
+    enabled: boolean;
+    exportPaths: string[];
+    fingerprint: string;
+    missingExportPaths: string[];
+    newestUpdateAt: string | null;
+  };
   totalEntries: number;
   totalFiles: number;
   totalIssues: number;
+};
+
+export type ZoteroSyncIssue = {
+  message: string;
+  severity: "error" | "warning";
+};
+
+export type ZoteroRemoteLibrary = {
+  id: string;
+  label: string;
+  type: "group" | "user";
+};
+
+export type ZoteroRemoteCollection = {
+  itemCount: number | null;
+  key: string;
+  label: string;
+  parentKey: string | null;
+};
+
+export type ZoteroRemoteItem = {
+  authors: string[];
+  citationKey: string;
+  formattedReference: string | null;
+  itemKey: string;
+  itemType: string;
+  publication: string | null;
+  tags: string[];
+  title: string | null;
+  year: string | null;
+};
+
+export type ZoteroSyncState = {
+  collections: ZoteroRemoteCollection[];
+  error: string | null;
+  issues: ZoteroSyncIssue[];
+  items: ZoteroRemoteItem[];
+  lastSyncedAt: string | null;
+  libraries: ZoteroRemoteLibrary[];
+  selectedCollectionKey: string | null;
+  status: "error" | "idle" | "loading" | "ready";
 };
 
 export type WorkspaceEntryFileState = "invalid" | "missing" | "ready";
@@ -108,6 +168,8 @@ export type WorkspaceProjectTemplate =
   | "beamer"
   | "empty"
   | "report";
+
+export type WorkspaceProjectCreateTemplate = WorkspaceProjectTemplate | "custom";
 
 export type GitChangeKind =
   | "added"
@@ -146,11 +208,14 @@ export type GitRepositoryState = {
   branches: GitBranch[];
   commits: GitCommit[];
   hasGit: boolean;
+  identityConfigured: boolean;
   isRepository: boolean;
   remotes: string[];
   stagedChanges: GitFileChange[];
   currentBranch: string | null;
   rootPath: string | null;
+  userEmail: string | null;
+  userName: string | null;
   unstagedChanges: GitFileChange[];
 };
 
