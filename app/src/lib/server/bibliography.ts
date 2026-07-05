@@ -551,7 +551,11 @@ function createAttachment(
   target: string,
   mimeType: string | null
 ): BibliographyAttachment {
-  const normalizedTarget = target.trim().replaceAll("\\", "/");
+  const normalizedTarget = target
+    .trim()
+    .replace(/^"(.*)"$/, "$1")
+    .replace(/^'(.*)'$/, "$1")
+    .replaceAll("\\", "/");
   const normalizedLabel = label?.trim() || null;
   const normalizedMimeType = mimeType?.trim() || null;
 

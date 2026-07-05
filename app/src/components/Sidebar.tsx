@@ -29,6 +29,7 @@ import { useWorkspace } from "@/features/workspace/WorkspaceProvider";
 import type {
   BibliographyAttachment,
   BibliographyEntry,
+  BibliographyIssue,
   CompileDiagnostic,
   GitDiffScope,
   GitFileChange,
@@ -36,9 +37,11 @@ import type {
   WorkspaceDirectory,
   WorkspaceFile,
   WorkspaceProject,
+  ZoteroRemoteItem,
 } from "@/lib/workspace/types";
 
 const EXPANDED_DIRECTORIES_STORAGE_KEY = "texforge.expanded-directories";
+const SIDEBAR_TAB_STORAGE_KEY = "texforge.sidebar-tab";
 
 type SidebarTab = "files" | "citations" | "git" | "output";
 
@@ -339,6 +342,38 @@ function readStoredExpandedDirectories() {
   }
 }
 
+function readStoredSidebarTabs() {
+  if (typeof window === "undefined") {
+    return {} as Record<string, SidebarTab>;
+  }
+
+  try {
+    const rawValue = window.localStorage.getItem(SIDEBAR_TAB_STORAGE_KEY);
+
+    if (!rawValue) {
+      return {};
+    }
+
+    const parsedValue = JSON.parse(rawValue) as unknown;
+
+    if (typeof parsedValue !== "object" || parsedValue === null) {
+      return {};
+    }
+
+    return Object.fromEntries(
+      Object.entries(parsedValue).filter((entry): entry is [string, SidebarTab] => {
+        const value = entry[1];
+        return (
+          typeof value === "string" &&
+          SIDEBAR_TABS.some((tab) => tab.id === value)
+        );
+      })
+    );
+  } catch {
+    return {};
+  }
+}
+
 function createDiagnosticSummaryMap(
   directories: WorkspaceDirectory[],
   diagnostics: CompileDiagnostic[]
@@ -419,6 +454,64 @@ function formatCitationReference(entry: BibliographyEntry) {
   return `${authorList}.${year}${title}${publication}${doi}`.trim();
 }
 
+function formatZoteroItemSummary(item: ZoteroRemoteItem) {
+  const author = item.authors[0] ?? "Unknown author";
+  const year = item.year ?? "n.d.";
+  const publication = item.publication ? `, ${item.publication}` : "";
+
+  return `${author}, ${year}${publication}`;
+}
+
+function escapeBibtexValue(value: string) {
+  return value.replaceAll("\\", "\\\\").replaceAll("{", "\\{").replaceAll("}", "\\}");
+}
+
+function createBibtexEntryFromZoteroItem(item: ZoteroRemoteItem) {
+  const entryType =
+    item.itemType.toLowerCase().includes("article")
+      ? "article"
+      : item.itemType.toLowerCase().includes("book")
+        ? "book"
+        : item.itemType.toLowerCase().includes("inproceedings")
+          ? "inproceedings"
+          : "misc";
+  const fields = [
+    item.title ? `  title = {${escapeBibtexValue(item.title)}}` : null,
+    item.authors.length > 0
+      ? `  author = {${escapeBibtexValue(item.authors.join(" and "))}}`
+      : null,
+    item.containerTitle
+      ? `  journal = {${escapeBibtexValue(item.containerTitle)}}`
+      : null,
+    item.publisher
+      ? `  publisher = {${escapeBibtexValue(item.publisher)}}`
+      : null,
+    item.place ? `  address = {${escapeBibtexValue(item.place)}}` : null,
+    item.year ? `  year = {${escapeBibtexValue(item.year)}}` : null,
+    item.volume ? `  volume = {${escapeBibtexValue(item.volume)}}` : null,
+    item.issue ? `  number = {${escapeBibtexValue(item.issue)}}` : null,
+    item.pages ? `  pages = {${escapeBibtexValue(item.pages)}}` : null,
+    item.doi ? `  doi = {${escapeBibtexValue(item.doi)}}` : null,
+    item.isbn ? `  isbn = {${escapeBibtexValue(item.isbn)}}` : null,
+    item.url ? `  url = {${escapeBibtexValue(item.url)}}` : null,
+    item.publication
+      ? `  howpublished = {${escapeBibtexValue(item.publication)}}`
+      : null,
+    item.abstractNote
+      ? `  abstract = {${escapeBibtexValue(item.abstractNote)}}`
+      : null,
+    item.tags.length > 0
+      ? `  keywords = {${escapeBibtexValue(item.tags.join(", "))}}`
+      : null,
+    item.formattedReference
+      ? `  annote = {${escapeBibtexValue(item.formattedReference)}}`
+      : null,
+    `  note = {Imported from Zotero live library}`,
+  ].filter((value): value is string => Boolean(value));
+
+  return `@${entryType}{${item.citationKey},\n${fields.join(",\n")}\n}\n`;
+}
+
 function normalizeCitationSearchQuery(value: string) {
   return value.trim().toLowerCase();
 }
@@ -466,12 +559,40 @@ function entryMatchesCollection(
 
 function resolveWorkspaceAttachment(
   attachment: BibliographyAttachment,
+  bibliographyPath: string,
   filePaths: Set<string>
 ) {
   const normalizedTarget = attachment.target.replace(/^\.\/+/, "");
 
   if (filePaths.has(normalizedTarget)) {
     return normalizedTarget;
+  }
+
+  const bibliographyDirectory = bibliographyPath.includes("/")
+    ? bibliographyPath.slice(0, bibliographyPath.lastIndexOf("/"))
+    : "";
+  const relativeTarget = bibliographyDirectory
+    ? `${bibliographyDirectory}/${normalizedTarget}`.replace(/\/{2,}/g, "/")
+    : normalizedTarget;
+
+  if (filePaths.has(relativeTarget)) {
+    return relativeTarget;
+  }
+
+  return null;
+}
+
+function isAbsoluteLocalAttachmentPath(target: string) {
+  return /^[A-Za-z]:\//.test(target) || /^\/\//.test(target);
+}
+
+function createFileUriFromAttachmentTarget(target: string) {
+  if (/^[A-Za-z]:\//.test(target)) {
+    return encodeURI(`file:///${target}`);
+  }
+
+  if (/^\/\//.test(target)) {
+    return encodeURI(`file:${target}`);
   }
 
   return null;
@@ -877,16 +998,22 @@ export default function Sidebar() {
   const [expandedDirectoryMap, setExpandedDirectoryMap] = useState<
     Record<string, string[]>
   >({});
-  const [activeTab, setActiveTab] = useState<SidebarTab>("files");
+  const [activeTabMap, setActiveTabMap] = useState<Record<string, SidebarTab>>(() =>
+    readStoredSidebarTabs()
+  );
   const [citationPreviewLimit, setCitationPreviewLimit] = useState("6");
   const [citationQuery, setCitationQuery] = useState("");
+  const [isImportMenuOpen, setIsImportMenuOpen] = useState(false);
+  const [isZoteroPreviewOpen, setIsZoteroPreviewOpen] = useState(false);
   const [livePreviewLimit, setLivePreviewLimit] = useState("6");
   const [renamingPath, setRenamingPath] = useState<string | null>(null);
   const [isDraggingImport, setIsDraggingImport] = useState(false);
+  const importMenuRef = useRef<HTMLDivElement | null>(null);
   const fileImportInputRef = useRef<HTMLInputElement | null>(null);
   const folderImportInputRef = useRef<HTMLInputElement | null>(null);
   const previousLivePreviewLimitRef = useRef(livePreviewLimit);
   const workspaceStorageKey = normalizeWorkspaceStorageKey(workspacePath);
+  const activeTab = activeTabMap[workspaceStorageKey] ?? "files";
   const expandedDirectories = useMemo(
     () => new Set(expandedDirectoryMap[workspaceStorageKey] ?? []),
     [expandedDirectoryMap, workspaceStorageKey]
@@ -901,6 +1028,35 @@ export default function Sidebar() {
       hydrateExpandedDirectories();
     });
   }, []);
+
+  useEffect(() => {
+    if (typeof window === "undefined") {
+      return;
+    }
+
+    window.localStorage.setItem(
+      SIDEBAR_TAB_STORAGE_KEY,
+      JSON.stringify(activeTabMap)
+    );
+  }, [activeTabMap]);
+
+  useEffect(() => {
+    if (!isImportMenuOpen) {
+      return;
+    }
+
+    const handlePointerDown = (event: MouseEvent) => {
+      if (!importMenuRef.current?.contains(event.target as Node)) {
+        setIsImportMenuOpen(false);
+      }
+    };
+
+    document.addEventListener("mousedown", handlePointerDown);
+
+    return () => {
+      document.removeEventListener("mousedown", handlePointerDown);
+    };
+  }, [isImportMenuOpen]);
 
   const tree = useMemo(
     () => buildTree(directories, sourceFiles),
@@ -1375,7 +1531,7 @@ export default function Sidebar() {
       void requestTextInput({
         confirmLabel: "Close",
         defaultValue: reference,
-        title: "Copy formatted reference",
+        title: "Copy reference",
       });
       return;
     }
@@ -1389,6 +1545,14 @@ export default function Sidebar() {
     });
   }
 
+  async function openBibliographyIssue(issue: BibliographyIssue) {
+    await openFileAtPosition(issue.path, {
+      column: 1,
+      endColumn: 1,
+      line: issue.line,
+    });
+  }
+
   async function revealCitationAttachment(entry: BibliographyEntry) {
     const attachment = entry.attachments[0];
 
@@ -1398,12 +1562,69 @@ export default function Sidebar() {
 
     const workspaceAttachmentPath =
       attachment.kind === "file"
-        ? resolveWorkspaceAttachment(attachment, workspaceFilePaths)
+        ? resolveWorkspaceAttachment(attachment, entry.path, workspaceFilePaths)
         : null;
 
     if (workspaceAttachmentPath) {
-      await openFile(workspaceAttachmentPath);
+      const attachmentWindow = window.open(
+        `/api/file?mode=raw&path=${encodeURIComponent(workspaceAttachmentPath)}`,
+        "_blank",
+        "noopener,noreferrer"
+      );
+
+      if (!attachmentWindow) {
+        void requestTextInput({
+          confirmLabel: "Close",
+          defaultValue: workspaceAttachmentPath,
+          message: "The browser blocked the preview tab. Open this workspace path manually if needed.",
+          title: "Open attachment",
+        });
+      }
+
       return;
+    }
+
+    if (attachment.kind === "url") {
+      const attachmentWindow = window.open(
+        attachment.target,
+        "_blank",
+        "noopener,noreferrer"
+      );
+
+      if (!attachmentWindow) {
+        void requestTextInput({
+          confirmLabel: "Close",
+          defaultValue: attachment.target,
+          message: "The browser blocked the external link. Open this URL manually if needed.",
+          title: "Open attachment URL",
+        });
+      }
+
+      return;
+    }
+
+    if (isAbsoluteLocalAttachmentPath(attachment.target)) {
+      const fileUri = createFileUriFromAttachmentTarget(attachment.target);
+
+      if (fileUri) {
+        const attachmentWindow = window.open(
+          fileUri,
+          "_blank",
+          "noopener,noreferrer"
+        );
+
+        if (!attachmentWindow) {
+          void requestTextInput({
+            confirmLabel: "Close",
+            defaultValue: attachment.target,
+            message:
+              "Your browser blocked the local file open request. Use this path directly in your file explorer.",
+            title: "Local attachment path",
+          });
+        }
+
+        return;
+      }
     }
 
     const attachmentSummary = [
@@ -1414,18 +1635,17 @@ export default function Sidebar() {
       .filter((value): value is string => Boolean(value))
       .join(" | ");
 
-    const copied = await copyToClipboard(
+    await copyToClipboard(
       attachmentSummary,
       `Copied attachment details for ${entry.citationKey}.`
     );
 
-    if (!copied) {
-      void requestTextInput({
-        confirmLabel: "Close",
-        defaultValue: attachmentSummary,
-        title: "Attachment metadata",
-      });
-    }
+    void requestTextInput({
+      confirmLabel: "Close",
+      defaultValue: attachmentSummary,
+      message: "TeXForge could not open this attachment directly, so here are the attachment details.",
+      title: "Attachment metadata",
+    });
   }
 
   async function promptForZoteroSettings() {
@@ -1660,6 +1880,111 @@ export default function Sidebar() {
     }).catch(() => {});
   }
 
+  async function importZoteroItemToBibliography(item: ZoteroRemoteItem) {
+    const bibliographyFiles = sourceFiles
+      .filter((file) => file.extension.toLowerCase() === ".bib")
+      .sort((left, right) => left.path.localeCompare(right.path));
+    let targetPath =
+      project.config.bibliography.sources.find((source) => source.endsWith(".bib")) ??
+      bibliographyFiles[0]?.path ??
+      null;
+
+    if (bibliographyFiles.length > 1) {
+      const selectedTarget = await requestChoice<string>({
+        choices: bibliographyFiles.slice(0, 12).map((file) => ({
+          label: file.name,
+          value: file.path,
+        })),
+        message: "Choose the local bibliography file that should receive this entry.",
+        title: "Add citation to .bib",
+      });
+
+      if (!selectedTarget) {
+        return;
+      }
+
+      targetPath = selectedTarget;
+    }
+
+    let entryContent = createBibtexEntryFromZoteroItem(item);
+
+    try {
+      const exportResponse = await fetch("/api/zotero", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          action: "export-item",
+          itemKey: item.itemKey,
+        }),
+      });
+
+      if (exportResponse.ok) {
+        const exportData = (await exportResponse.json().catch(() => null)) as
+          | { entry?: string; ok?: boolean }
+          | null;
+
+        if (typeof exportData?.entry === "string" && exportData.entry.trim().length > 0) {
+          entryContent = exportData.entry.trim();
+        }
+      }
+    } catch {}
+
+    if (!targetPath) {
+      const createDefaultFile = await requestConfirmation({
+        confirmLabel: "Create",
+        message:
+          "No local `.bib` file exists yet. Create `references.bib` and add this citation to it?",
+        title: "Create bibliography file?",
+      });
+
+      if (!createDefaultFile) {
+        return;
+      }
+
+      targetPath = "references.bib";
+      const created = await createFile(targetPath, `${entryContent}\n`);
+
+      if (!created) {
+        return;
+      }
+
+      await refreshBibliographyIndex();
+      return;
+    }
+
+    try {
+      const response = await fetch(
+        `/api/file?path=${encodeURIComponent(targetPath)}`,
+        { method: "GET" }
+      );
+      const data = (await response.json().catch(() => null)) as
+        | { content?: string; ok?: boolean }
+        | null;
+
+      if (!response.ok) {
+        throw new Error("Unable to read the selected bibliography file.");
+      }
+
+      const currentContent = data?.content ?? "";
+      const nextContent = `${currentContent.trimEnd()}\n\n${entryContent}\n`;
+      const writeResponse = await fetch("/api/file", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          action: "write",
+          content: nextContent,
+          path: targetPath,
+        }),
+      });
+
+      if (!writeResponse.ok) {
+        throw new Error("Unable to update the bibliography file.");
+      }
+
+      await refreshBibliographyIndex();
+    } catch {}
+  }
+
   async function switchGitBranch(reference: string) {
     if (!reference || reference === git.currentBranch) {
       return;
@@ -1697,22 +2022,10 @@ export default function Sidebar() {
     void importWorkspaceEntries(droppedEntries).catch(() => {});
   }
 
-  async function openImportPicker() {
-    const importMode = await requestChoice<"files" | "folder">({
-      choices: [
-        { label: "Files", value: "files" },
-        { label: "Folder", value: "folder" },
-      ],
-      message:
-        "Choose whether to import individual files or a whole folder tree.",
-      title: "Import into workspace",
-    });
+  function openImportPicker(mode: "files" | "folder") {
+    setIsImportMenuOpen(false);
 
-    if (!importMode) {
-      return;
-    }
-
-    if (importMode === "folder") {
+    if (mode === "folder") {
       folderImportInputRef.current?.click();
       return;
     }
@@ -1832,7 +2145,12 @@ export default function Sidebar() {
               <button
                 key={tab.id}
                 type="button"
-                onClick={() => setActiveTab(tab.id)}
+                onClick={() =>
+                  setActiveTabMap((currentValue) => ({
+                    ...currentValue,
+                    [workspaceStorageKey]: tab.id,
+                  }))
+                }
                 className={`min-w-0 rounded-[10px] border px-2 py-1.5 text-left text-xs font-medium transition ${
                   selected
                     ? "border-[rgba(231,145,58,0.22)] bg-[rgba(231,145,58,0.12)] text-[var(--tf-text)]"
@@ -1885,14 +2203,40 @@ export default function Sidebar() {
               >
                 <FolderPlus className="h-3.5 w-3.5" />
               </button>
-              <button
-                type="button"
-                onClick={() => void openImportPicker()}
-                className="flex h-7 w-7 items-center justify-center rounded-lg border border-[rgba(132,184,255,0.22)] bg-[rgba(132,184,255,0.08)] text-[#b7d6ff] transition hover:bg-[rgba(132,184,255,0.14)]"
-                title="Import files or folder"
-              >
-                <Upload className="h-3.5 w-3.5" />
-              </button>
+              <div className="relative" ref={importMenuRef}>
+                <button
+                  type="button"
+                  onClick={() => setIsImportMenuOpen((currentValue) => !currentValue)}
+                  className="flex h-7 w-7 items-center justify-center rounded-lg border border-[rgba(132,184,255,0.22)] bg-[rgba(132,184,255,0.08)] text-[#b7d6ff] transition hover:bg-[rgba(132,184,255,0.14)]"
+                  title="Import files or folder"
+                >
+                  <Upload className="h-3.5 w-3.5" />
+                </button>
+
+                {isImportMenuOpen ? (
+                  <div className="absolute right-0 top-9 z-20 w-40 rounded-[14px] border border-[var(--tf-border)] bg-[rgba(17,21,28,0.98)] p-1.5 shadow-[0_20px_45px_rgba(0,0,0,0.35)] backdrop-blur">
+                    <button
+                      type="button"
+                      onClick={() => openImportPicker("files")}
+                      className="flex w-full items-center justify-between rounded-[10px] px-2.5 py-2 text-left text-[11px] text-[var(--tf-text)] transition hover:bg-white/[0.05]"
+                    >
+                      <span>Import files</span>
+                      <FileText className="h-3.5 w-3.5 text-[var(--tf-text-muted)]" />
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => openImportPicker("folder")}
+                      className="flex w-full items-center justify-between rounded-[10px] px-2.5 py-2 text-left text-[11px] text-[var(--tf-text)] transition hover:bg-white/[0.05]"
+                    >
+                      <span>Import folder</span>
+                      <Folder className="h-3.5 w-3.5 text-[var(--tf-text-muted)]" />
+                    </button>
+                    <div className="px-2.5 pb-1 pt-1 text-[10px] leading-4 text-[var(--tf-text-muted)]">
+                      You can also drag files or folders directly into the tree.
+                    </div>
+                  </div>
+                ) : null}
+              </div>
           </div>
           <div className="mb-2 flex flex-wrap items-center gap-1 text-[10px] uppercase tracking-[0.16em] text-[var(--tf-text-muted)]">
             <span className="rounded-full border border-[rgba(235,96,91,0.24)] bg-[rgba(235,96,91,0.1)] px-1.5 py-0.5 text-[#f1a29d]">
@@ -1983,46 +2327,6 @@ export default function Sidebar() {
                   {bibliography.totalIssues} issue
                   {bibliography.totalIssues === 1 ? "" : "s"}
                 </span>
-                <button
-                  type="button"
-                  onClick={() => void refreshBibliographyIndex()}
-                  className="rounded-full border border-[var(--tf-border)] bg-white/[0.03] px-2.5 py-0.5 text-[9px] font-medium uppercase tracking-[0.14em] text-[var(--tf-text)] transition hover:border-[var(--tf-border-strong)] hover:bg-white/[0.06]"
-                >
-                  Refresh
-                </button>
-                <button
-                  type="button"
-                  onClick={promptForZoteroSettings}
-                  className="rounded-full border border-[rgba(132,184,255,0.22)] bg-[rgba(132,184,255,0.08)] px-2.5 py-0.5 text-[9px] font-medium uppercase tracking-[0.14em] text-[#b7d6ff] transition hover:bg-[rgba(132,184,255,0.14)]"
-                >
-                  Zotero
-                </button>
-                <button
-                  type="button"
-                  onClick={() => void promptForZoteroLibraryDiscovery()}
-                  className="rounded-full border border-[rgba(132,184,255,0.22)] bg-[rgba(132,184,255,0.08)] px-2.5 py-0.5 text-[9px] font-medium uppercase tracking-[0.14em] text-[#b7d6ff] transition hover:bg-[rgba(132,184,255,0.14)]"
-                >
-                  Discover
-                </button>
-                <button
-                  type="button"
-                  onClick={() => void promptForZoteroCollections()}
-                  className="rounded-full border border-[var(--tf-border)] bg-white/[0.03] px-2.5 py-0.5 text-[9px] font-medium uppercase tracking-[0.14em] text-[var(--tf-text)] transition hover:border-[var(--tf-border-strong)] hover:bg-white/[0.06]"
-                >
-                  Collections
-                </button>
-                <button
-                  type="button"
-                  onClick={() =>
-                  void refreshZoteroItems({
-                      collectionKey: zotero.selectedCollectionKey,
-                      limit: Number(livePreviewLimit),
-                    })
-                  }
-                  className="rounded-full border border-[rgba(104,184,132,0.22)] bg-[rgba(104,184,132,0.08)] px-2.5 py-0.5 text-[9px] font-medium uppercase tracking-[0.14em] text-[#b9e6c6] transition hover:bg-[rgba(104,184,132,0.14)]"
-                >
-                  Live refresh
-                </button>
               </div>
               <div className="mt-2 grid gap-1.5 md:grid-cols-[minmax(0,1fr)_auto_auto]">
                 <label className="relative block">
@@ -2063,156 +2367,23 @@ export default function Sidebar() {
                   </select>
                 </label>
               </div>
-              <div className="mt-2 rounded-[14px] border border-[rgba(132,184,255,0.16)] bg-[rgba(132,184,255,0.05)] px-2 py-1.5">
-                <div className="flex flex-wrap items-center gap-1 text-[10px] uppercase tracking-[0.14em] text-[var(--tf-text-muted)]">
-                  <span className="rounded-full border border-[rgba(132,184,255,0.22)] bg-[rgba(132,184,255,0.08)] px-2 py-0.5 text-[#b7d6ff]">
-                    {project.config.bibliography.zotero.libraryLabel ?? "No Zotero label"}
-                  </span>
-                  <span className="rounded-full border border-[var(--tf-border)] bg-white/[0.03] px-2 py-0.5">
-                    {project.config.bibliography.zotero.betterBibtexExportPaths.length} export
-                    {project.config.bibliography.zotero.betterBibtexExportPaths.length === 1
-                      ? ""
-                      : "s"}
-                  </span>
-                  <span className="rounded-full border border-[var(--tf-border)] bg-white/[0.03] px-2 py-0.5">
-                    {project.config.bibliography.zotero.apiKey ? "API ready" : "API optional"}
-                  </span>
-                  <span className="rounded-full border border-[var(--tf-border)] bg-white/[0.03] px-2 py-0.5">
-                    {bibliography.watch.enabled
-                      ? `${bibliography.watch.availableExportPaths.length}/${bibliography.watch.exportPaths.length} watched`
-                      : "Watch off"}
-                  </span>
-                </div>
-
-                <div className="mt-1 text-[10px] leading-4 text-[var(--tf-text-soft)]">
-                  {project.config.bibliography.zotero.betterBibtexExportPaths.length > 0
-                    ? project.config.bibliography.zotero.betterBibtexExportPaths.join(", ")
-                    : "No Better BibTeX export paths configured yet."}
-                </div>
-                <div className="mt-0.5 text-[10px] leading-4 text-[var(--tf-text-muted)]">
-                  {project.config.bibliography.zotero.libraryId
-                    ? `${project.config.bibliography.zotero.libraryType} library ${project.config.bibliography.zotero.libraryId}`
-                    : "Direct Zotero API sync is not configured yet."}
-                </div>
-                <div className="mt-0.5 text-[10px] leading-4 text-[var(--tf-text-muted)]">
-                  {zotero.lastSyncedAt
-                    ? `Live sync ${zotero.status} at ${new Intl.DateTimeFormat(undefined, {
-                        hour: "2-digit",
-                        minute: "2-digit",
-                        second: "2-digit",
-                      }).format(new Date(zotero.lastSyncedAt))}`
-                    : "Live Zotero sync has not run yet."}
-                </div>
-                {selectedZoteroCollection ? (
-                  <div className="mt-1 flex flex-wrap items-center gap-1.5 text-[10px] uppercase tracking-[0.14em] text-[var(--tf-text-muted)]">
-                    <span className="rounded-full border border-[rgba(231,145,58,0.2)] bg-[rgba(231,145,58,0.1)] px-2 py-0.5 text-[#f3bf80]">
-                      Filtering local citations by {selectedZoteroCollection.label}
-                    </span>
-                    <button
-                      type="button"
-                      onClick={() =>
-                        void refreshZoteroItems({
-                          collectionKey: null,
-                          limit: Number(livePreviewLimit),
-                        })
-                      }
-                      className="rounded-full border border-[var(--tf-border)] bg-white/[0.03] px-2 py-0.5 text-[9px] font-medium uppercase tracking-[0.12em] text-[var(--tf-text)] transition hover:border-[var(--tf-border-strong)] hover:bg-white/[0.06]"
-                    >
-                      Clear collection
-                    </button>
-                  </div>
-                ) : null}
+              <div className="mt-2 flex flex-wrap gap-1.5">
+                <button
+                  type="button"
+                  onClick={() => void refreshBibliographyIndex()}
+                  className="rounded-full border border-[var(--tf-border)] bg-white/[0.03] px-2.5 py-0.5 text-[9px] font-medium uppercase tracking-[0.14em] text-[var(--tf-text)] transition hover:border-[var(--tf-border-strong)] hover:bg-white/[0.06]"
+                >
+                  Refresh
+                </button>
+                <button
+                  type="button"
+                  onClick={promptForZoteroSettings}
+                  className="rounded-full border border-[rgba(132,184,255,0.22)] bg-[rgba(132,184,255,0.08)] px-2.5 py-0.5 text-[9px] font-medium uppercase tracking-[0.14em] text-[#b7d6ff] transition hover:bg-[rgba(132,184,255,0.14)]"
+                >
+                  Zotero
+                </button>
               </div>
             </div>
-
-            {bibliographyStatusRows.length > 0 || zotero.issues.length > 0 ? (
-              <div className="rounded-[16px] border border-[var(--tf-border)] bg-[var(--tf-surface)] p-2 shadow-[inset_0_1px_0_rgba(255,255,255,0.03)]">
-                <div className="space-y-1">
-                  {bibliographyStatusRows.map((statusRow, index) => (
-                    <div
-                      key={`bibliography-status-${index}`}
-                      className={`rounded-2xl border px-2 py-1.5 text-[11px] leading-4 ${
-                        statusRow.severity === "error"
-                          ? "border-[rgba(235,96,91,0.2)] bg-[rgba(235,96,91,0.08)] text-[#ffd2ce]"
-                          : "border-[rgba(231,145,58,0.2)] bg-[rgba(231,145,58,0.08)] text-[#f3bf80]"
-                      }`}
-                    >
-                      {statusRow.message}
-                    </div>
-                  ))}
-                  {zotero.issues.map((issue, index) => (
-                    <div
-                      key={`zotero-issue-${index}`}
-                      className={`rounded-2xl border px-2 py-1.5 text-[11px] leading-4 ${
-                        issue.severity === "error"
-                          ? "border-[rgba(235,96,91,0.2)] bg-[rgba(235,96,91,0.08)] text-[#ffd2ce]"
-                          : "border-[rgba(231,145,58,0.2)] bg-[rgba(231,145,58,0.08)] text-[#f3bf80]"
-                      }`}
-                    >
-                      {issue.message}
-                    </div>
-                  ))}
-                </div>
-              </div>
-            ) : null}
-
-            {zotero.items.length > 0 ? (
-              <div className="rounded-[16px] border border-[rgba(132,184,255,0.16)] bg-[rgba(132,184,255,0.05)] p-2">
-                <div className="mb-1 flex items-center justify-between text-[10px] uppercase tracking-[0.14em] text-[var(--tf-text-muted)]">
-                  <span>
-                    Live preview
-                    {selectedZoteroCollection
-                      ? ` (${selectedZoteroCollection.label})`
-                      : zotero.selectedCollectionKey
-                        ? ` (${zotero.selectedCollectionKey})`
-                        : ""}
-                  </span>
-                  <span>{zotero.items.length} items</span>
-                </div>
-                <div className="space-y-1">
-                  {visibleZoteroItems.map((item) => (
-                    <div
-                      key={item.itemKey}
-                      className="rounded-2xl border border-[rgba(132,184,255,0.14)] bg-[rgba(255,255,255,0.02)] px-2 py-1.5"
-                    >
-                      <div className="truncate font-mono text-[10px] text-[#b7d6ff]">
-                        {item.citationKey}
-                      </div>
-                      <div className="mt-0.5 truncate text-[11px] text-[var(--tf-text)]">
-                        {item.title ?? "Untitled Zotero item"}
-                      </div>
-                      <div className="mt-0.5 truncate text-[10px] text-[var(--tf-text-soft)]">
-                        {item.authors[0] ?? "Unknown author"}
-                        {item.year ? `, ${item.year}` : ""}
-                        {item.publication ? `, ${item.publication}` : ""}
-                      </div>
-                    </div>
-                  ))}
-                </div>
-              </div>
-            ) : null}
-
-            {bibliography.issues.length > 0 ? (
-              <div className="rounded-[16px] border border-[rgba(231,145,58,0.16)] bg-[rgba(231,145,58,0.05)] p-2">
-                <div className="space-y-1">
-                  {bibliography.issues.slice(0, 3).map((issue) => (
-                    <div
-                      key={`${issue.kind}:${issue.path}:${issue.line}:${issue.citationKey ?? ""}`}
-                      className={`rounded-2xl border px-2 py-1.5 text-[11px] leading-4 ${
-                        issue.severity === "error"
-                          ? "border-[rgba(235,96,91,0.2)] bg-[rgba(235,96,91,0.08)] text-[#f1a29d]"
-                          : "border-[rgba(231,145,58,0.2)] bg-[rgba(231,145,58,0.08)] text-[#f3bf80]"
-                      }`}
-                    >
-                      <div className="font-medium">{issue.message}</div>
-                      <div className="mt-0.5 truncate text-[10px] text-[var(--tf-text-muted)]">
-                        {issue.path}:{issue.line}
-                      </div>
-                    </div>
-                  ))}
-                </div>
-              </div>
-            ) : null}
 
             <div className="rounded-[16px] border border-[rgba(104,184,132,0.16)] bg-[rgba(104,184,132,0.05)] p-2">
               {bibliography.entries.length > 0 ? (
@@ -2269,27 +2440,11 @@ export default function Sidebar() {
                             </button>
                             <button
                               type="button"
-                              onClick={() => void copyCitationReference(entry)}
-                              className="rounded-full border border-[var(--tf-border)] bg-white/[0.03] px-2 py-0.5 text-[9px] font-medium uppercase tracking-[0.12em] text-[var(--tf-text)] transition hover:border-[var(--tf-border-strong)] hover:bg-white/[0.06]"
-                            >
-                              Copy ref
-                            </button>
-                            <button
-                              type="button"
                               onClick={() => void openCitationSource(entry)}
                               className="rounded-full border border-[rgba(132,184,255,0.18)] bg-[rgba(132,184,255,0.08)] px-2 py-0.5 text-[9px] font-medium uppercase tracking-[0.12em] text-[#b7d6ff] transition hover:bg-[rgba(132,184,255,0.14)]"
                             >
                               Source
                             </button>
-                            {entry.attachments.length > 0 ? (
-                              <button
-                                type="button"
-                                onClick={() => void revealCitationAttachment(entry)}
-                                className="rounded-full border border-[rgba(231,145,58,0.18)] bg-[rgba(231,145,58,0.08)] px-2 py-0.5 text-[9px] font-medium uppercase tracking-[0.12em] text-[#f3bf80] transition hover:bg-[rgba(231,145,58,0.14)]"
-                              >
-                                Attachment
-                              </button>
-                            ) : null}
                           </div>
                           {entry.tags.length > 0 || entry.collections.length > 0 ? (
                             <div className="mt-1 flex flex-wrap gap-1">
@@ -2311,12 +2466,24 @@ export default function Sidebar() {
                               ))}
                             </div>
                           ) : null}
-                          {entry.attachments.length > 0 ? (
-                            <div className="mt-1 truncate text-[10px] text-[var(--tf-text-muted)]">
-                              {entry.attachments[0].kind === "url" ? "Linked URL" : "Linked file"}:{" "}
-                              {entry.attachments[0].target}
-                            </div>
-                          ) : null}
+                          <div className="mt-1 flex items-center justify-between gap-2">
+                            <button
+                              type="button"
+                              onClick={() => void copyCitationReference(entry)}
+                              className="text-[10px] text-[var(--tf-text-muted)] transition hover:text-[var(--tf-text)]"
+                            >
+                              Copy reference
+                            </button>
+                            {entry.attachments.length > 0 ? (
+                              <button
+                                type="button"
+                                onClick={() => void revealCitationAttachment(entry)}
+                                className="text-[10px] text-[var(--tf-text-muted)] transition hover:text-[var(--tf-text)]"
+                              >
+                                Attachment
+                              </button>
+                            ) : null}
+                          </div>
                         </div>
                       ))}
                     </div>
@@ -2332,6 +2499,187 @@ export default function Sidebar() {
                 </div>
               )}
             </div>
+
+            {bibliographyStatusRows.length > 0 ||
+            zotero.issues.length > 0 ||
+            bibliography.issues.length > 0 ? (
+              <div className="rounded-[16px] border border-[var(--tf-border)] bg-[var(--tf-surface)] p-2 shadow-[inset_0_1px_0_rgba(255,255,255,0.03)]">
+                <div className="mb-1.5 text-[10px] uppercase tracking-[0.18em] text-[var(--tf-text-muted)]">
+                  Warnings
+                </div>
+                <div className="space-y-1">
+                  {bibliographyStatusRows.map((statusRow, index) => (
+                    <div
+                      key={`bibliography-status-${index}`}
+                      className={`rounded-2xl border px-2 py-1.5 text-[11px] leading-4 ${
+                        statusRow.severity === "error"
+                          ? "border-[rgba(235,96,91,0.2)] bg-[rgba(235,96,91,0.08)] text-[#ffd2ce]"
+                          : "border-[rgba(231,145,58,0.2)] bg-[rgba(231,145,58,0.08)] text-[#f3bf80]"
+                      }`}
+                    >
+                      {statusRow.message}
+                    </div>
+                  ))}
+                  {zotero.issues.map((issue, index) => (
+                    <div
+                      key={`zotero-issue-${index}`}
+                      className={`rounded-2xl border px-2 py-1.5 text-[11px] leading-4 ${
+                        issue.severity === "error"
+                          ? "border-[rgba(235,96,91,0.2)] bg-[rgba(235,96,91,0.08)] text-[#ffd2ce]"
+                          : "border-[rgba(231,145,58,0.2)] bg-[rgba(231,145,58,0.08)] text-[#f3bf80]"
+                      }`}
+                    >
+                      {issue.message}
+                    </div>
+                  ))}
+                  {bibliography.issues.slice(0, 3).map((issue) => (
+                    <div
+                      key={`${issue.kind}:${issue.path}:${issue.line}:${issue.citationKey ?? ""}`}
+                      onDoubleClick={() => void openBibliographyIssue(issue)}
+                      title="Double-click to open this warning in the source file"
+                      className={`cursor-pointer rounded-2xl border px-2 py-1.5 text-[11px] leading-4 transition hover:border-[var(--tf-border-strong)] ${
+                        issue.severity === "error"
+                          ? "border-[rgba(235,96,91,0.2)] bg-[rgba(235,96,91,0.08)] text-[#f1a29d]"
+                          : "border-[rgba(231,145,58,0.2)] bg-[rgba(231,145,58,0.08)] text-[#f3bf80]"
+                      }`}
+                    >
+                      <div className="font-medium">{issue.message}</div>
+                      <div className="mt-0.5 truncate text-[10px] text-[var(--tf-text-muted)]">
+                        {issue.path}:{issue.line}
+                      </div>
+                    </div>
+                  ))}
+                </div>
+              </div>
+            ) : null}
+
+            <div className="rounded-[16px] border border-[rgba(132,184,255,0.16)] bg-[rgba(132,184,255,0.05)] p-2">
+              <button
+                type="button"
+                onClick={() => setIsZoteroPreviewOpen((currentValue) => !currentValue)}
+                className="flex w-full items-start justify-between gap-3 text-left"
+              >
+                <div className="min-w-0">
+                  <div className="text-[11px] font-medium uppercase tracking-[0.14em] text-[var(--tf-text)]">
+                    Zotero live
+                  </div>
+                  <div className="mt-0.5 text-[10px] leading-4 text-[var(--tf-text-muted)]">
+                    {project.config.bibliography.zotero.libraryLabel ?? "No Zotero library selected"}
+                    {zotero.lastSyncedAt
+                      ? ` · ${zotero.status} ${new Intl.DateTimeFormat(undefined, {
+                          hour: "2-digit",
+                          minute: "2-digit",
+                        }).format(new Date(zotero.lastSyncedAt))}`
+                      : " · not synced yet"}
+                  </div>
+                </div>
+                <div className="flex shrink-0 items-center gap-1 text-[10px] uppercase tracking-[0.14em] text-[var(--tf-text-muted)]">
+                  <span>{zotero.items.length} live</span>
+                  <span>{isZoteroPreviewOpen ? "Hide" : "Show"}</span>
+                </div>
+              </button>
+
+              {isZoteroPreviewOpen ? (
+                <div className="mt-2 space-y-2">
+                  <div className="flex flex-wrap gap-1">
+                    <button
+                      type="button"
+                      onClick={() => void promptForZoteroLibraryDiscovery()}
+                      className="rounded-full border border-[rgba(132,184,255,0.22)] bg-[rgba(132,184,255,0.08)] px-2.5 py-0.5 text-[9px] font-medium uppercase tracking-[0.14em] text-[#b7d6ff] transition hover:bg-[rgba(132,184,255,0.14)]"
+                    >
+                      Discover
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => void promptForZoteroCollections()}
+                      className="rounded-full border border-[var(--tf-border)] bg-white/[0.03] px-2.5 py-0.5 text-[9px] font-medium uppercase tracking-[0.14em] text-[var(--tf-text)] transition hover:border-[var(--tf-border-strong)] hover:bg-white/[0.06]"
+                    >
+                      Collections
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() =>
+                        void refreshZoteroItems({
+                          collectionKey: zotero.selectedCollectionKey,
+                          limit: Number(livePreviewLimit),
+                        })
+                      }
+                      className="rounded-full border border-[rgba(104,184,132,0.22)] bg-[rgba(104,184,132,0.08)] px-2.5 py-0.5 text-[9px] font-medium uppercase tracking-[0.14em] text-[#b9e6c6] transition hover:bg-[rgba(104,184,132,0.14)]"
+                    >
+                      Refresh
+                    </button>
+                    {selectedZoteroCollection ? (
+                      <button
+                        type="button"
+                        onClick={() =>
+                          void refreshZoteroItems({
+                            collectionKey: null,
+                            limit: Number(livePreviewLimit),
+                          })
+                        }
+                        className="rounded-full border border-[var(--tf-border)] bg-white/[0.03] px-2.5 py-0.5 text-[9px] font-medium uppercase tracking-[0.14em] text-[var(--tf-text)] transition hover:border-[var(--tf-border-strong)] hover:bg-white/[0.06]"
+                      >
+                        Clear collection
+                      </button>
+                    ) : null}
+                  </div>
+
+                  <div className="flex flex-wrap items-center gap-1 text-[10px] uppercase tracking-[0.14em] text-[var(--tf-text-muted)]">
+                    <span className="rounded-full border border-[rgba(132,184,255,0.22)] bg-[rgba(132,184,255,0.08)] px-2 py-0.5 text-[#b7d6ff]">
+                      {project.config.bibliography.zotero.libraryLabel ?? "No Zotero label"}
+                    </span>
+                    <span className="rounded-full border border-[var(--tf-border)] bg-white/[0.03] px-2 py-0.5">
+                      {project.config.bibliography.zotero.apiKey ? "API ready" : "API optional"}
+                    </span>
+                    <span className="rounded-full border border-[var(--tf-border)] bg-white/[0.03] px-2 py-0.5">
+                      {bibliography.watch.enabled
+                        ? `${bibliography.watch.availableExportPaths.length}/${bibliography.watch.exportPaths.length} watched`
+                        : "Watch off"}
+                    </span>
+                    {selectedZoteroCollection ? (
+                      <span className="rounded-full border border-[rgba(231,145,58,0.2)] bg-[rgba(231,145,58,0.1)] px-2 py-0.5 text-[#f3bf80]">
+                        {selectedZoteroCollection.label}
+                      </span>
+                    ) : null}
+                  </div>
+
+                  {zotero.items.length > 0 ? (
+                    <div className="space-y-1">
+                      {visibleZoteroItems.map((item) => (
+                        <div
+                          key={item.itemKey}
+                          className="rounded-2xl border border-[rgba(132,184,255,0.14)] bg-[rgba(255,255,255,0.02)] px-2 py-1.5"
+                        >
+                          <div className="flex items-center justify-between gap-2">
+                            <span className="truncate font-mono text-[10px] text-[#b7d6ff]">
+                              {item.citationKey}
+                            </span>
+                            <button
+                              type="button"
+                              onClick={() => void importZoteroItemToBibliography(item)}
+                              className="rounded-full border border-[rgba(104,184,132,0.18)] bg-[rgba(104,184,132,0.08)] px-2 py-0.5 text-[9px] font-medium uppercase tracking-[0.12em] text-[#b9e6c6] transition hover:bg-[rgba(104,184,132,0.14)]"
+                            >
+                              Add to .bib
+                            </button>
+                          </div>
+                          <div className="mt-0.5 truncate text-[11px] text-[var(--tf-text)]">
+                            {item.title ?? "Untitled Zotero item"}
+                          </div>
+                          <div className="mt-0.5 truncate text-[10px] text-[var(--tf-text-soft)]">
+                            {formatZoteroItemSummary(item)}
+                          </div>
+                        </div>
+                      ))}
+                    </div>
+                  ) : (
+                    <div className="rounded-2xl border border-dashed border-[var(--tf-border)] px-2 py-1.5 text-[11px] text-[var(--tf-text-soft)]">
+                      No live Zotero items loaded yet.
+                    </div>
+                  )}
+                </div>
+              ) : null}
+            </div>
+
           </div>
         </section>
 

@@ -1,4 +1,4 @@
-import { mkdir, readFile, rename, rm, writeFile } from "fs/promises";
+import { mkdir, readFile, rename, rm, stat, writeFile } from "fs/promises";
 import path from "path";
 import { NextRequest, NextResponse } from "next/server";
 
@@ -83,6 +83,22 @@ export async function GET(req: NextRequest) {
     const resolvedFile = await assertWorkspaceEntry(filePath, "file", {
       workspaceRoot,
     });
+
+    if (mode === "raw") {
+      const buffer = await readFile(resolvedFile.resolvedPath);
+      const metadata = await stat(resolvedFile.resolvedPath);
+      const mimeType = inferMimeTypeFromPath(resolvedFile.normalizedPath);
+
+      return new NextResponse(buffer, {
+        headers: {
+          "Cache-Control": "no-store",
+          "Content-Length": String(metadata.size),
+          "Content-Type": mimeType,
+          "Content-Disposition": `inline; filename="${path.basename(resolvedFile.normalizedPath)}"`,
+        },
+      });
+    }
+
     const content = await readFile(resolvedFile.resolvedPath, "utf8");
 
     return NextResponse.json({
@@ -92,6 +108,35 @@ export async function GET(req: NextRequest) {
     });
   } catch (error) {
     return handleRouteError(error, "Unable to read workspace entry.");
+  }
+}
+
+function inferMimeTypeFromPath(filePath: string) {
+  const extension = path.extname(filePath).toLowerCase();
+
+  switch (extension) {
+    case ".pdf":
+      return "application/pdf";
+    case ".png":
+      return "image/png";
+    case ".jpg":
+    case ".jpeg":
+      return "image/jpeg";
+    case ".gif":
+      return "image/gif";
+    case ".svg":
+      return "image/svg+xml";
+    case ".webp":
+      return "image/webp";
+    case ".txt":
+    case ".bib":
+    case ".tex":
+    case ".cls":
+    case ".sty":
+    case ".log":
+      return "text/plain; charset=utf-8";
+    default:
+      return "application/octet-stream";
   }
 }
 

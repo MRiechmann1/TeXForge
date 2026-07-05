@@ -69,6 +69,27 @@ describe("file route integration", () => {
     });
   });
 
+  test("serves raw workspace files for browser preview", async () => {
+    const workspaceRoot = await createWorkspace({
+      "attachments/paper.pdf": "%PDF-1.4 mock pdf",
+    });
+
+    setWorkspaceRoot(workspaceRoot);
+    const route = await importRouteModule<FileRouteModule>(
+      new URL("./route.ts", import.meta.url)
+    );
+
+    const response = await route.GET(
+      getRequest("/api/file?mode=raw&path=attachments%2Fpaper.pdf")
+    );
+    const rawBody = await response.text();
+
+    expect(response.status).toBe(200);
+    expect(response.headers.get("Content-Type")).toBe("application/pdf");
+    expect(response.headers.get("Content-Disposition")).toContain("paper.pdf");
+    expect(rawBody).toBe("%PDF-1.4 mock pdf");
+  });
+
   test("creates, writes, renames, and deletes workspace entries", async () => {
     const workspaceRoot = await createWorkspace({
       "main.tex": "Initial document",

@@ -121,6 +121,30 @@ export async function fetchZoteroItems(
     .filter((entry): entry is ZoteroRemoteItem => entry !== null);
 }
 
+export async function fetchZoteroItemBibtex(
+  config: TexforgeZoteroConfig,
+  itemKey: string
+) {
+  const normalizedItemKey = itemKey.trim();
+
+  if (!normalizedItemKey) {
+    throw new RouteError("A Zotero item key is required.", {
+      code: "ZOTERO_ITEM_KEY_REQUIRED",
+      status: 400,
+    });
+  }
+
+  const apiKey = requireZoteroApiKey(config);
+  const prefix = createLibraryPrefix(config);
+  return fetchZoteroText(
+    `${prefix}/items/${encodeURIComponent(normalizedItemKey)}`,
+    apiKey,
+    {
+      format: "bibtex",
+    }
+  );
+}
+
 function requireZoteroApiKey(config: TexforgeZoteroConfig) {
   if (!config.apiKey) {
     throw new RouteError("Configure a Zotero API key before using live sync.", {
@@ -169,6 +193,31 @@ async function fetchZoteroJson<T>(
   }
 
   return (await response.json()) as T;
+}
+
+async function fetchZoteroText(
+  relativePath: string,
+  apiKey: string,
+  params?: Record<string, string>
+) {
+  const requestUrl = new URL(`${ZOTERO_API_BASE_URL}${relativePath}`);
+
+  Object.entries(params ?? {}).forEach(([key, value]) => {
+    requestUrl.searchParams.set(key, value);
+  });
+
+  const response = await fetch(requestUrl, {
+    headers: {
+      "Zotero-API-Key": apiKey,
+      "Zotero-API-Version": ZOTERO_API_VERSION,
+    },
+  });
+
+  if (!response.ok) {
+    throw mapZoteroError(response.status);
+  }
+
+  return response.text();
 }
 
 function mapZoteroError(status: number) {
@@ -261,22 +310,38 @@ function parseRemoteItem(value: unknown) {
   }
 
   return {
+    abstractNote:
+      typeof data.abstractNote === "string" ? data.abstractNote : null,
     authors: creators
       .map((creator) => parseCreatorName(creator))
       .filter((creator): creator is string => Boolean(creator)),
+    containerTitle:
+      readFirstString(data, [
+        "publicationTitle",
+        "bookTitle",
+        "proceedingsTitle",
+        "seriesTitle",
+      ]) ?? null,
     citationKey:
       typeof data.citationKey === "string" && data.citationKey.trim().length > 0
         ? data.citationKey.trim()
         : key,
+    date: typeof data.date === "string" ? data.date : null,
+    doi: typeof data.DOI === "string" ? data.DOI : null,
     formattedReference:
       typeof record.bib === "string"
         ? stripHtml(record.bib)
         : typeof data.bib === "string"
           ? stripHtml(data.bib)
           : null,
+    isbn: typeof data.ISBN === "string" ? data.ISBN : null,
+    issue: typeof data.issue === "string" ? data.issue : null,
     itemKey: key,
     itemType:
       typeof data.itemType === "string" ? data.itemType : "item",
+    pages: typeof data.pages === "string" ? data.pages : null,
+    place:
+      readFirstString(data, ["place", "location"]) ?? null,
     publication:
       readFirstString(data, [
         "publicationTitle",
@@ -285,6 +350,7 @@ function parseRemoteItem(value: unknown) {
         "series",
         "proceedingsTitle",
       ]) ?? null,
+    publisher: typeof data.publisher === "string" ? data.publisher : null,
     tags: tags
       .map((tag) => {
         if (typeof tag === "string") {
@@ -303,6 +369,8 @@ function parseRemoteItem(value: unknown) {
       })
       .filter((tag): tag is string => Boolean(tag)),
     title: typeof data.title === "string" ? data.title : null,
+    url: typeof data.url === "string" ? data.url : null,
+    volume: typeof data.volume === "string" ? data.volume : null,
     year: parseYear(
       typeof data.date === "string" ? data.date : null
     ),

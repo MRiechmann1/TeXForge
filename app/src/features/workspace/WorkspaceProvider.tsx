@@ -1354,7 +1354,7 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
         derivePdfPathForTarget(nextProject.config, nextCompileTarget)
       );
       setZotero(DEFAULT_ZOTERO_SYNC_STATE);
-      const nextBibliography = await refreshBibliographyIndex();
+      await refreshBibliographyIndex();
       setZotero((currentValue) => ({
         ...currentValue,
         issues: deriveZoteroSyncIssues(
@@ -1702,7 +1702,14 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
       return true;
     }
 
-    return saveFileSession(activeFile, value);
+    const saved = await saveFileSession(activeFile, value);
+
+    if (!saved) {
+      return false;
+    }
+
+    await compileProject();
+    return true;
   }
 
   async function saveDirtyOpenFiles() {
@@ -2494,6 +2501,7 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
       }
 
       await refreshFiles();
+      await refreshBibliographyIndex();
       await refreshGitRepository();
     } catch (error) {
       setCompileState("error");

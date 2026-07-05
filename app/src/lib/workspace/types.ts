@@ -114,14 +114,25 @@ export type ZoteroRemoteCollection = {
 };
 
 export type ZoteroRemoteItem = {
+  abstractNote: string | null;
   authors: string[];
+  containerTitle: string | null;
   citationKey: string;
+  date: string | null;
+  doi: string | null;
   formattedReference: string | null;
+  isbn: string | null;
+  issue: string | null;
   itemKey: string;
   itemType: string;
+  pages: string | null;
+  place: string | null;
   publication: string | null;
+  publisher: string | null;
   tags: string[];
   title: string | null;
+  url: string | null;
+  volume: string | null;
   year: string | null;
 };
 
