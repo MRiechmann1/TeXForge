@@ -1003,6 +1003,8 @@ export default function Sidebar() {
   );
   const [citationPreviewLimit, setCitationPreviewLimit] = useState("6");
   const [citationQuery, setCitationQuery] = useState("");
+  const [isGitHistoryOpen, setIsGitHistoryOpen] = useState(false);
+  const [isGitSetupOpen, setIsGitSetupOpen] = useState(false);
   const [isImportMenuOpen, setIsImportMenuOpen] = useState(false);
   const [isZoteroPreviewOpen, setIsZoteroPreviewOpen] = useState(false);
   const [livePreviewLimit, setLivePreviewLimit] = useState("6");
@@ -2700,8 +2702,8 @@ export default function Sidebar() {
               {!git.hasGit
                 ? "Git is not available in this environment."
                 : git.isRepository
-                  ? "This workspace is connected to a Git repository."
-                  : "This workspace is not inside a Git repository yet."}
+                  ? "Track changes, create commits, and sync this project without leaving TeXForge."
+                  : "Set this project up for version control when you are ready to track snapshots and history."}
             </div>
 
             <div className="mt-2 text-[11px] leading-4.5 text-[var(--tf-text-soft)]">
@@ -2709,24 +2711,8 @@ export default function Sidebar() {
                 ? git.rootPath && git.rootPath.length > 0
                   ? `Repository root: ${git.rootPath}`
                   : "Repository root: workspace root"
-                : "Git status, staging, and commits will appear here next."}
+                : "A repository is optional, but it unlocks staging, commits, and remote sync."}
             </div>
-
-            {git.hasGit ? (
-              <div className="mt-2 flex flex-wrap gap-1 text-[10px] uppercase tracking-[0.16em] text-[var(--tf-text-muted)]">
-                <span className="rounded-full border border-[var(--tf-border)] bg-[rgba(255,255,255,0.03)] px-1.5 py-0.5">
-                  {git.identityConfigured
-                    ? `${git.userName ?? "Git user"} <${git.userEmail ?? ""}>`
-                    : "Identity missing"}
-                </span>
-              </div>
-            ) : null}
-
-            {!git.identityConfigured && git.hasGit ? (
-              <div className="mt-2 rounded-2xl border border-[rgba(235,96,91,0.18)] bg-[rgba(235,96,91,0.08)] px-2 py-1.5 text-[11px] leading-4.5 text-[#ffd2ce]">
-                Set `user.name` and `user.email` before creating commits.
-              </div>
-            ) : null}
 
             {git.isRepository ? (
               <>
@@ -2755,130 +2741,151 @@ export default function Sidebar() {
                   </span>
                 </div>
 
-                <div className="mt-3 space-y-1.5">
-                  <div className="flex flex-wrap gap-1.5">
-                    <button
-                      type="button"
-                      onClick={promptForCommit}
-                      className="rounded-full border border-[rgba(231,145,58,0.24)] bg-[rgba(231,145,58,0.12)] px-2.5 py-0.5 text-[9px] font-medium uppercase tracking-[0.14em] text-[#f3bf80] transition hover:bg-[rgba(231,145,58,0.18)]"
-                    >
-                      Commit
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => void refreshGitRepository()}
-                      className="rounded-full border border-[var(--tf-border)] bg-white/[0.03] px-2.5 py-0.5 text-[9px] font-medium uppercase tracking-[0.14em] text-[var(--tf-text)] transition hover:border-[var(--tf-border-strong)] hover:bg-white/[0.06]"
-                    >
-                      Refresh
-                    </button>
-                    <button
-                      type="button"
-                      onClick={promptForCheckout}
-                      className="rounded-full border border-[var(--tf-border)] bg-white/[0.03] px-2.5 py-0.5 text-[9px] font-medium uppercase tracking-[0.14em] text-[var(--tf-text)] transition hover:border-[var(--tf-border-strong)] hover:bg-white/[0.06]"
-                    >
-                      Checkout
-                    </button>
-                    <button
-                      type="button"
-                      onClick={promptForGitIdentity}
-                      className="rounded-full border border-[var(--tf-border)] bg-white/[0.03] px-2.5 py-0.5 text-[9px] font-medium uppercase tracking-[0.14em] text-[var(--tf-text)] transition hover:border-[var(--tf-border-strong)] hover:bg-white/[0.06]"
-                    >
-                      Identity
-                    </button>
-                    <button
-                      type="button"
-                      onClick={promptForRemote}
-                      className="rounded-full border border-[var(--tf-border)] bg-white/[0.03] px-2.5 py-0.5 text-[9px] font-medium uppercase tracking-[0.14em] text-[var(--tf-text)] transition hover:border-[var(--tf-border-strong)] hover:bg-white/[0.06]"
-                    >
-                      Remote
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => void fetchGitRepository()}
-                      disabled={git.remotes.length === 0}
-                      className="rounded-full border border-[var(--tf-border)] bg-white/[0.03] px-2.5 py-0.5 text-[9px] font-medium uppercase tracking-[0.14em] text-[var(--tf-text)] transition hover:border-[var(--tf-border-strong)] hover:bg-white/[0.06] disabled:cursor-default disabled:opacity-45"
-                    >
-                      Fetch
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => void pullGitRepository()}
-                      disabled={git.remotes.length === 0}
-                      className="rounded-full border border-[rgba(132,184,255,0.22)] bg-[rgba(132,184,255,0.08)] px-2.5 py-0.5 text-[9px] font-medium uppercase tracking-[0.14em] text-[#b7d6ff] transition hover:bg-[rgba(132,184,255,0.14)] disabled:cursor-default disabled:opacity-45"
-                    >
-                      Pull
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => void pushGitRepository()}
-                      disabled={git.remotes.length === 0}
-                      className="rounded-full border border-[rgba(104,184,132,0.22)] bg-[rgba(104,184,132,0.08)] px-2.5 py-0.5 text-[9px] font-medium uppercase tracking-[0.14em] text-[#b9e6c6] transition hover:bg-[rgba(104,184,132,0.14)] disabled:cursor-default disabled:opacity-45"
-                    >
-                      Push
-                    </button>
+                <div className="mt-2 rounded-[16px] border border-[var(--tf-border)] bg-[rgba(255,255,255,0.02)] p-2">
+                  <div className="flex items-start justify-between gap-3">
+                    <div className="min-w-0">
+                      <div className="text-[10px] uppercase tracking-[0.16em] text-[var(--tf-text-muted)]">
+                        Identity
+                      </div>
+                      <div className="mt-1 text-[11px] leading-4.5 text-[var(--tf-text)]">
+                        {git.identityConfigured
+                          ? `${git.userName ?? "Git user"} <${git.userEmail ?? ""}>`
+                          : "Git user.name and user.email are not configured yet."}
+                      </div>
+                    </div>
+                    {!git.identityConfigured ? (
+                      <button
+                        type="button"
+                        onClick={promptForGitIdentity}
+                        className="shrink-0 rounded-full border border-[rgba(235,96,91,0.22)] bg-[rgba(235,96,91,0.1)] px-2.5 py-0.5 text-[9px] font-medium uppercase tracking-[0.14em] text-[#ffd2ce] transition hover:bg-[rgba(235,96,91,0.16)]"
+                      >
+                        Set identity
+                      </button>
+                    ) : null}
                   </div>
+                </div>
 
-                  <select
-                    value={git.currentBranch ?? ""}
-                    onChange={(event) => switchGitBranch(event.target.value)}
-                    className="w-full rounded-2xl border border-[var(--tf-border)] bg-[rgba(9,12,18,0.7)] px-2.5 py-1.5 text-[12px] text-[var(--tf-text)] outline-none transition hover:border-[var(--tf-border-strong)]"
+                <div className="mt-3 flex flex-wrap gap-1.5">
+                  <button
+                    type="button"
+                    onClick={promptForCommit}
+                    className="rounded-full border border-[rgba(231,145,58,0.24)] bg-[rgba(231,145,58,0.12)] px-2.5 py-0.5 text-[9px] font-medium uppercase tracking-[0.14em] text-[#f3bf80] transition hover:bg-[rgba(231,145,58,0.18)]"
                   >
-                    <option value="">Detached HEAD</option>
-                    {git.branches
-                      .filter((branch) => !branch.remote)
-                      .map((branch) => (
-                        <option key={branch.name} value={branch.name}>
-                          {branch.name}
-                          {branch.upstream ? ` -> ${branch.upstream}` : ""}
-                        </option>
-                      ))}
-                  </select>
+                    Commit
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => void pullGitRepository()}
+                    disabled={git.remotes.length === 0}
+                    className="rounded-full border border-[rgba(132,184,255,0.22)] bg-[rgba(132,184,255,0.08)] px-2.5 py-0.5 text-[9px] font-medium uppercase tracking-[0.14em] text-[#b7d6ff] transition hover:bg-[rgba(132,184,255,0.14)] disabled:cursor-default disabled:opacity-45"
+                  >
+                    Pull
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => void pushGitRepository()}
+                    disabled={git.remotes.length === 0}
+                    className="rounded-full border border-[rgba(104,184,132,0.22)] bg-[rgba(104,184,132,0.08)] px-2.5 py-0.5 text-[9px] font-medium uppercase tracking-[0.14em] text-[#b9e6c6] transition hover:bg-[rgba(104,184,132,0.14)] disabled:cursor-default disabled:opacity-45"
+                  >
+                    Push
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => void refreshGitRepository()}
+                    className="rounded-full border border-[var(--tf-border)] bg-white/[0.03] px-2.5 py-0.5 text-[9px] font-medium uppercase tracking-[0.14em] text-[var(--tf-text)] transition hover:border-[var(--tf-border-strong)] hover:bg-white/[0.06]"
+                  >
+                    Refresh
+                  </button>
+                </div>
+
+                <div className="mt-2 rounded-[16px] border border-[var(--tf-border)] bg-[rgba(255,255,255,0.02)] p-2">
+                  <button
+                    type="button"
+                    onClick={() => setIsGitSetupOpen((currentValue) => !currentValue)}
+                    className="flex w-full items-center justify-between gap-3 text-left"
+                  >
+                    <div className="min-w-0">
+                      <div className="text-[10px] uppercase tracking-[0.16em] text-[var(--tf-text-muted)]">
+                        Setup
+                      </div>
+                      <div className="mt-0.5 text-[11px] text-[var(--tf-text-soft)]">
+                        Branch switching, remotes, identity, and fetch tools.
+                      </div>
+                    </div>
+                    <div className="flex items-center gap-1 text-[10px] uppercase tracking-[0.14em] text-[var(--tf-text-muted)]">
+                      <span>{isGitSetupOpen ? "Hide" : "Show"}</span>
+                      {isGitSetupOpen ? (
+                        <ChevronDown className="h-4 w-4" />
+                      ) : (
+                        <ChevronRight className="h-4 w-4" />
+                      )}
+                    </div>
+                  </button>
+
+                  {isGitSetupOpen ? (
+                    <div className="mt-2 space-y-2">
+                      <div className="flex flex-wrap gap-1.5">
+                        <button
+                          type="button"
+                          onClick={promptForCheckout}
+                          className="rounded-full border border-[var(--tf-border)] bg-white/[0.03] px-2.5 py-0.5 text-[9px] font-medium uppercase tracking-[0.14em] text-[var(--tf-text)] transition hover:border-[var(--tf-border-strong)] hover:bg-white/[0.06]"
+                        >
+                          Checkout
+                        </button>
+                        <button
+                          type="button"
+                          onClick={promptForGitIdentity}
+                          className="rounded-full border border-[var(--tf-border)] bg-white/[0.03] px-2.5 py-0.5 text-[9px] font-medium uppercase tracking-[0.14em] text-[var(--tf-text)] transition hover:border-[var(--tf-border-strong)] hover:bg-white/[0.06]"
+                        >
+                          Identity
+                        </button>
+                        <button
+                          type="button"
+                          onClick={promptForRemote}
+                          className="rounded-full border border-[var(--tf-border)] bg-white/[0.03] px-2.5 py-0.5 text-[9px] font-medium uppercase tracking-[0.14em] text-[var(--tf-text)] transition hover:border-[var(--tf-border-strong)] hover:bg-white/[0.06]"
+                        >
+                          Remote
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => void fetchGitRepository()}
+                          disabled={git.remotes.length === 0}
+                          className="rounded-full border border-[var(--tf-border)] bg-white/[0.03] px-2.5 py-0.5 text-[9px] font-medium uppercase tracking-[0.14em] text-[var(--tf-text)] transition hover:border-[var(--tf-border-strong)] hover:bg-white/[0.06] disabled:cursor-default disabled:opacity-45"
+                        >
+                          Fetch
+                        </button>
+                      </div>
+
+                      <select
+                        value={git.currentBranch ?? ""}
+                        onChange={(event) => switchGitBranch(event.target.value)}
+                        className="w-full rounded-2xl border border-[var(--tf-border)] bg-[rgba(9,12,18,0.7)] px-2.5 py-1.5 text-[12px] text-[var(--tf-text)] outline-none transition hover:border-[var(--tf-border-strong)]"
+                      >
+                        <option value="">Detached HEAD</option>
+                        {git.branches
+                          .filter((branch) => !branch.remote)
+                          .map((branch) => (
+                            <option key={branch.name} value={branch.name}>
+                              {branch.name}
+                              {branch.upstream ? ` -> ${branch.upstream}` : ""}
+                            </option>
+                          ))}
+                      </select>
+                    </div>
+                  ) : null}
                 </div>
 
                 <div className="mt-3 grid gap-2">
                   <div>
-                    <div className="text-[10px] uppercase tracking-[0.16em] text-[var(--tf-text-muted)]">
-                      Staged
+                    <div className="mb-1 flex items-center justify-between gap-2">
+                      <div className="text-[10px] uppercase tracking-[0.16em] text-[var(--tf-text-muted)]">
+                        Unstaged
+                      </div>
+                      <div className="text-[10px] text-[var(--tf-text-muted)]">
+                        {git.unstagedChanges.length} file{git.unstagedChanges.length === 1 ? "" : "s"}
+                      </div>
                     </div>
-                    <div className="mt-1 max-h-44 space-y-1 overflow-auto pr-1">
-                      {git.stagedChanges.length > 0 ? (
-                        git.stagedChanges.map((change) => (
-                          <div
-                            key={`staged:${change.path}:${change.kind}`}
-                            className="rounded-2xl border border-[rgba(231,145,58,0.18)] bg-[rgba(231,145,58,0.08)] px-2 py-1.5 text-[11px] leading-4 text-[var(--tf-text)]"
-                          >
-                            <div>{formatGitChange(change)}</div>
-                            <div className="mt-1 flex gap-1">
-                              <button
-                                type="button"
-                                onClick={() => openDiff(change, "staged")}
-                                className="rounded-full border border-[rgba(255,255,255,0.1)] px-2 py-0.5 text-[9px] uppercase tracking-[0.14em] text-[var(--tf-text)] transition hover:bg-white/[0.08]"
-                              >
-                                Diff
-                              </button>
-                              <button
-                                type="button"
-                                onClick={() => void unstageGitPaths([change.path])}
-                                className="rounded-full border border-[rgba(255,255,255,0.1)] px-2 py-0.5 text-[9px] uppercase tracking-[0.14em] text-[var(--tf-text)] transition hover:bg-white/[0.08]"
-                              >
-                                Unstage
-                              </button>
-                            </div>
-                          </div>
-                        ))
-                      ) : (
-                        <div className="rounded-2xl border border-dashed border-[var(--tf-border)] px-2 py-1.5 text-[11px] text-[var(--tf-text-soft)]">
-                          No staged changes.
-                        </div>
-                      )}
-                    </div>
-                  </div>
-
-                  <div>
-                    <div className="text-[10px] uppercase tracking-[0.16em] text-[var(--tf-text-muted)]">
-                      Unstaged
-                    </div>
-                    <div className="mt-1 max-h-52 space-y-1 overflow-auto pr-1">
+                    <div className="max-h-52 space-y-1 overflow-auto pr-1">
                       {git.unstagedChanges.length > 0 ? (
                         git.unstagedChanges.map((change) => (
                           <div
@@ -2930,64 +2937,137 @@ export default function Sidebar() {
                       )}
                     </div>
                   </div>
+
+                  <div>
+                    <div className="mb-1 flex items-center justify-between gap-2">
+                      <div className="text-[10px] uppercase tracking-[0.16em] text-[var(--tf-text-muted)]">
+                        Staged
+                      </div>
+                      <div className="text-[10px] text-[var(--tf-text-muted)]">
+                        {git.stagedChanges.length} file{git.stagedChanges.length === 1 ? "" : "s"}
+                      </div>
+                    </div>
+                    <div className="max-h-44 space-y-1 overflow-auto pr-1">
+                      {git.stagedChanges.length > 0 ? (
+                        git.stagedChanges.map((change) => (
+                          <div
+                            key={`staged:${change.path}:${change.kind}`}
+                            className="rounded-2xl border border-[rgba(231,145,58,0.18)] bg-[rgba(231,145,58,0.08)] px-2 py-1.5 text-[11px] leading-4 text-[var(--tf-text)]"
+                          >
+                            <div>{formatGitChange(change)}</div>
+                            <div className="mt-1 flex gap-1">
+                              <button
+                                type="button"
+                                onClick={() => openDiff(change, "staged")}
+                                className="rounded-full border border-[rgba(255,255,255,0.1)] px-2 py-0.5 text-[9px] uppercase tracking-[0.14em] text-[var(--tf-text)] transition hover:bg-white/[0.08]"
+                              >
+                                Diff
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => void unstageGitPaths([change.path])}
+                                className="rounded-full border border-[rgba(255,255,255,0.1)] px-2 py-0.5 text-[9px] uppercase tracking-[0.14em] text-[var(--tf-text)] transition hover:bg-white/[0.08]"
+                              >
+                                Unstage
+                              </button>
+                            </div>
+                          </div>
+                        ))
+                      ) : (
+                        <div className="rounded-2xl border border-dashed border-[var(--tf-border)] px-2 py-1.5 text-[11px] text-[var(--tf-text-soft)]">
+                          No staged changes.
+                        </div>
+                      )}
+                    </div>
+                  </div>
                 </div>
 
-                <div className="mt-3">
-                  <div className="mb-1 text-[10px] uppercase tracking-[0.16em] text-[var(--tf-text-muted)]">
-                    History
-                  </div>
-                  <div className="space-y-1">
-                    {git.commits.length > 0 ? (
-                      git.commits.slice(0, 5).map((commit) => (
-                        <div
-                          key={commit.hash}
-                          className="rounded-2xl border border-[var(--tf-border)] bg-[rgba(255,255,255,0.025)] px-2 py-1.5"
-                          title={commit.hash}
-                        >
-                          <div className="flex items-center justify-between gap-2">
-                            <span className="truncate text-[11px] font-medium text-[var(--tf-text)]">
-                              {commit.subject}
-                            </span>
-                            <span className="shrink-0 font-mono text-[10px] text-[#f3bf80]">
-                              {commit.shortHash}
-                            </span>
-                          </div>
-                          <div className="mt-0.5 truncate text-[10px] text-[var(--tf-text-soft)]">
-                            {commit.authorName} - {commit.relativeDate}
-                          </div>
-                        </div>
-                      ))
-                    ) : (
-                      <div className="rounded-2xl border border-dashed border-[var(--tf-border)] px-2 py-1.5 text-[11px] text-[var(--tf-text-soft)]">
-                        No commits yet.
+                <div className="mt-3 rounded-[16px] border border-[var(--tf-border)] bg-[rgba(255,255,255,0.02)] p-2">
+                  <button
+                    type="button"
+                    onClick={() => setIsGitHistoryOpen((currentValue) => !currentValue)}
+                    className="flex w-full items-center justify-between gap-3 text-left"
+                  >
+                    <div className="min-w-0">
+                      <div className="text-[10px] uppercase tracking-[0.16em] text-[var(--tf-text-muted)]">
+                        History
                       </div>
-                    )}
-                  </div>
+                      <div className="mt-0.5 text-[11px] text-[var(--tf-text-soft)]">
+                        Recent commits for quick context.
+                      </div>
+                    </div>
+                    <div className="flex items-center gap-1 text-[10px] uppercase tracking-[0.14em] text-[var(--tf-text-muted)]">
+                      <span>{isGitHistoryOpen ? "Hide" : "Show"}</span>
+                      {isGitHistoryOpen ? (
+                        <ChevronDown className="h-4 w-4" />
+                      ) : (
+                        <ChevronRight className="h-4 w-4" />
+                      )}
+                    </div>
+                  </button>
+
+                  {isGitHistoryOpen ? (
+                    <div className="mt-2 space-y-1">
+                      {git.commits.length > 0 ? (
+                        git.commits.slice(0, 5).map((commit) => (
+                          <div
+                            key={commit.hash}
+                            className="rounded-2xl border border-[var(--tf-border)] bg-[rgba(255,255,255,0.025)] px-2 py-1.5"
+                            title={commit.hash}
+                          >
+                            <div className="flex items-center justify-between gap-2">
+                              <span className="truncate text-[11px] font-medium text-[var(--tf-text)]">
+                                {commit.subject}
+                              </span>
+                              <span className="shrink-0 font-mono text-[10px] text-[#f3bf80]">
+                                {commit.shortHash}
+                              </span>
+                            </div>
+                            <div className="mt-0.5 truncate text-[10px] text-[var(--tf-text-soft)]">
+                              {commit.authorName} - {commit.relativeDate}
+                            </div>
+                          </div>
+                        ))
+                      ) : (
+                        <div className="rounded-2xl border border-dashed border-[var(--tf-border)] px-2 py-1.5 text-[11px] text-[var(--tf-text-soft)]">
+                          No commits yet.
+                        </div>
+                      )}
+                    </div>
+                  ) : null}
                 </div>
               </>
             ) : (
-              <div className="mt-3 flex flex-wrap gap-1.5">
-                <button
-                  type="button"
-                  onClick={promptForGitInit}
-                  className="rounded-full border border-[rgba(231,145,58,0.24)] bg-[rgba(231,145,58,0.12)] px-2.5 py-0.5 text-[9px] font-medium uppercase tracking-[0.14em] text-[#f3bf80] transition hover:bg-[rgba(231,145,58,0.18)]"
-                >
-                  Init repo
-                </button>
-                <button
-                  type="button"
-                  onClick={promptForCloneFromRemote}
-                  className="rounded-full border border-[rgba(132,184,255,0.22)] bg-[rgba(132,184,255,0.08)] px-2.5 py-0.5 text-[9px] font-medium uppercase tracking-[0.14em] text-[#b7d6ff] transition hover:bg-[rgba(132,184,255,0.14)]"
-                >
-                  Clone remote
-                </button>
-                <button
-                  type="button"
-                  onClick={promptForGitIdentity}
-                  className="rounded-full border border-[var(--tf-border)] bg-white/[0.03] px-2.5 py-0.5 text-[9px] font-medium uppercase tracking-[0.14em] text-[var(--tf-text)] transition hover:border-[var(--tf-border-strong)] hover:bg-white/[0.06]"
-                >
-                  Set identity
-                </button>
+              <div className="mt-3 space-y-2">
+                {!git.identityConfigured && git.hasGit ? (
+                  <div className="rounded-[16px] border border-[rgba(235,96,91,0.18)] bg-[rgba(235,96,91,0.08)] px-2.5 py-2 text-[11px] leading-4.5 text-[#ffd2ce]">
+                    Set `user.name` and `user.email` before creating your first commit.
+                  </div>
+                ) : null}
+
+                <div className="flex flex-wrap gap-1.5">
+                  <button
+                    type="button"
+                    onClick={promptForGitInit}
+                    className="rounded-full border border-[rgba(231,145,58,0.24)] bg-[rgba(231,145,58,0.12)] px-2.5 py-0.5 text-[9px] font-medium uppercase tracking-[0.14em] text-[#f3bf80] transition hover:bg-[rgba(231,145,58,0.18)]"
+                  >
+                    Init repo
+                  </button>
+                  <button
+                    type="button"
+                    onClick={promptForCloneFromRemote}
+                    className="rounded-full border border-[rgba(132,184,255,0.22)] bg-[rgba(132,184,255,0.08)] px-2.5 py-0.5 text-[9px] font-medium uppercase tracking-[0.14em] text-[#b7d6ff] transition hover:bg-[rgba(132,184,255,0.14)]"
+                  >
+                    Clone remote
+                  </button>
+                  <button
+                    type="button"
+                    onClick={promptForGitIdentity}
+                    className="rounded-full border border-[var(--tf-border)] bg-white/[0.03] px-2.5 py-0.5 text-[9px] font-medium uppercase tracking-[0.14em] text-[var(--tf-text)] transition hover:border-[var(--tf-border-strong)] hover:bg-white/[0.06]"
+                  >
+                    Set identity
+                  </button>
+                </div>
               </div>
             )}
           </div>

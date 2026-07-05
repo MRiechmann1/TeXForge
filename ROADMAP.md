@@ -166,5 +166,5 @@ If you want the fastest path from "better-looking demo" to "credible alpha", bui
 6. Auto complete and highlight latex syntax
 7. Git name etc saved?
 
-Okay, we need to go a little deeper to improve the design of the git and citation panel, they need a little harder redesign. Lets start with the citation view. Lets see what the we have, what is really necessary.
+Next step -> git based - supported muti collaborator and review, but embedded into simple gui so non-git-experts can use it
 
