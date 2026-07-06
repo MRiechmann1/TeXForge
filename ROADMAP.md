@@ -158,6 +158,20 @@ Steps:
 4. Make persistence rules explicit for project config, panel preferences, Git identity scope, Zotero credentials, and last-opened project behavior so Docker rebuilds and workspace switches stay predictable.
 5. Add high-value regression coverage for the integrated user flows that now define the product, especially save-triggered compile, compile-triggered bibliography refresh, Git identity gating, SyncTeX jumps, and Zotero-to-local bibliography import.
 
+### 12. Collaboration And Review
+
+Goal: add lightweight multi-user collaboration on top of the remote Git workflow while keeping the interface approachable for non-experts.
+
+Steps:
+
+1. Rework the Git tab into a guided sync workspace with plain-language primary actions such as `Get updates`, `Save snapshot`, and `Share changes`, while still exposing the underlying Git branch, remote, and ahead/behind state.
+2. Keep advanced Git controls available in compact secondary sections for checkout, remote management, identity, diff inspection, and other power-user tasks without making them the default workflow.
+3. Replace the current Output tab with a Review tab that lists comment threads, general project notes, unresolved items, and quick navigation back to the referenced source location.
+4. Store review threads as structured repo files under `.texforge/reviews/` so comments, replies, status changes, and authorship travel with the project through Git.
+5. Support inline passage comments and general untethered review notes, with thread states such as `open`, `working on`, and `resolved`, plus simple reply actions directly in the review UI.
+6. Add guided conflict awareness to the Git workflow by surfacing diverged state early, warning about stale local work, and introducing a lightweight conflict resolution view for common text-based project files.
+7. Build anchor re-location for review comments so line-linked notes can survive moderate edits by using both line metadata and nearby text excerpts when reopening a project after changes.
+
 ## Best Next Move
 
 If you want the fastest path from "better-looking demo" to "credible alpha", build these next in order:
