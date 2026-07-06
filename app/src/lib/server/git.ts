@@ -114,7 +114,7 @@ export async function detectGitRepository(options: {
   }
 
   const status = await runGitCommand(
-    ["status", "--short", "--branch", "--renames"],
+    ["status", "--porcelain=v1", "-z", "--branch", "--renames"],
     options.workspaceRoot
   );
 
@@ -736,16 +736,18 @@ function toWorkspaceRelativePath(workspaceRoot: string, repositoryRoot: string) 
 }
 
 function parseGitStatus(stdout: string): GitStatusSnapshot {
-  const lines = stdout.split(/\r?\n/).filter((line) => line.trim().length > 0);
+  const entries = stdout.split("\0").filter((entry) => entry.length > 0);
   let currentBranch: string | null = null;
   let ahead = 0;
   let behind = 0;
   const stagedChanges: GitFileChange[] = [];
   const unstagedChanges: GitFileChange[] = [];
 
-  lines.forEach((line, index) => {
-    if (index === 0 && line.startsWith("## ")) {
-      const branchLine = line.slice(3).trim();
+  for (let index = 0; index < entries.length; index += 1) {
+    const entry = entries[index];
+
+    if (entry.startsWith("## ")) {
+      const branchLine = entry.slice(3).trim();
       const aheadMatch = branchLine.match(/ahead (\d+)/);
       const behindMatch = branchLine.match(/behind (\d+)/);
       ahead = aheadMatch ? Number(aheadMatch[1]) : 0;
@@ -765,19 +767,27 @@ function parseGitStatus(stdout: string): GitStatusSnapshot {
         currentBranch = branchName.length > 0 ? branchName : null;
       }
 
-      return;
+      continue;
     }
 
-    if (line.length < 3) {
-      return;
+    if (entry.length < 3) {
+      continue;
     }
 
-    const stagedCode = line[0];
-    const unstagedCode = line[1];
-    const remainder = line.slice(3);
-    const renameParts = remainder.split(" -> ");
-    const previousPath = renameParts.length === 2 ? renameParts[0] : null;
-    const nextPath = renameParts.length === 2 ? renameParts[1] : remainder;
+    const stagedCode = entry[0];
+    const unstagedCode = entry[1];
+    const firstPath = entry.slice(3);
+    const isRenameLike =
+      stagedCode === "R" ||
+      stagedCode === "C" ||
+      unstagedCode === "R" ||
+      unstagedCode === "C";
+    const previousPath = isRenameLike ? firstPath : null;
+    const nextPath = isRenameLike ? entries[index + 1] ?? firstPath : firstPath;
+
+    if (isRenameLike) {
+      index += 1;
+    }
 
     const stagedKind = mapGitStatusCode(stagedCode, true);
     const unstagedKind = mapGitStatusCode(unstagedCode, false);
@@ -797,7 +807,7 @@ function parseGitStatus(stdout: string): GitStatusSnapshot {
         previousPath: previousPath ? normalizeGitPath(previousPath) : null,
       });
     }
-  });
+  }
 
   return {
     ahead,

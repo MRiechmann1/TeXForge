@@ -552,6 +552,87 @@ describe("git route integration", () => {
     expect(untrackedBody.diff.rawDiff).toContain("+scratch");
   });
 
+  test("preserves spaced bibliography paths in git status and stage actions", async () => {
+    const workspaceRoot = await createWorkspace({
+      "Meine Bibliothek.bib": "@book{demo,\n  title = {Demo}\n}\n",
+      "main.tex": "\\documentclass{article}\n",
+    });
+
+    execFileSync("git", ["init"], {
+      cwd: workspaceRoot,
+      stdio: "ignore",
+      windowsHide: true,
+    });
+    execFileSync("git", ["config", "user.name", "TeXForge Test"], {
+      cwd: workspaceRoot,
+      stdio: "ignore",
+      windowsHide: true,
+    });
+    execFileSync("git", ["config", "user.email", "test@example.com"], {
+      cwd: workspaceRoot,
+      stdio: "ignore",
+      windowsHide: true,
+    });
+    execFileSync("git", ["add", "."], {
+      cwd: workspaceRoot,
+      stdio: "ignore",
+      windowsHide: true,
+    });
+    execFileSync("git", ["commit", "-m", "Initial commit"], {
+      cwd: workspaceRoot,
+      stdio: "ignore",
+      windowsHide: true,
+    });
+
+    await writeFile(
+      `${workspaceRoot}/Meine Bibliothek.bib`,
+      "@book{demo,\n  title = {Demo Revised}\n}\n",
+      "utf8"
+    );
+
+    setWorkspaceRoot(workspaceRoot);
+    const route = await importRouteModule<GitRouteModule>(
+      new URL("./route.ts", import.meta.url)
+    );
+
+    const statusResponse = await route.GET(getRequest("/api/git"));
+    const statusBody = (await statusResponse.json()) as {
+      git: {
+        unstagedChanges: Array<{ path: string }>;
+      };
+      ok: boolean;
+    };
+
+    expect(statusResponse.status).toBe(200);
+    expect(statusBody.ok).toBe(true);
+    expect(statusBody.git.unstagedChanges).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({ path: "Meine Bibliothek.bib" }),
+      ])
+    );
+
+    const stageResponse = await route.POST(
+      jsonRequest("POST", "/api/git", {
+        action: "stage",
+        paths: ["Meine Bibliothek.bib"],
+      })
+    );
+    const stageBody = (await stageResponse.json()) as {
+      git: {
+        stagedChanges: Array<{ path: string }>;
+      };
+      ok: boolean;
+    };
+
+    expect(stageResponse.status).toBe(200);
+    expect(stageBody.ok).toBe(true);
+    expect(stageBody.git.stagedChanges).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({ path: "Meine Bibliothek.bib" }),
+      ])
+    );
+  });
+
   test("supports fetch, fast-forward pull, push, history, and branch metadata", async () => {
     const remoteRoot = await createWorkspace({});
     const workspaceRoot = await createWorkspace({

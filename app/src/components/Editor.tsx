@@ -312,7 +312,11 @@ function resolveEditorLanguage(filePath: string) {
 }
 
 const registerEditorLanguages: MonacoBeforeMount = (monaco) => {
-  if (!monaco.languages.getLanguages().some((language) => language.id === "texforge-latex")) {
+  if (
+    !monaco.languages
+      .getLanguages()
+      .some((language: { id: string }) => language.id === "texforge-latex")
+  ) {
     monaco.languages.register({
       extensions: [".tex", ".cls", ".sty"],
       id: "texforge-latex",
@@ -370,7 +374,11 @@ const registerEditorLanguages: MonacoBeforeMount = (monaco) => {
     });
   }
 
-  if (!monaco.languages.getLanguages().some((language) => language.id === "texforge-bibtex")) {
+  if (
+    !monaco.languages
+      .getLanguages()
+      .some((language: { id: string }) => language.id === "texforge-bibtex")
+  ) {
     monaco.languages.register({
       extensions: [".bib"],
       id: "texforge-bibtex",
@@ -397,7 +405,10 @@ const registerEditorLanguages: MonacoBeforeMount = (monaco) => {
     latexCompletionProviderRegistered = true;
     monaco.languages.registerCompletionItemProvider("texforge-latex", {
       triggerCharacters: ["\\", "{", ","],
-      provideCompletionItems(model, position) {
+      provideCompletionItems(
+        model: MonacoNamespace.editor.ITextModel,
+        position: MonacoNamespace.Position
+      ) {
         const linePrefix = model
           .getValueInRange({
             endColumn: position.column,
@@ -502,12 +513,14 @@ export default function Editor() {
     isSaving,
     lastSavedLabel,
     openFiles,
+    reviewThreads,
     zotero,
     ui: { editorJumpTarget, pendingCitationInsert },
     actions: {
       clearPendingCitationInsert,
       clearEditorJumpTarget,
       closeActiveFile,
+      highlightReviewThread,
       openFile,
       revealSourceInPreview,
       saveActiveFile,
@@ -516,6 +529,7 @@ export default function Editor() {
   } = useWorkspace();
   const editorRef = useRef<MonacoEditorInstance | null>(null);
   const completionProviderDisposableRef = useRef<{ dispose: () => void } | null>(null);
+  const reviewDecorationsRef = useRef<string[]>([]);
   const [monaco, setMonaco] = useState<MonacoInstance | null>(null);
   const [cursorPosition, setCursorPosition] = useState({ column: 1, line: 1 });
   const [workspaceAssistIndex, setWorkspaceAssistIndex] = useState<WorkspaceAssistIndex>({
@@ -561,6 +575,15 @@ export default function Editor() {
   ).length;
   const activeFileWarningCount =
     activeFileDiagnostics.length - activeFileErrorCount;
+  const activeFileReviewThreads = useMemo(
+    () =>
+      reviewThreads.filter(
+        (thread) =>
+          thread.path === activeFile &&
+          thread.line !== null
+      ),
+    [activeFile, reviewThreads]
+  );
   const editorLanguage = useMemo(
     () => resolveEditorLanguage(activeFile),
     [activeFile]
@@ -716,6 +739,124 @@ export default function Editor() {
   }, [diagnostics, monaco]);
 
   useEffect(() => {
+    const editor = editorRef.current;
+
+    if (!editor || !monaco) {
+      return;
+    }
+
+    const model = editor.getModel();
+
+    if (!model || normalizeModelPath(model.uri.path) !== activeFile) {
+      return;
+    }
+
+    reviewDecorationsRef.current = editor.deltaDecorations(
+      reviewDecorationsRef.current,
+      activeFileReviewThreads.map((thread) => ({
+        options: {
+          className:
+            thread.status === "resolved"
+              ? "texforge-review-line-highlight-resolved"
+              : "texforge-review-line-highlight",
+          glyphMarginClassName:
+            thread.status === "resolved"
+              ? "texforge-review-line-glyph-resolved"
+              : "texforge-review-line-glyph",
+          glyphMarginHoverMessage: {
+            value: [
+              `**${thread.title}**`,
+              thread.body,
+              thread.path && thread.line ? `Source: \`${thread.path}:${thread.line}\`` : null,
+            ]
+              .filter((value): value is string => Boolean(value))
+              .join("\n\n"),
+          },
+          isWholeLine: true,
+          linesDecorationsClassName:
+            thread.status === "resolved"
+              ? "texforge-review-line-gutter-resolved"
+              : "texforge-review-line-gutter",
+          overviewRuler: {
+            color:
+              thread.status === "resolved"
+                ? "rgba(150, 159, 173, 0.42)"
+                : thread.status === "working"
+                ? "rgba(132,184,255,0.85)"
+                : "rgba(231,145,58,0.82)",
+            position: monaco.editor.OverviewRulerLane.Right,
+          },
+        },
+        range: new monaco.Range(thread.line ?? 1, 1, thread.line ?? 1, 1),
+      }))
+    );
+
+    return () => {
+      reviewDecorationsRef.current = editor.deltaDecorations(
+        reviewDecorationsRef.current,
+        []
+      );
+    };
+  }, [activeFile, activeFileReviewThreads, content, isLoading, monaco]);
+
+  useEffect(() => {
+    const editor = editorRef.current;
+
+    if (!editor || !monaco) {
+      return;
+    }
+
+    const mouseDownDisposable = editor.onMouseDown((event) => {
+      if (
+        event.event.detail < 2 ||
+        event.target.type !== monaco.editor.MouseTargetType.GUTTER_GLYPH_MARGIN ||
+        !event.target.position
+      ) {
+        return;
+      }
+
+      const matchingThread = activeFileReviewThreads.find(
+        (thread) => thread.line === event.target.position?.lineNumber
+      );
+
+      if (!matchingThread) {
+        return;
+      }
+
+      highlightReviewThread(matchingThread.id);
+    });
+
+    const addReviewActionDisposable = editor.addAction({
+      contextMenuGroupId: "navigation",
+      contextMenuOrder: 1.5,
+      id: "texforge-add-review-note",
+      label: "New review comment",
+      run: async () => {
+        const position = editor.getPosition();
+
+        if (!position || !activeFileRef.current) {
+          return;
+        }
+
+        window.dispatchEvent(
+          new CustomEvent("texforge:start-source-review-note", {
+            detail: {
+              line: position.lineNumber,
+              path: activeFileRef.current,
+              title: "Source review note",
+            },
+          })
+        );
+      },
+    });
+
+    return () => {
+      mouseDownDisposable.dispose();
+      addReviewActionDisposable.dispose();
+    };
+  }, [activeFileReviewThreads, highlightReviewThread, monaco]);
+
+  useEffect(() => {
     if (!monaco) {
       return;
     }
@@ -726,7 +867,10 @@ export default function Editor() {
       "texforge-latex",
       {
         triggerCharacters: ["\\", "{", ",", "/"],
-        async provideCompletionItems(model, position) {
+        async provideCompletionItems(
+          model: MonacoNamespace.editor.ITextModel,
+          position: MonacoNamespace.Position
+        ) {
           const linePrefix = model.getValueInRange({
             endColumn: position.column,
             endLineNumber: position.lineNumber,
@@ -997,6 +1141,22 @@ export default function Editor() {
     });
   }
 
+  async function addReviewNoteAtCursor() {
+    if (!activeFile) {
+      return;
+    }
+
+    window.dispatchEvent(
+      new CustomEvent("texforge:start-source-review-note", {
+        detail: {
+          line: cursorPosition.line,
+          path: activeFile,
+          title: "Source review note",
+        },
+      })
+    );
+  }
+
   return (
     <section className="flex h-full flex-col overflow-hidden rounded-[14px] border border-[var(--tf-border)] bg-[var(--tf-panel)] shadow-[inset_0_1px_0_rgba(255,255,255,0.03)]">
       <div className="shrink-0 border-b border-[var(--tf-border)] bg-[rgba(255,255,255,0.015)]">
@@ -1053,6 +1213,15 @@ export default function Editor() {
               title="Toggle generic word-based autocomplete"
             >
               Words {wordSuggestionsEnabled ? "On" : "Off"}
+            </button>
+            <button
+              type="button"
+              onClick={() => void addReviewNoteAtCursor()}
+              disabled={!hasActiveFile || isLoading}
+              className="rounded-lg border border-[rgba(132,184,255,0.18)] bg-[rgba(132,184,255,0.08)] px-2 py-1 text-[10px] font-medium text-[#b7d6ff] transition hover:bg-[rgba(132,184,255,0.14)] disabled:cursor-default disabled:opacity-60"
+              title="Create a review note for the current line"
+            >
+              Note
             </button>
             <button
               type="button"
@@ -1139,6 +1308,7 @@ export default function Editor() {
               scrollBeyondLastLine: false,
               overviewRulerBorder: false,
               renderLineHighlight: "gutter",
+              glyphMargin: true,
               snippetSuggestions: "top",
               suggestOnTriggerCharacters: true,
               tabSize: 2,

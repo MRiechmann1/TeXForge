@@ -192,5 +192,18 @@ If you want the fastest path from "better-looking demo" to "credible alpha", bui
 6. Auto complete and highlight latex syntax
 7. Git name etc saved?
 
-Next step -> git based - supported muti collaborator and review, but embedded into simple gui so non-git-experts can use it
+Check for proper conflict handling
+
+Notes one the changes:
+Git:
+-> Guided to not guided mode 
+    -> looks like it simply vanishes, i think either the advanced option should replace the guided view, or at least the important buttons should take their place (commit, push/pull etc.)
+-> advanced git view -> i think it woulod be better if the branch view/selection ist at the top of this view. That feel more natural
+-> Some loading indication
+-> Feature for History. seeing the history?
+
+Review:
+-> should resolved comments be highlighted in the text?
+-> edit the replys: maybe also open the editing by double click to allow editing reply (double click them)
+-> to many buttons on the individual comment panels , some icons?
 

@@ -115,7 +115,7 @@ export async function POST(req: NextRequest) {
 
       const uploadedFile = formData.get("templateFile");
 
-      if (!isUploadedFile(uploadedFile)) {
+      if (uploadedFile === null || !isUploadedFile(uploadedFile)) {
         throw new RouteError("Select a ZIP file to use as the custom template.", {
           code: "MISSING_FILE",
           status: 400,

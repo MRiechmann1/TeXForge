@@ -103,3 +103,65 @@ select {
   background: rgba(255, 255, 255, 0.14);
   background-clip: padding-box;
 }
+
+.monaco-editor .texforge-review-line-highlight {
+  background: linear-gradient(
+    90deg,
+    rgba(231, 145, 58, 0.12) 0%,
+    rgba(231, 145, 58, 0.08) 42%,
+    rgba(231, 145, 58, 0) 72%
+  );
+}
+
+.monaco-editor .texforge-review-line-highlight-resolved {
+  background: linear-gradient(
+    90deg,
+    rgba(183, 189, 200, 0.08) 0%,
+    rgba(183, 189, 200, 0.05) 40%,
+    rgba(183, 189, 200, 0) 68%
+  );
+}
+
+.monaco-editor .texforge-review-line-gutter {
+  border-left: 2px solid rgba(231, 145, 58, 0.85);
+  margin-left: 4px;
+}
+
+.monaco-editor .texforge-review-line-gutter-resolved {
+  border-left: 2px solid rgba(183, 189, 200, 0.48);
+  margin-left: 4px;
+}
+
+.monaco-editor .glyph-margin .texforge-review-line-glyph {
+  position: relative;
+}
+
+.monaco-editor .glyph-margin .texforge-review-line-glyph-resolved {
+  position: relative;
+}
+
+.monaco-editor .glyph-margin .texforge-review-line-glyph::after {
+  content: "";
+  position: absolute;
+  top: 50%;
+  left: 50%;
+  width: 7px;
+  height: 7px;
+  border-radius: 999px;
+  transform: translate(-50%, -50%);
+  background: rgba(231, 145, 58, 0.96);
+  box-shadow: 0 0 10px rgba(231, 145, 58, 0.35);
+}
+
+.monaco-editor .glyph-margin .texforge-review-line-glyph-resolved::after {
+  content: "";
+  position: absolute;
+  top: 50%;
+  left: 50%;
+  width: 6px;
+  height: 6px;
+  border-radius: 999px;
+  transform: translate(-50%, -50%);
+  background: rgba(183, 189, 200, 0.72);
+  box-shadow: 0 0 8px rgba(183, 189, 200, 0.18);
+}

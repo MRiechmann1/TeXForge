@@ -595,7 +595,10 @@ export async function listWorkspaceEntries(
   prefix = ""
 ): Promise<WorkspaceEntry[]> {
   const entries = (await readdir(directory, { withFileTypes: true })).filter((entry) => {
-    if (entry.isDirectory() && entry.name === INTERNAL_WORKSPACE_DIRECTORY) {
+    if (
+      entry.isDirectory() &&
+      (entry.name === INTERNAL_WORKSPACE_DIRECTORY || entry.name === ".git")
+    ) {
       return false;
     }
 

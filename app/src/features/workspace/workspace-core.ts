@@ -69,6 +69,46 @@ export type CitationInsertRequest = {
   id: number;
 };
 
+export type ReviewThreadStatus = "open" | "resolved" | "working";
+
+export type ReviewComment = {
+  author: string;
+  body: string;
+  createdAt: string;
+  id: string;
+};
+
+export type ReviewThreadAnchor = {
+  contextAfter: string | null;
+  contextBefore: string | null;
+  excerpt: string | null;
+};
+
+export type ReviewThread = {
+  anchor: ReviewThreadAnchor | null;
+  author: string;
+  body: string;
+  comments: ReviewComment[];
+  createdAt: string;
+  id: string;
+  line: number | null;
+  path: string | null;
+  status: ReviewThreadStatus;
+  title: string;
+  updatedAt: string;
+};
+
+export type StoredReviewThreads = {
+  schemaVersion: 3;
+  threads: ReviewThread[];
+};
+
+export type GitWorkflowNotice = {
+  action: string | null;
+  code: string | null;
+  message: string | null;
+};
+
 export type ProjectConfigState = {
   compileTargets: string[];
   config: TexforgeConfig;
@@ -97,6 +137,7 @@ export type WorkspaceContextValue = {
   files: WorkspaceFile[];
   generatedFiles: WorkspaceFile[];
   git: GitRepositoryState;
+  gitWorkflowNotice: GitWorkflowNotice;
   gitDiff: {
     diff: GitFileDiff | null;
     error: string | null;
@@ -115,6 +156,7 @@ export type WorkspaceContextValue = {
   project: ProjectConfigState;
   previewPdfFile: string;
   recentWorkspaces: WorkspaceProject[];
+  reviewThreads: ReviewThread[];
   sourceFiles: WorkspaceFile[];
   mountedProjectsRoot: MountedProjectsRoot;
   workspacePath: string;
@@ -126,6 +168,8 @@ export type WorkspaceContextValue = {
     projectSwitcherOpen: boolean;
     pendingCitationInsert: CitationInsertRequest | null;
     editorJumpTarget: EditorJumpTarget | null;
+    gitPendingAction: string | null;
+    highlightedReviewThreadId: string | null;
     isCompactLayout: boolean;
     isAutoCompilePending: boolean;
     previewJumpTarget: PreviewJumpTarget | null;
@@ -136,11 +180,19 @@ export type WorkspaceContextValue = {
     closeGitDiff: () => void;
     clearEditorJumpTarget: () => void;
     clearPreviewJumpTarget: () => void;
+    clearGitWorkflowNotice: () => void;
+    clearHighlightedReviewThread: () => void;
     closeActiveFile: (filePath: string) => Promise<void>;
     closeCommandPalette: () => void;
     closeProjectSwitcher: () => void;
     compileProject: () => Promise<void>;
     commitGitChanges: (message: string) => Promise<boolean>;
+    createReviewThread: (input: {
+      body: string;
+      line?: number | null;
+      path?: string | null;
+      title: string;
+    }) => Promise<boolean>;
     createDirectory: (directoryPath: string) => Promise<boolean>;
     createFile: (filePath: string, initialContent?: string) => Promise<boolean>;
     createWorkspaceProject: (input: {
@@ -223,6 +275,7 @@ export type WorkspaceContextValue = {
     refreshGitDiff: () => Promise<boolean>;
     refreshGitRepository: () => Promise<GitRepositoryState>;
     refreshProjectConfig: () => Promise<ProjectConfigState>;
+    refreshReviewThreads: () => Promise<ReviewThread[]>;
     refreshWorkspaces: () => Promise<WorkspaceCatalog>;
     renameWorkspaceProject: (
       workspacePath: string,
@@ -243,6 +296,17 @@ export type WorkspaceContextValue = {
     saveActiveFile: (value?: string) => Promise<boolean>;
     searchWorkspace: (query: string) => Promise<WorkspaceSearchMatch[]>;
     showGitDiff: (path: string, scope: GitDiffScope) => Promise<boolean>;
+    addReviewThreadReply: (input: {
+      body: string;
+      threadId: string;
+    }) => Promise<boolean>;
+    deleteReviewThread: (threadId: string) => Promise<boolean>;
+    updateReviewReply: (input: {
+      body: string;
+      commentId: string;
+      threadId: string;
+    }) => Promise<boolean>;
+    highlightReviewThread: (threadId: string) => void;
     stageGitPaths: (paths: string[]) => Promise<boolean>;
     setAutoCompileEnabled: (enabled: boolean) => void;
     setCompileTarget: (target: string) => void;
@@ -251,6 +315,16 @@ export type WorkspaceContextValue = {
     toggleCommandPalette: () => void;
     toggleProjectSwitcher: () => void;
     unstageGitPaths: (paths: string[]) => Promise<boolean>;
+    updateReviewThreadStatus: (
+      threadId: string,
+      status: ReviewThreadStatus
+    ) => Promise<boolean>;
+    updateReviewThread: (input: {
+      body: string;
+      line?: number | null;
+      threadId: string;
+      title: string;
+    }) => Promise<boolean>;
     updateProjectZoteroSettings: (
       input: TexforgeZoteroConfig
     ) => Promise<boolean>;

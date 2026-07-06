@@ -67,15 +67,326 @@ import {
   type EntryListResponse,
   type FileContentResponse,
   type FileSession,
+  type GitWorkflowNotice,
   type GitRepositoryResponse,
   type MutationResponse,
   type PreviewJumpTarget,
   type ProjectConfigState,
+  type ReviewComment,
+  type ReviewThreadAnchor,
+  type ReviewThread,
+  type ReviewThreadStatus,
   type SearchResponse,
+  type StoredReviewThreads,
   type WorkspaceCatalogResponse,
   type WorkspaceContextValue,
   type ZoteroResponse,
 } from "@/features/workspace/workspace-core";
+
+const REVIEW_THREADS_STORAGE_KEY = "texforge.review-threads";
+const REVIEW_THREADS_PATH = ".texforge/reviews/threads.json";
+
+function normalizeReviewAnchorText(value: string | null | undefined) {
+  return value?.replace(/\s+/g, " ").trim().toLowerCase() ?? "";
+}
+
+function splitReviewAnchorLines(content: string) {
+  return content.replace(/\r\n/g, "\n").split("\n");
+}
+
+function createReviewThreadAnchor(
+  content: string,
+  line: number | null | undefined
+): ReviewThreadAnchor | null {
+  if (typeof line !== "number" || !Number.isFinite(line)) {
+    return null;
+  }
+
+  const lines = splitReviewAnchorLines(content);
+  const lineIndex = Math.max(0, Math.min(lines.length - 1, Math.trunc(line) - 1));
+  const excerpt = lines[lineIndex] ?? "";
+  const contextBefore = lineIndex > 0 ? lines[lineIndex - 1] ?? "" : null;
+  const contextAfter =
+    lineIndex < lines.length - 1 ? lines[lineIndex + 1] ?? "" : null;
+
+  if (
+    normalizeReviewAnchorText(excerpt).length === 0 &&
+    normalizeReviewAnchorText(contextBefore).length === 0 &&
+    normalizeReviewAnchorText(contextAfter).length === 0
+  ) {
+    return null;
+  }
+
+  return {
+    contextAfter,
+    contextBefore,
+    excerpt,
+  };
+}
+
+function scoreReviewAnchorCandidate(
+  lines: string[],
+  lineIndex: number,
+  anchor: ReviewThreadAnchor
+) {
+  let score = 0;
+
+  if (
+    normalizeReviewAnchorText(lines[lineIndex]) ===
+    normalizeReviewAnchorText(anchor.excerpt)
+  ) {
+    score += 5;
+  }
+
+  if (
+    anchor.contextBefore &&
+    lineIndex > 0 &&
+    normalizeReviewAnchorText(lines[lineIndex - 1]) ===
+      normalizeReviewAnchorText(anchor.contextBefore)
+  ) {
+    score += 3;
+  }
+
+  if (
+    anchor.contextAfter &&
+    lineIndex < lines.length - 1 &&
+    normalizeReviewAnchorText(lines[lineIndex + 1]) ===
+      normalizeReviewAnchorText(anchor.contextAfter)
+  ) {
+    score += 3;
+  }
+
+  return score;
+}
+
+function relocateReviewThreadLine(content: string, thread: ReviewThread) {
+  if (!thread.path || thread.line === null || !thread.anchor?.excerpt) {
+    return thread.line;
+  }
+
+  const lines = splitReviewAnchorLines(content);
+
+  if (lines.length === 0) {
+    return thread.line;
+  }
+
+  const currentIndex = Math.max(
+    0,
+    Math.min(lines.length - 1, Math.trunc(thread.line) - 1)
+  );
+
+  if (
+    scoreReviewAnchorCandidate(lines, currentIndex, thread.anchor) >= 5
+  ) {
+    return currentIndex + 1;
+  }
+
+  let bestIndex = -1;
+  let bestScore = 0;
+
+  for (let offset = 1; offset <= 24; offset += 1) {
+    const candidateIndexes = [currentIndex - offset, currentIndex + offset].filter(
+      (index) => index >= 0 && index < lines.length
+    );
+
+    for (const candidateIndex of candidateIndexes) {
+      const score = scoreReviewAnchorCandidate(
+        lines,
+        candidateIndex,
+        thread.anchor
+      );
+
+      if (score > bestScore) {
+        bestScore = score;
+        bestIndex = candidateIndex;
+      }
+    }
+  }
+
+  if (bestScore >= 5 && bestIndex >= 0) {
+    return bestIndex + 1;
+  }
+
+  for (let index = 0; index < lines.length; index += 1) {
+    const score = scoreReviewAnchorCandidate(lines, index, thread.anchor);
+
+    if (score > bestScore) {
+      bestScore = score;
+      bestIndex = index;
+    }
+  }
+
+  return bestScore >= 5 && bestIndex >= 0 ? bestIndex + 1 : thread.line;
+}
+
+async function relocateReviewThreadsForContent(
+  threads: ReviewThread[],
+  readContent: (path: string) => Promise<string>
+) {
+  const contentCache = new Map<string, string>();
+  let changed = false;
+
+  const nextThreads = await Promise.all(
+    threads.map(async (thread) => {
+      if (!thread.path || thread.line === null) {
+        return thread;
+      }
+
+      const cacheKey = thread.path;
+      const content = contentCache.has(cacheKey)
+        ? (contentCache.get(cacheKey) ?? "")
+        : await readContent(cacheKey).then((value) => {
+            contentCache.set(cacheKey, value);
+            return value;
+          });
+      const relocatedLine = relocateReviewThreadLine(content, thread);
+      const nextAnchor = createReviewThreadAnchor(content, relocatedLine);
+
+      if (
+        relocatedLine !== thread.line ||
+        JSON.stringify(nextAnchor) !== JSON.stringify(thread.anchor ?? null)
+      ) {
+        changed = true;
+        return {
+          ...thread,
+          anchor: nextAnchor,
+          line: relocatedLine,
+        };
+      }
+
+      return thread;
+    })
+  );
+
+  return {
+    changed,
+    threads: nextThreads,
+  };
+}
+
+function normalizeWorkspaceStorageKey(workspacePath: string) {
+  return workspacePath || "__root__";
+}
+
+function parseStoredReviewThreads(value: unknown) {
+  if (typeof value !== "object" || value === null) {
+    return [] as ReviewThread[];
+  }
+
+  const record = value as Partial<StoredReviewThreads> & {
+    schemaVersion?: number;
+    threads?: unknown[];
+  };
+
+  if (!Array.isArray(record.threads)) {
+    return [] as ReviewThread[];
+  }
+
+  return record.threads
+    .filter((entry) => typeof entry === "object" && entry !== null)
+    .map((entry) => {
+      const thread = entry as Partial<ReviewThread> & {
+        anchor?: unknown;
+        comments?: unknown[];
+      };
+      const anchor =
+        typeof thread.anchor === "object" && thread.anchor !== null
+          ? {
+              contextAfter:
+                typeof (thread.anchor as ReviewThreadAnchor).contextAfter === "string"
+                  ? (thread.anchor as ReviewThreadAnchor).contextAfter
+                  : null,
+              contextBefore:
+                typeof (thread.anchor as ReviewThreadAnchor).contextBefore === "string"
+                  ? (thread.anchor as ReviewThreadAnchor).contextBefore
+                  : null,
+              excerpt:
+                typeof (thread.anchor as ReviewThreadAnchor).excerpt === "string"
+                  ? (thread.anchor as ReviewThreadAnchor).excerpt
+                  : null,
+            }
+          : null;
+      const comments = Array.isArray(thread.comments)
+        ? thread.comments
+            .filter(
+              (comment): comment is ReviewComment =>
+                typeof comment === "object" &&
+                comment !== null &&
+                typeof (comment as ReviewComment).author === "string" &&
+                typeof (comment as ReviewComment).body === "string" &&
+                typeof (comment as ReviewComment).createdAt === "string" &&
+                typeof (comment as ReviewComment).id === "string"
+            )
+            .map((comment) => ({
+              author: comment.author,
+              body: comment.body,
+              createdAt: comment.createdAt,
+              id: comment.id,
+            }))
+        : [];
+
+      return {
+        anchor,
+        author:
+          typeof thread.author === "string" ? thread.author : "TeXForge user",
+        body: typeof thread.body === "string" ? thread.body : "",
+        comments,
+        createdAt:
+          typeof thread.createdAt === "string"
+            ? thread.createdAt
+            : new Date(0).toISOString(),
+        id: typeof thread.id === "string" ? thread.id : "",
+        line: typeof thread.line === "number" ? thread.line : null,
+        path: typeof thread.path === "string" ? thread.path : null,
+        status:
+          thread.status === "resolved" ||
+          thread.status === "working" ||
+          thread.status === "open"
+            ? thread.status
+            : "open",
+        title:
+          typeof thread.title === "string" && thread.title.trim().length > 0
+            ? thread.title
+            : "Review note",
+        updatedAt:
+          typeof thread.updatedAt === "string"
+            ? thread.updatedAt
+            : typeof thread.createdAt === "string"
+              ? thread.createdAt
+              : new Date(0).toISOString(),
+      } satisfies ReviewThread;
+    })
+    .filter((thread) => thread.id.length > 0 && thread.body.length > 0);
+}
+
+function readStoredReviewThreads() {
+  if (typeof window === "undefined") {
+    return {} as Record<string, ReviewThread[]>;
+  }
+
+  try {
+    const rawValue = window.localStorage.getItem(REVIEW_THREADS_STORAGE_KEY);
+
+    if (!rawValue) {
+      return {};
+    }
+
+    const parsedValue = JSON.parse(rawValue) as unknown;
+
+    if (typeof parsedValue !== "object" || parsedValue === null) {
+      return {};
+    }
+
+    return Object.fromEntries(
+      Object.entries(parsedValue).map(([workspaceKey, value]) => [
+        workspaceKey,
+        Array.isArray(value) ? parseStoredReviewThreads({ threads: value }) : [],
+      ])
+    );
+  } catch {
+    return {};
+  }
+}
 
 export function WorkspaceProvider({ children }: { children: ReactNode }) {
   const [entries, setEntries] = useState<WorkspaceEntry[]>([]);
@@ -114,6 +425,11 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
   );
   const [zotero, setZotero] = useState<ZoteroSyncState>(DEFAULT_ZOTERO_SYNC_STATE);
   const [git, setGit] = useState<GitRepositoryState>(DEFAULT_GIT_STATE);
+  const [gitWorkflowNotice, setGitWorkflowNotice] = useState<GitWorkflowNotice>({
+    action: null,
+    code: null,
+    message: null,
+  });
   const [gitDiff, setGitDiff] = useState<{
     diff: GitFileDiff | null;
     error: string | null;
@@ -130,6 +446,10 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
   const [projectSwitcherOpen, setProjectSwitcherOpen] = useState(false);
   const [pendingCitationInsert, setPendingCitationInsert] =
     useState<CitationInsertRequest | null>(null);
+  const [reviewThreads, setReviewThreads] = useState<ReviewThread[]>([]);
+  const [gitPendingAction, setGitPendingAction] = useState<string | null>(null);
+  const [highlightedReviewThreadId, setHighlightedReviewThreadId] =
+    useState<string | null>(null);
   const [editorJumpTarget, setEditorJumpTarget] =
     useState<EditorJumpTarget | null>(null);
   const [isCompactLayout, setIsCompactLayout] = useState(false);
@@ -173,6 +493,10 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
   const recentWorkspaces = useMemo(
     () => buildRecentWorkspaces(workspacePath, workspaces, recentWorkspacesState),
     [recentWorkspacesState, workspacePath, workspaces]
+  );
+  const workspaceStorageKey = useMemo(
+    () => normalizeWorkspaceStorageKey(workspacePath),
+    [workspacePath]
   );
 
   const dirtyOpenFiles = useMemo(
@@ -385,6 +709,23 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
           : DEFAULT_GIT_STATE;
 
       setGit(nextGitState);
+      if (
+        nextGitState.stagedChanges.some((change) => change.kind === "unmerged") ||
+        nextGitState.unstagedChanges.some((change) => change.kind === "unmerged")
+      ) {
+        setGitWorkflowNotice({
+          action: "resolve",
+          code: "GIT_CONFLICT_PENDING",
+          message:
+            "Git detected unresolved conflict files. Open each file, keep the final text you want, then stage it to mark the conflict resolved.",
+        });
+      } else {
+        setGitWorkflowNotice((currentValue) =>
+          currentValue.code === "GIT_CONFLICT_PENDING"
+            ? { action: null, code: null, message: null }
+            : currentValue
+        );
+      }
       return nextGitState;
     } catch (error) {
       setLog(
@@ -512,6 +853,327 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
       );
       return project;
     }
+  }
+
+  async function persistReviewThreads(
+    nextThreads: ReviewThread[],
+    options?: { skipRefresh?: boolean }
+  ) {
+    const response = await fetch("/api/file", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        action: "write",
+        content: JSON.stringify(
+          {
+            schemaVersion: 3,
+            threads: nextThreads,
+          } satisfies StoredReviewThreads,
+          null,
+          2
+        ),
+        path: REVIEW_THREADS_PATH,
+      }),
+    });
+
+    if (!response.ok) {
+      throw new Error("Unable to save review threads.");
+    }
+
+    if (!options?.skipRefresh) {
+      await refreshGitRepository();
+    }
+  }
+
+  async function refreshReviewThreads() {
+    try {
+      const response = await fetch(
+        `/api/file?path=${encodeURIComponent(REVIEW_THREADS_PATH)}`,
+        { cache: "no-store" }
+      );
+
+      if (response.status === 404) {
+        const migratedThreads = readStoredReviewThreads()[workspaceStorageKey] ?? [];
+        setReviewThreads(migratedThreads);
+
+        if (migratedThreads.length > 0) {
+          await persistReviewThreads(migratedThreads, { skipRefresh: true });
+        }
+
+        return migratedThreads;
+      }
+
+      if (!response.ok) {
+        throw new Error("Unable to load review threads.");
+      }
+
+      const data = (await response.json().catch(() => null)) as
+        | { content?: string; ok?: boolean }
+        | null;
+      const parsedThreads = parseStoredReviewThreads(
+        data?.content ? (JSON.parse(data.content) as unknown) : {}
+      );
+      const relocatedThreads = await relocateReviewThreadsForContent(
+        parsedThreads,
+        fetchFileContent
+      );
+
+      setReviewThreads(relocatedThreads.threads);
+
+      if (relocatedThreads.changed) {
+        await persistReviewThreads(relocatedThreads.threads, { skipRefresh: true });
+      }
+
+      return relocatedThreads.threads;
+    } catch {
+      setReviewThreads([]);
+      return [] as ReviewThread[];
+    }
+  }
+
+  async function updateStoredReviewThreads(
+    updater: (currentThreads: ReviewThread[]) => ReviewThread[]
+  ) {
+    let nextThreads = reviewThreads;
+    setReviewThreads((currentThreads) => {
+      nextThreads = updater(currentThreads);
+      return nextThreads;
+    });
+
+    try {
+      await persistReviewThreads(nextThreads);
+      return true;
+    } catch (error) {
+      setLog(
+        error instanceof Error
+          ? error.message
+          : "Unable to save review threads."
+      );
+      await refreshReviewThreads();
+      return false;
+    }
+  }
+
+  async function createReviewThread(input: {
+    body: string;
+    line?: number | null;
+    path?: string | null;
+    title: string;
+  }) {
+    const title = input.title.trim();
+    const body = input.body.trim();
+
+    if (!title || !body) {
+      setLog("Review notes need both a title and a message.");
+      return false;
+    }
+
+    const now = new Date().toISOString();
+    const normalizedPath = input.path ? normalizeClientPath(input.path) : null;
+    const normalizedLine =
+      typeof input.line === "number" && Number.isFinite(input.line)
+        ? Math.max(1, Math.trunc(input.line))
+        : null;
+    const anchor =
+      normalizedPath && normalizedLine !== null
+        ? createReviewThreadAnchor(
+            fileSessions[normalizedPath]?.isLoaded
+              ? fileSessions[normalizedPath]?.content ?? ""
+              : await fetchFileContent(normalizedPath).catch(() => ""),
+            normalizedLine
+          )
+        : null;
+
+    return updateStoredReviewThreads((currentThreads) => [
+      {
+        anchor,
+        author: git.userName ?? "TeXForge user",
+        body,
+        comments: [],
+        createdAt: now,
+        id: `review-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`,
+        line: normalizedLine,
+        path: normalizedPath,
+        status: "open",
+        title,
+        updatedAt: now,
+      },
+      ...currentThreads,
+    ]);
+  }
+
+  async function addReviewThreadReply(input: {
+    body: string;
+    threadId: string;
+  }) {
+    const body = input.body.trim();
+
+    if (!body) {
+      setLog("Replies cannot be empty.");
+      return false;
+    }
+
+    const comment: ReviewComment = {
+      author: git.userName ?? "TeXForge user",
+      body,
+      createdAt: new Date().toISOString(),
+      id: `review-reply-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`,
+    };
+
+    return updateStoredReviewThreads((currentThreads) =>
+      currentThreads.map((thread) =>
+        thread.id === input.threadId
+          ? {
+              ...thread,
+              comments: [...thread.comments, comment],
+              updatedAt: comment.createdAt,
+            }
+          : thread
+      )
+    );
+  }
+
+  async function updateReviewReply(input: {
+    body: string;
+    commentId: string;
+    threadId: string;
+  }) {
+    const body = input.body.trim();
+
+    if (!body) {
+      setLog("Replies cannot be empty.");
+      return false;
+    }
+
+    return updateStoredReviewThreads((currentThreads) =>
+      currentThreads.map((thread) =>
+        thread.id === input.threadId
+          ? {
+              ...thread,
+              comments: thread.comments.map((comment) =>
+                comment.id === input.commentId
+                  ? { ...comment, body }
+                  : comment
+              ),
+              updatedAt: new Date().toISOString(),
+            }
+          : thread
+      )
+    );
+  }
+
+  async function updateReviewThread(input: {
+    body: string;
+    line?: number | null;
+    threadId: string;
+    title: string;
+  }) {
+    const title = input.title.trim();
+    const body = input.body.trim();
+
+    if (!title || !body) {
+      setLog("Review notes need both a title and a message.");
+      return false;
+    }
+
+    const targetThread = reviewThreads.find((thread) => thread.id === input.threadId);
+
+    if (!targetThread) {
+      setLog("That review note could not be found.");
+      return false;
+    }
+
+    const normalizedLine =
+      typeof input.line === "number" && Number.isFinite(input.line)
+        ? Math.max(1, Math.trunc(input.line))
+        : targetThread.path
+          ? targetThread.line
+          : null;
+    const nextAnchor =
+      targetThread.path && normalizedLine !== null
+        ? createReviewThreadAnchor(
+            fileSessions[targetThread.path]?.isLoaded
+              ? fileSessions[targetThread.path]?.content ?? ""
+              : await fetchFileContent(targetThread.path).catch(() => ""),
+            normalizedLine
+          )
+        : null;
+
+    return updateStoredReviewThreads((currentThreads) =>
+      currentThreads.map((thread) =>
+        thread.id === input.threadId
+          ? {
+              ...thread,
+              anchor: nextAnchor,
+              body,
+              line: normalizedLine,
+              title,
+              updatedAt: new Date().toISOString(),
+            }
+          : thread
+      )
+    );
+  }
+
+  async function deleteReviewThread(threadId: string) {
+    const targetThread = reviewThreads.find((thread) => thread.id === threadId);
+
+    if (!targetThread) {
+      setLog("That review note could not be found.");
+      return false;
+    }
+
+    return updateStoredReviewThreads((currentThreads) =>
+      currentThreads.filter((thread) => thread.id !== threadId)
+    );
+  }
+
+  async function updateReviewThreadStatus(
+    threadId: string,
+    status: ReviewThreadStatus
+  ) {
+    return updateStoredReviewThreads((currentThreads) =>
+      currentThreads.map((thread) =>
+        thread.id === threadId
+          ? {
+              ...thread,
+              status,
+              updatedAt: new Date().toISOString(),
+            }
+          : thread
+      )
+    );
+  }
+
+  async function refreshReviewAnchorsForPath(
+    filePath: string,
+    nextContent: string
+  ) {
+    const normalizedPath = normalizeClientPath(filePath);
+
+    if (!normalizedPath) {
+      return;
+    }
+
+    const matchingThreads = reviewThreads.filter(
+      (thread) => thread.path === normalizedPath && thread.line !== null
+    );
+
+    if (matchingThreads.length === 0) {
+      return;
+    }
+
+    const relocatedThreads = await relocateReviewThreadsForContent(
+      reviewThreads,
+      async (path) => (path === normalizedPath ? nextContent : fetchFileContent(path))
+    );
+
+    if (!relocatedThreads.changed) {
+      return;
+    }
+
+    setReviewThreads(relocatedThreads.threads);
+    await persistReviewThreads(relocatedThreads.threads, { skipRefresh: true });
   }
 
   async function updateProjectZoteroSettings(input: TexforgeZoteroConfig) {
@@ -760,15 +1422,47 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
     successMessage: string,
     options?: { rehydrateActiveFile?: boolean }
   ) {
+    const action = typeof body.action === "string" ? body.action : "git";
+
     try {
+      setGitPendingAction(action);
       const response = await fetch("/api/git", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify(body),
       });
-      const data = await readJsonOrThrow<GitRepositoryResponse>(response);
+      const data = (await response.json().catch(() => null)) as
+        | (GitRepositoryResponse & {
+            code?: unknown;
+            error?: unknown;
+            ok?: boolean;
+          })
+        | null;
 
-      if (typeof data.message === "string" && data.message.trim().length > 0) {
+      if (!response.ok) {
+        const code = typeof data?.code === "string" ? data.code : null;
+        const message =
+          typeof data?.error === "string"
+            ? data.error
+            : "Unable to complete the Git action.";
+
+        setGitWorkflowNotice({
+          action,
+          code,
+          message,
+        });
+        setLog(message);
+        await refreshGitRepository();
+        return false;
+      }
+
+      setGitWorkflowNotice({
+        action: null,
+        code: null,
+        message: null,
+      });
+
+      if (typeof data?.message === "string" && data.message.trim().length > 0) {
         setLog(data.message);
       } else {
         setLog(successMessage);
@@ -777,10 +1471,18 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
       await syncWorkspaceAfterGitMutation(options);
       return true;
     } catch (error) {
+      setGitWorkflowNotice({
+        action,
+        code: "CLIENT_GIT_REQUEST_FAILED",
+        message:
+          error instanceof Error ? error.message : "Unable to complete the Git action.",
+      });
       setLog(
         error instanceof Error ? error.message : "Unable to complete the Git action."
       );
       return false;
+    } finally {
+      setGitPendingAction(null);
     }
   }
 
@@ -885,6 +1587,7 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
         await refreshBibliographyIndex();
       }
       await refreshGitRepository();
+      await refreshReviewAnchorsForPath(normalizedPath, contentToSave);
       return true;
     } catch (error) {
       setLog(
@@ -939,6 +1642,7 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
     await refreshFiles();
     await refreshBibliographyIndex();
     await refreshGitRepository();
+    await refreshReviewThreads();
   }
 
   async function searchWorkspace(query: string) {
@@ -997,8 +1701,16 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
     setBibliography(DEFAULT_BIBLIOGRAPHY_INDEX);
     setZotero(DEFAULT_ZOTERO_SYNC_STATE);
     setGit(DEFAULT_GIT_STATE);
+    setGitWorkflowNotice({
+      action: null,
+      code: null,
+      message: null,
+    });
     setGitDiff({ diff: null, error: null, isLoading: false });
     setPendingCitationInsert(null);
+    setReviewThreads([]);
+    setGitPendingAction(null);
+    setHighlightedReviewThreadId(null);
     setLog("Compiler log will appear here.");
     setLastCompiledAt(null);
     setPdfVersion(Date.now());
@@ -1033,6 +1745,7 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
     );
     await refreshGitRepository();
     await refreshBibliographyIndex();
+    await refreshReviewThreads();
 
     if (currentWorkspace) {
       rememberRecentWorkspace(currentWorkspace);
@@ -2547,6 +3260,7 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
     files,
     generatedFiles,
     git,
+    gitWorkflowNotice,
     gitDiff,
     isDirty,
     isLoading,
@@ -2562,16 +3276,19 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
     project,
     previewPdfFile,
     recentWorkspaces,
+    reviewThreads,
     sourceFiles,
     workspacePath,
     workspaces,
     zotero,
     ui: {
-    commandPaletteOpen,
-    commandPaletteMode,
-    projectSwitcherOpen,
-    pendingCitationInsert,
-    editorJumpTarget,
+      commandPaletteOpen,
+      commandPaletteMode,
+      projectSwitcherOpen,
+      pendingCitationInsert,
+      editorJumpTarget,
+      gitPendingAction,
+      highlightedReviewThreadId,
       isCompactLayout,
       isAutoCompilePending,
       previewJumpTarget,
@@ -2582,6 +3299,13 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
         setPendingCitationInsert((currentRequest) =>
           currentRequest?.id === id ? null : currentRequest
         ),
+      clearHighlightedReviewThread: () => setHighlightedReviewThreadId(null),
+      clearGitWorkflowNotice: () =>
+        setGitWorkflowNotice({
+          action: null,
+          code: null,
+          message: null,
+        }),
       clearEditorJumpTarget: () => setEditorJumpTarget(null),
       clearPreviewJumpTarget: () => setPreviewJumpTarget(null),
       checkoutGitReference,
@@ -2599,6 +3323,7 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
       commitGitChanges,
       configureGitIdentity,
       connectGitRemote,
+      createReviewThread,
       createDirectory,
       createFile,
       createWorkspaceProject,
@@ -2629,6 +3354,7 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
       refreshGitDiff,
       refreshGitRepository,
       refreshProjectConfig,
+      refreshReviewThreads,
       refreshZoteroItems,
       refreshWorkspaces,
       renameWorkspaceProject,
@@ -2639,6 +3365,10 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
       saveActiveFile,
       searchWorkspace,
       showGitDiff,
+      addReviewThreadReply,
+      deleteReviewThread,
+      updateReviewReply,
+      highlightReviewThread: (threadId) => setHighlightedReviewThreadId(threadId),
       stageGitPaths,
       setAutoCompileEnabled,
       setCompileTarget,
@@ -2651,6 +3381,8 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
       toggleProjectSwitcher: () =>
         setProjectSwitcherOpen((currentValue) => !currentValue),
       unstageGitPaths,
+      updateReviewThread,
+      updateReviewThreadStatus,
       updateProjectZoteroSettings,
     },
   };
