@@ -16,6 +16,7 @@ import PdfViewer from "@/components/PdfViewer";
 import ProjectSwitcher from "@/components/ProjectSwitcher";
 import Sidebar from "@/components/Sidebar";
 import Topbar from "@/components/Topbar";
+import { PANEL_LAYOUT_STORAGE_KEYS } from "@/features/workspace/workspace-persistence";
 import {
   WorkspaceProvider,
   useWorkspace,
@@ -143,17 +144,17 @@ function WorkspaceShell() {
     ui: { isCompactLayout },
   } = useWorkspace();
   const horizontalLayout = usePersistedPanelLayout(
-    "texforge-shell-horizontal",
+    PANEL_LAYOUT_STORAGE_KEYS.horizontal,
     HORIZONTAL_PANEL_IDS,
     DEFAULT_HORIZONTAL_LAYOUT
   );
   const verticalLayout = usePersistedPanelLayout(
-    "texforge-shell-vertical",
+    PANEL_LAYOUT_STORAGE_KEYS.vertical,
     VERTICAL_PANEL_IDS,
     DEFAULT_VERTICAL_LAYOUT
   );
   const workbenchLayout = usePersistedPanelLayout(
-    "texforge-shell-workbench",
+    PANEL_LAYOUT_STORAGE_KEYS.workbench,
     WORKBENCH_PANEL_IDS,
     DEFAULT_WORKBENCH_LAYOUT
   );

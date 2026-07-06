@@ -1,28 +1,13 @@
 "use client";
 
-import { useWorkspace, type CompileState } from "@/features/workspace/WorkspaceProvider";
-
-function compileLabel(state: CompileState) {
-  if (state === "running") {
-    return "Compiling";
-  }
-
-  if (state === "success") {
-    return "Compiled";
-  }
-
-  if (state === "error") {
-    return "Failed";
-  }
-
-  return "Ready";
-}
+import { useWorkspace } from "@/features/workspace/WorkspaceProvider";
 
 export default function Topbar() {
   const {
     activeFile,
     compileTarget,
     compileState,
+    documentLifecycle,
     isDirty,
     isSaving,
     project,
@@ -50,7 +35,7 @@ export default function Topbar() {
                 TeXForge
               </h1>
               <span className="rounded-md border border-[var(--tf-border)] px-2 py-0.5 text-[10px] uppercase tracking-[0.14em] text-[var(--tf-text-soft)]">
-                {compileLabel(compileState)}
+                {documentLifecycle.label}
               </span>
             </div>
             <div className="mt-0.5 truncate text-xs text-[var(--tf-text-muted)]">

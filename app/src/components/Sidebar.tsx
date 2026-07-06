@@ -25,6 +25,15 @@ import {
   X,
 } from "lucide-react";
 
+import {
+  describeGitIdentityPersistence,
+  EXPANDED_DIRECTORIES_STORAGE_KEY,
+  PERSISTENCE_RULES,
+  SIDEBAR_TAB_STORAGE_KEY,
+} from "@/features/workspace/workspace-persistence";
+import {
+  importZoteroItemToLocalBibliography,
+} from "@/features/workspace/workspace-zotero-import";
 import { useWorkspace } from "@/features/workspace/WorkspaceProvider";
 import type {
   BibliographyAttachment,
@@ -39,9 +48,6 @@ import type {
   WorkspaceProject,
   ZoteroRemoteItem,
 } from "@/lib/workspace/types";
-
-const EXPANDED_DIRECTORIES_STORAGE_KEY = "texforge.expanded-directories";
-const SIDEBAR_TAB_STORAGE_KEY = "texforge.sidebar-tab";
 
 type SidebarTab = "files" | "citations" | "git" | "output";
 
@@ -460,56 +466,6 @@ function formatZoteroItemSummary(item: ZoteroRemoteItem) {
   const publication = item.publication ? `, ${item.publication}` : "";
 
   return `${author}, ${year}${publication}`;
-}
-
-function escapeBibtexValue(value: string) {
-  return value.replaceAll("\\", "\\\\").replaceAll("{", "\\{").replaceAll("}", "\\}");
-}
-
-function createBibtexEntryFromZoteroItem(item: ZoteroRemoteItem) {
-  const entryType =
-    item.itemType.toLowerCase().includes("article")
-      ? "article"
-      : item.itemType.toLowerCase().includes("book")
-        ? "book"
-        : item.itemType.toLowerCase().includes("inproceedings")
-          ? "inproceedings"
-          : "misc";
-  const fields = [
-    item.title ? `  title = {${escapeBibtexValue(item.title)}}` : null,
-    item.authors.length > 0
-      ? `  author = {${escapeBibtexValue(item.authors.join(" and "))}}`
-      : null,
-    item.containerTitle
-      ? `  journal = {${escapeBibtexValue(item.containerTitle)}}`
-      : null,
-    item.publisher
-      ? `  publisher = {${escapeBibtexValue(item.publisher)}}`
-      : null,
-    item.place ? `  address = {${escapeBibtexValue(item.place)}}` : null,
-    item.year ? `  year = {${escapeBibtexValue(item.year)}}` : null,
-    item.volume ? `  volume = {${escapeBibtexValue(item.volume)}}` : null,
-    item.issue ? `  number = {${escapeBibtexValue(item.issue)}}` : null,
-    item.pages ? `  pages = {${escapeBibtexValue(item.pages)}}` : null,
-    item.doi ? `  doi = {${escapeBibtexValue(item.doi)}}` : null,
-    item.isbn ? `  isbn = {${escapeBibtexValue(item.isbn)}}` : null,
-    item.url ? `  url = {${escapeBibtexValue(item.url)}}` : null,
-    item.publication
-      ? `  howpublished = {${escapeBibtexValue(item.publication)}}`
-      : null,
-    item.abstractNote
-      ? `  abstract = {${escapeBibtexValue(item.abstractNote)}}`
-      : null,
-    item.tags.length > 0
-      ? `  keywords = {${escapeBibtexValue(item.tags.join(", "))}}`
-      : null,
-    item.formattedReference
-      ? `  annote = {${escapeBibtexValue(item.formattedReference)}}`
-      : null,
-    `  note = {Imported from Zotero live library}`,
-  ].filter((value): value is string => Boolean(value));
-
-  return `@${entryType}{${item.citationKey},\n${fields.join(",\n")}\n}\n`;
 }
 
 function normalizeCitationSearchQuery(value: string) {
@@ -1003,6 +959,7 @@ export default function Sidebar() {
   );
   const [citationPreviewLimit, setCitationPreviewLimit] = useState("6");
   const [citationQuery, setCitationQuery] = useState("");
+  const [isProjectDetailsOpen, setIsProjectDetailsOpen] = useState(false);
   const [isGitHistoryOpen, setIsGitHistoryOpen] = useState(false);
   const [isGitSetupOpen, setIsGitSetupOpen] = useState(false);
   const [isImportMenuOpen, setIsImportMenuOpen] = useState(false);
@@ -1383,7 +1340,7 @@ export default function Sidebar() {
     const scope = await requestConfirmation({
       confirmLabel: "Use global",
       message:
-        "Use global if you want this name and email reused across projects. Choose Cancel to save it only for this repository.",
+        `Use global if you want this name and email reused across projects. Global: ${describeGitIdentityPersistence("global")} Cancel keeps it local: ${describeGitIdentityPersistence("local")}`,
       title: "Save Git identity globally?",
     });
 
@@ -1883,108 +1840,72 @@ export default function Sidebar() {
   }
 
   async function importZoteroItemToBibliography(item: ZoteroRemoteItem) {
-    const bibliographyFiles = sourceFiles
-      .filter((file) => file.extension.toLowerCase() === ".bib")
-      .sort((left, right) => left.path.localeCompare(right.path));
-    let targetPath =
-      project.config.bibliography.sources.find((source) => source.endsWith(".bib")) ??
-      bibliographyFiles[0]?.path ??
-      null;
+    await importZoteroItemToLocalBibliography({
+      bibliographyFiles: sourceFiles
+        .filter((file) => file.extension.toLowerCase() === ".bib")
+        .map((file) => ({ name: file.name, path: file.path })),
+      configuredSources: project.config.bibliography.sources,
+      createFile: async (targetPath, content) => createFile(targetPath, content),
+      exportItem: async (itemKey) => {
+        try {
+          const exportResponse = await fetch("/api/zotero", {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({
+              action: "export-item",
+              itemKey,
+            }),
+          });
 
-    if (bibliographyFiles.length > 1) {
-      const selectedTarget = await requestChoice<string>({
-        choices: bibliographyFiles.slice(0, 12).map((file) => ({
-          label: file.name,
-          value: file.path,
-        })),
-        message: "Choose the local bibliography file that should receive this entry.",
-        title: "Add citation to .bib",
-      });
+          if (!exportResponse.ok) {
+            return null;
+          }
 
-      if (!selectedTarget) {
-        return;
-      }
+          const exportData = (await exportResponse.json().catch(() => null)) as
+            | { entry?: string; ok?: boolean }
+            | null;
 
-      targetPath = selectedTarget;
-    }
-
-    let entryContent = createBibtexEntryFromZoteroItem(item);
-
-    try {
-      const exportResponse = await fetch("/api/zotero", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          action: "export-item",
-          itemKey: item.itemKey,
-        }),
-      });
-
-      if (exportResponse.ok) {
-        const exportData = (await exportResponse.json().catch(() => null)) as
-          | { entry?: string; ok?: boolean }
+          return typeof exportData?.entry === "string" && exportData.entry.trim().length > 0
+            ? exportData.entry
+            : null;
+        } catch {
+          return null;
+        }
+      },
+      item,
+      readFile: async (targetPath) => {
+        const response = await fetch(
+          `/api/file?path=${encodeURIComponent(targetPath)}`,
+          { method: "GET" }
+        );
+        const data = (await response.json().catch(() => null)) as
+          | { content?: string; ok?: boolean }
           | null;
 
-        if (typeof exportData?.entry === "string" && exportData.entry.trim().length > 0) {
-          entryContent = exportData.entry.trim();
+        if (!response.ok) {
+          throw new Error("Unable to read the selected bibliography file.");
         }
-      }
-    } catch {}
 
-    if (!targetPath) {
-      const createDefaultFile = await requestConfirmation({
-        confirmLabel: "Create",
-        message:
-          "No local `.bib` file exists yet. Create `references.bib` and add this citation to it?",
-        title: "Create bibliography file?",
-      });
+        return data?.content ?? "";
+      },
+      refreshBibliographyIndex,
+      requestChoice: ({ choices, message, title }) =>
+        requestChoice<string>({ choices, message, title }),
+      requestConfirmation,
+      writeFile: async (targetPath, content) => {
+        const writeResponse = await fetch("/api/file", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            action: "write",
+            content,
+            path: targetPath,
+          }),
+        });
 
-      if (!createDefaultFile) {
-        return;
-      }
-
-      targetPath = "references.bib";
-      const created = await createFile(targetPath, `${entryContent}\n`);
-
-      if (!created) {
-        return;
-      }
-
-      await refreshBibliographyIndex();
-      return;
-    }
-
-    try {
-      const response = await fetch(
-        `/api/file?path=${encodeURIComponent(targetPath)}`,
-        { method: "GET" }
-      );
-      const data = (await response.json().catch(() => null)) as
-        | { content?: string; ok?: boolean }
-        | null;
-
-      if (!response.ok) {
-        throw new Error("Unable to read the selected bibliography file.");
-      }
-
-      const currentContent = data?.content ?? "";
-      const nextContent = `${currentContent.trimEnd()}\n\n${entryContent}\n`;
-      const writeResponse = await fetch("/api/file", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          action: "write",
-          content: nextContent,
-          path: targetPath,
-        }),
-      });
-
-      if (!writeResponse.ok) {
-        throw new Error("Unable to update the bibliography file.");
-      }
-
-      await refreshBibliographyIndex();
-    } catch {}
+        return writeResponse.ok;
+      },
+    });
   }
 
   async function switchGitBranch(reference: string) {
@@ -2044,6 +1965,9 @@ export default function Sidebar() {
               Explorer
             </div>
             <div className="mt-0.5 truncate text-[13px] font-medium text-[var(--tf-text)]">
+              {(currentWorkspace?.projectName ?? workspacePath) || mountedProjectsRoot.name}
+            </div>
+            <div className="truncate text-[10px] text-[var(--tf-text-muted)]">
               {workspacePath || mountedProjectsRoot.name}
             </div>
           </div>
@@ -2082,58 +2006,114 @@ export default function Sidebar() {
             />
           </div>
         </div>
-        <label className="sr-only" htmlFor="workspace-select">
-          Active workspace
-        </label>
-        <select
-          id="workspace-select"
-          value={workspacePath}
-          onChange={(event) => void switchWorkspace(event.target.value)}
-          className="mt-2 w-full rounded-md border border-[var(--tf-border)] bg-[rgba(9,12,18,0.72)] px-2 py-1.5 text-xs text-[var(--tf-text)] outline-none transition hover:border-[var(--tf-border-strong)]"
-        >
-          {workspaces.map((workspace) => (
-            <option key={workspace.path || "__root__"} value={workspace.path}>
-              {workspace.projectName}
-              {workspace.path ? ` (${workspace.path})` : " (workspace root)"}
-            </option>
-          ))}
-        </select>
         <div className="mt-2 rounded-[12px] border border-[var(--tf-border)] bg-white/[0.02] px-2 py-1.5">
-          <div className="flex flex-wrap items-center justify-between gap-2">
+          <button
+            type="button"
+            onClick={() => setIsProjectDetailsOpen((currentValue) => !currentValue)}
+            className="flex w-full items-center justify-between gap-3 text-left"
+          >
             <div className="min-w-0">
-              <div className="truncate text-[11px] font-medium text-[var(--tf-text)]">
-                {currentWorkspace?.projectName ?? mountedProjectsRoot.name}
+              <div className="text-[9px] uppercase tracking-[0.14em] text-[var(--tf-text-muted)]">
+                Project setup
               </div>
-              <div className="truncate text-[9px] uppercase tracking-[0.14em] text-[var(--tf-text-muted)]">
-                {workspacePath || "workspace root"}
+              <div className="mt-0.5 text-[11px] text-[var(--tf-text-soft)]">
+                Switch projects, inspect entry file health, and review workspace metadata.
               </div>
             </div>
-            <div className="flex flex-wrap items-center gap-1 text-[9px] uppercase tracking-[0.14em] text-[var(--tf-text-muted)]">
-            <span
-              className={`rounded-full border px-1.5 py-0.5 ${
-                currentWorkspace?.entryFileState === "ready"
-                  ? "border-[rgba(104,184,132,0.22)] bg-[rgba(104,184,132,0.08)] text-[#b9e6c6]"
-                  : currentWorkspace?.entryFileState === "invalid"
-                    ? "border-[rgba(231,145,58,0.24)] bg-[rgba(231,145,58,0.1)] text-[#f3bf80]"
-                    : "border-[rgba(235,96,91,0.22)] bg-[rgba(235,96,91,0.08)] text-[#f1a29d]"
-              }`}
-            >
-              {createProjectStatusLabel(currentWorkspace)}
-            </span>
-            <span className="rounded-full border border-[var(--tf-border)] bg-white/[0.03] px-1.5 py-0.5">
-              {currentWorkspace?.hasGitRepository ? "Git repo" : "No Git"}
-            </span>
-            <span className="rounded-full border border-[var(--tf-border)] bg-white/[0.03] px-1.5 py-0.5">
-              {currentWorkspace?.bibliographySources.length ?? 0} bib
-            </span>
-          </div>
-          </div>
-          <div className="mt-1 grid gap-0.5 text-[10px] leading-4 text-[var(--tf-text-soft)]">
-            Main file: {currentWorkspace?.mainFile ?? "not configured"}
-            <div className="truncate text-[10px] text-[var(--tf-text-muted)]">
-            Last opened: {formatProjectLastOpened(currentWorkspace?.lastOpenedAt ?? null)}
+            <div className="flex items-center gap-1 text-[10px] uppercase tracking-[0.14em] text-[var(--tf-text-muted)]">
+              <span>{isProjectDetailsOpen ? "Hide" : "Show"}</span>
+              {isProjectDetailsOpen ? (
+                <ChevronDown className="h-4 w-4" />
+              ) : (
+                <ChevronRight className="h-4 w-4" />
+              )}
             </div>
-          </div>
+          </button>
+
+          {isProjectDetailsOpen ? (
+            <div className="mt-2 space-y-2">
+              <label className="sr-only" htmlFor="workspace-select">
+                Active workspace
+              </label>
+              <select
+                id="workspace-select"
+                value={workspacePath}
+                onChange={(event) => void switchWorkspace(event.target.value)}
+                className="w-full rounded-md border border-[var(--tf-border)] bg-[rgba(9,12,18,0.72)] px-2 py-1.5 text-xs text-[var(--tf-text)] outline-none transition hover:border-[var(--tf-border-strong)]"
+              >
+                {workspaces.map((workspace) => (
+                  <option key={workspace.path || "__root__"} value={workspace.path}>
+                    {workspace.projectName}
+                    {workspace.path ? ` (${workspace.path})` : " (workspace root)"}
+                  </option>
+                ))}
+              </select>
+
+              <div className="rounded-[12px] border border-[var(--tf-border)] bg-[rgba(255,255,255,0.02)] px-2 py-1.5">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div className="min-w-0">
+                    <div className="truncate text-[11px] font-medium text-[var(--tf-text)]">
+                      {currentWorkspace?.projectName ?? mountedProjectsRoot.name}
+                    </div>
+                    <div className="truncate text-[9px] uppercase tracking-[0.14em] text-[var(--tf-text-muted)]">
+                      {workspacePath || "workspace root"}
+                    </div>
+                  </div>
+                  <div className="flex flex-wrap items-center gap-1 text-[9px] uppercase tracking-[0.14em] text-[var(--tf-text-muted)]">
+                    <span
+                      className={`rounded-full border px-1.5 py-0.5 ${
+                        currentWorkspace?.entryFileState === "ready"
+                          ? "border-[rgba(104,184,132,0.22)] bg-[rgba(104,184,132,0.08)] text-[#b9e6c6]"
+                          : currentWorkspace?.entryFileState === "invalid"
+                            ? "border-[rgba(231,145,58,0.24)] bg-[rgba(231,145,58,0.1)] text-[#f3bf80]"
+                            : "border-[rgba(235,96,91,0.22)] bg-[rgba(235,96,91,0.08)] text-[#f1a29d]"
+                      }`}
+                    >
+                      {createProjectStatusLabel(currentWorkspace)}
+                    </span>
+                    <span className="rounded-full border border-[var(--tf-border)] bg-white/[0.03] px-1.5 py-0.5">
+                      {currentWorkspace?.hasGitRepository ? "Git repo" : "No Git"}
+                    </span>
+                    <span className="rounded-full border border-[var(--tf-border)] bg-white/[0.03] px-1.5 py-0.5">
+                      {currentWorkspace?.bibliographySources.length ?? 0} bib
+                    </span>
+                  </div>
+                </div>
+                <div className="mt-1 grid gap-0.5 text-[10px] leading-4 text-[var(--tf-text-soft)]">
+                  Main file: {currentWorkspace?.mainFile ?? "not configured"}
+                  <div className="truncate text-[10px] text-[var(--tf-text-muted)]">
+                    Last opened: {formatProjectLastOpened(currentWorkspace?.lastOpenedAt ?? null)}
+                  </div>
+                </div>
+              </div>
+
+              <div className="rounded-[12px] border border-[var(--tf-border)] bg-[rgba(255,255,255,0.02)] px-2 py-1.5">
+                <div className="text-[9px] uppercase tracking-[0.14em] text-[var(--tf-text-muted)]">
+                  Persistence
+                </div>
+                <div className="mt-1 space-y-1.5">
+                  {PERSISTENCE_RULES.map((rule) => (
+                    <div
+                      key={rule.label}
+                      className="rounded-[10px] border border-white/[0.04] bg-white/[0.02] px-2 py-1.5"
+                    >
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <div className="text-[10px] font-medium text-[var(--tf-text)]">
+                          {rule.label}
+                        </div>
+                        <div className="text-[9px] uppercase tracking-[0.12em] text-[var(--tf-text-muted)]">
+                          {rule.scope}
+                        </div>
+                      </div>
+                      <div className="mt-1 text-[10px] leading-4 text-[var(--tf-text-soft)]">
+                        {rule.detail}
+                      </div>
+                    </div>
+                  ))}
+                </div>
+              </div>
+            </div>
+          ) : null}
         </div>
       </div>
 
@@ -2752,6 +2732,10 @@ export default function Sidebar() {
                           ? `${git.userName ?? "Git user"} <${git.userEmail ?? ""}>`
                           : "Git user.name and user.email are not configured yet."}
                       </div>
+                      <div className="mt-1 text-[10px] leading-4 text-[var(--tf-text-soft)]">
+                        Local identity stays with this repo. Global identity stays with the
+                        current container user profile and can reset after a rebuild.
+                      </div>
                     </div>
                     {!git.identityConfigured ? (
                       <button
@@ -2809,7 +2793,7 @@ export default function Sidebar() {
                         Setup
                       </div>
                       <div className="mt-0.5 text-[11px] text-[var(--tf-text-soft)]">
-                        Branch switching, remotes, identity, and fetch tools.
+                        Branch switching, remotes, identity scope, and fetch tools.
                       </div>
                     </div>
                     <div className="flex items-center gap-1 text-[10px] uppercase tracking-[0.14em] text-[var(--tf-text-muted)]">
@@ -2854,6 +2838,12 @@ export default function Sidebar() {
                         >
                           Fetch
                         </button>
+                      </div>
+
+                      <div className="rounded-[12px] border border-white/[0.04] bg-white/[0.02] px-2 py-1.5 text-[10px] leading-4 text-[var(--tf-text-soft)]">
+                        `Local` identity is saved in `.git/config`. `Global` identity is saved
+                        for the current container user and may need to be set again after Docker
+                        rebuilds.
                       </div>
 
                       <select

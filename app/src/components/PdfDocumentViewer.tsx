@@ -3,6 +3,8 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { ChevronLeft, ChevronRight, Search, ZoomIn, ZoomOut } from "lucide-react";
 
+import { PDF_PREVIEW_STATE_STORAGE_KEY } from "@/features/workspace/workspace-persistence";
+
 type PdfJsModule = typeof import("pdfjs-dist/legacy/build/pdf.mjs");
 type PdfTextLayer = InstanceType<PdfJsModule["TextLayer"]>;
 
@@ -45,7 +47,6 @@ type SearchResult = {
 const MIN_ZOOM = 0.45;
 const MAX_ZOOM = 2.6;
 const MIN_RENDER_PIXEL_RATIO = 2;
-const PDF_PREVIEW_STATE_STORAGE_KEY = "texforge.pdf-preview-state";
 const ZOOM_STEP = 0.15;
 
 type StoredPreviewState = {

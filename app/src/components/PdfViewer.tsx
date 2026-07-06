@@ -2,16 +2,19 @@
 
 import { useWorkspace } from "@/features/workspace/WorkspaceProvider";
 import dynamic from "next/dynamic";
+import { useState } from "react";
+import { ChevronDown, ChevronRight } from "lucide-react";
 
 const PdfDocumentViewer = dynamic(() => import("@/components/PdfDocumentViewer"), {
   ssr: false,
 });
 
 export default function PdfViewer() {
+  const [isBuildControlsOpen, setIsBuildControlsOpen] = useState(false);
   const {
     autoCompileEnabled,
     compileTarget,
-    compileState,
+    documentLifecycle,
     pdfVersion,
     project,
     previewPdfFile,
@@ -33,44 +36,69 @@ export default function PdfViewer() {
       <div className="shrink-0 border-b border-[var(--tf-border)] bg-[linear-gradient(180deg,_rgba(255,255,255,0.02),_transparent)] px-2 py-2">
         <div className="flex flex-wrap items-center justify-between gap-1.5">
           <div className="min-w-0 flex-1">
-            <label className="sr-only" htmlFor="compile-target">
-              Compile root file
-            </label>
-            <select
-              id="compile-target"
-              value={compileTarget}
-              onChange={(event) => setCompileTarget(event.target.value)}
-              className="max-w-full rounded-lg border border-[var(--tf-border)] bg-[rgba(9,12,18,0.72)] px-2 py-1 text-[12px] font-medium text-[var(--tf-text)] outline-none transition hover:border-[var(--tf-border-strong)]"
-            >
-              {project.compileTargets.map((target) => (
-                <option key={target} value={target}>
-                  {target}
-                </option>
-              ))}
-            </select>
+            <div className="max-w-full rounded-lg border border-[var(--tf-border)] bg-[rgba(9,12,18,0.72)] px-2 py-1 text-[12px] font-medium text-[var(--tf-text)]">
+              <span className="truncate">{compileTarget}</span>
+            </div>
           </div>
 
           <button
             type="button"
-            onClick={() => setAutoCompileEnabled(!autoCompileEnabled)}
-            className={`rounded-md border px-2 py-1 text-[10px] uppercase tracking-[0.12em] transition ${
-              autoCompileEnabled
-                ? "border-[rgba(231,145,58,0.26)] bg-[rgba(231,145,58,0.12)] text-[var(--tf-accent)]"
-                : "border-[var(--tf-border)] bg-[var(--tf-surface)] text-[var(--tf-text-muted)]"
-            }`}
+            onClick={() => setIsBuildControlsOpen((currentValue) => !currentValue)}
+            className="flex items-center gap-1 rounded-md border border-[var(--tf-border)] bg-[var(--tf-surface)] px-2 py-1 text-[10px] uppercase tracking-[0.12em] text-[var(--tf-text-muted)] transition hover:border-[var(--tf-border-strong)] hover:text-[var(--tf-text)]"
           >
-            {isAutoCompilePending
-              ? "Auto compile pending"
-              : autoCompileEnabled
-                ? "Auto compile on"
-                : "Auto compile off"}
+            <span>Build setup</span>
+            {isBuildControlsOpen ? (
+              <ChevronDown className="h-3.5 w-3.5" />
+            ) : (
+              <ChevronRight className="h-3.5 w-3.5" />
+            )}
           </button>
         </div>
 
         <div className="mt-1.5 flex min-w-0 flex-wrap items-center gap-1 text-[9px] uppercase tracking-[0.12em] text-[var(--tf-text-muted)]">
-          <span>{compileState}</span>
+          <span>{documentLifecycle.label}</span>
           <span className="truncate">{previewPdfFile}</span>
         </div>
+
+        {isBuildControlsOpen ? (
+          <div className="mt-2 rounded-[12px] border border-[var(--tf-border)] bg-[rgba(255,255,255,0.02)] p-2">
+            <div className="grid gap-2">
+              <div>
+                <label className="mb-1 block text-[10px] uppercase tracking-[0.14em] text-[var(--tf-text-muted)]" htmlFor="compile-target">
+                  Compile root
+                </label>
+                <select
+                  id="compile-target"
+                  value={compileTarget}
+                  onChange={(event) => setCompileTarget(event.target.value)}
+                  className="w-full rounded-lg border border-[var(--tf-border)] bg-[rgba(9,12,18,0.72)] px-2 py-1 text-[12px] font-medium text-[var(--tf-text)] outline-none transition hover:border-[var(--tf-border-strong)]"
+                >
+                  {project.compileTargets.map((target) => (
+                    <option key={target} value={target}>
+                      {target}
+                    </option>
+                  ))}
+                </select>
+              </div>
+
+              <button
+                type="button"
+                onClick={() => setAutoCompileEnabled(!autoCompileEnabled)}
+                className={`justify-self-start rounded-md border px-2 py-1 text-[10px] uppercase tracking-[0.12em] transition ${
+                  autoCompileEnabled
+                    ? "border-[rgba(231,145,58,0.26)] bg-[rgba(231,145,58,0.12)] text-[var(--tf-accent)]"
+                    : "border-[var(--tf-border)] bg-[var(--tf-surface)] text-[var(--tf-text-muted)]"
+                }`}
+              >
+                {isAutoCompilePending
+                  ? "Auto compile pending"
+                  : autoCompileEnabled
+                    ? "Auto compile on"
+                    : "Auto compile off"}
+              </button>
+            </div>
+          </div>
+        ) : null}
       </div>
 
       <div className="min-h-0 flex-1">

@@ -1,873 +1,81 @@
 "use client";
 
 import {
-  createContext,
   startTransition,
-  useContext,
   useEffect,
   useEffectEvent,
   useMemo,
   useState,
-  type FormEvent,
   type ReactNode,
 } from "react";
 
 import {
   derivePdfPathForTarget,
-  type ProjectConfigResponse,
-  type TexforgeConfig,
   type TexforgeZoteroConfig,
 } from "@/lib/project/config";
 import type {
-  MountedProjectsRoot,
-  WorkspaceCatalog,
-  BibliographyIndex,
-  CompileDiagnostic,
   GitDiffScope,
-  GitFileDiff,
-  GitRepositoryState,
-  WorkspaceDirectory,
-  WorkspaceEntry,
-  WorkspaceFile,
-  WorkspaceProject,
-  WorkspaceProjectCreateTemplate,
-  WorkspaceSearchMatch,
-  ZoteroRemoteCollection,
-  ZoteroRemoteItem,
-  ZoteroRemoteLibrary,
-  ZoteroSyncState,
 } from "@/lib/workspace/types";
-
-export type CompileState = "idle" | "running" | "success" | "error";
-export type CommandPaletteMode = "all" | "citations" | "files";
-
-type FileSession = {
-  content: string;
-  isLoaded: boolean;
-  lastSavedAt: string | null;
-  savedContent: string;
-};
-
-type EditorJumpTarget = {
-  column: number;
-  endColumn: number;
-  line: number;
-  path: string;
-};
-
-type PreviewJumpTarget = {
-  h: number | null;
-  height: number | null;
-  page: number;
-  width: number | null;
-  x: number;
-  y: number;
-};
-
-type CitationInsertRequest = {
-  citationKey: string;
-  id: number;
-};
-
-type ProjectConfigState = {
-  compileTargets: string[];
-  config: TexforgeConfig;
-  configPath: string;
-  exists: boolean;
-};
-
-type WorkspaceContextValue = {
-  activeFile: string;
-  autoCompileEnabled: boolean;
-  bibliography: BibliographyIndex;
-  compileTarget: string;
-  compileState: CompileState;
-  content: string;
-  diagnostics: CompileDiagnostic[];
-  directories: WorkspaceDirectory[];
-  dirtyOpenFiles: string[];
-  entries: WorkspaceEntry[];
-  files: WorkspaceFile[];
-  generatedFiles: WorkspaceFile[];
-  git: GitRepositoryState;
-  gitDiff: {
-    diff: GitFileDiff | null;
-    error: string | null;
-    isLoading: boolean;
-  };
-  isDirty: boolean;
-  isLoading: boolean;
-  isSaving: boolean;
-  lastCompiledAt: string | null;
-  lastCompiledLabel: string;
-  lastSavedAt: string | null;
-  lastSavedLabel: string;
-  log: string;
-  openFiles: string[];
-  pdfVersion: number;
-  project: ProjectConfigState;
-  previewPdfFile: string;
-  recentWorkspaces: WorkspaceProject[];
-  sourceFiles: WorkspaceFile[];
-  mountedProjectsRoot: MountedProjectsRoot;
-  workspacePath: string;
-  workspaces: WorkspaceProject[];
-  zotero: ZoteroSyncState;
-  ui: {
-    commandPaletteOpen: boolean;
-    commandPaletteMode: CommandPaletteMode;
-    projectSwitcherOpen: boolean;
-    pendingCitationInsert: CitationInsertRequest | null;
-    editorJumpTarget: EditorJumpTarget | null;
-    isCompactLayout: boolean;
-    isAutoCompilePending: boolean;
-    previewJumpTarget: PreviewJumpTarget | null;
-  };
-  actions: {
-    cancelCompile: () => Promise<boolean>;
-    clearPendingCitationInsert: (id: number) => void;
-    closeGitDiff: () => void;
-    clearEditorJumpTarget: () => void;
-    clearPreviewJumpTarget: () => void;
-    closeActiveFile: (filePath: string) => Promise<void>;
-    closeCommandPalette: () => void;
-    closeProjectSwitcher: () => void;
-    compileProject: () => Promise<void>;
-    commitGitChanges: (message: string) => Promise<boolean>;
-    createDirectory: (directoryPath: string) => Promise<boolean>;
-    createFile: (filePath: string, initialContent?: string) => Promise<boolean>;
-    createWorkspaceProject: (input: {
-      path: string;
-      projectName?: string;
-      template: WorkspaceProjectCreateTemplate;
-      templateFile?: File | null;
-    }) => Promise<boolean>;
-    discoverZoteroLibraries: () => Promise<ZoteroRemoteLibrary[]>;
-    importWorkspaceProject: (input: {
-      path: string;
-      projectName?: string;
-    }) => Promise<boolean>;
-    importWorkspaceEntries: (
-      entries: Array<{ file: File; path: string }>,
-      targetDirectory?: string
-    ) => Promise<boolean>;
-    archiveWorkspaceProject: (workspacePath: string) => Promise<boolean>;
-    deleteWorkspaceProject: (
-      workspacePath: string,
-      confirmationPath: string
-    ) => Promise<boolean>;
-    checkoutGitReference: (reference: string) => Promise<boolean>;
-    cloneWorkspaceProjectFromRemote: (input: {
-      branch?: string;
-      path: string;
-      projectName?: string;
-      remoteUrl: string;
-    }) => Promise<boolean>;
-    browseZoteroCollections: () => Promise<ZoteroRemoteCollection[]>;
-    connectGitRemote: (input: {
-      name?: string;
-      replaceExisting?: boolean;
-      url: string;
-    }) => Promise<boolean>;
-    configureGitIdentity: (input: {
-      scope: "global" | "local";
-      userEmail: string;
-      userName: string;
-    }) => Promise<boolean>;
-    discardGitPaths: (paths: string[]) => Promise<boolean>;
-    deleteEntry: (entryPath: string) => Promise<boolean>;
-    fetchGitRepository: () => Promise<boolean>;
-    initializeGitRepository: (options?: {
-      includeLatexGitIgnore?: boolean;
-    }) => Promise<boolean>;
-    insertCitationKey: (citationKey: string) => boolean;
-    openCommandPalette: (mode?: CommandPaletteMode) => void;
-    openProjectSwitcher: () => void;
-    openFile: (filePath: string) => Promise<void>;
-    openFileAtPosition: (
-      filePath: string,
-      position: { column?: number; endColumn?: number; line?: number }
-    ) => Promise<void>;
-    requestChoice: <T extends string>(input: {
-      choices: Array<{ label: string; value: T }>;
-      message?: string;
-      title: string;
-    }) => Promise<T | null>;
-    requestConfirmation: (input: {
-      confirmLabel?: string;
-      danger?: boolean;
-      message?: string;
-      title: string;
-    }) => Promise<boolean>;
-    requestTextInput: (input: {
-      confirmLabel?: string;
-      defaultValue?: string;
-      message?: string;
-      placeholder?: string;
-      title: string;
-    }) => Promise<string | null>;
-    refreshZoteroItems: (
-      options?: { collectionKey?: string | null; limit?: number }
-    ) => Promise<ZoteroRemoteItem[]>;
-    pullGitRepository: () => Promise<boolean>;
-    pushGitRepository: () => Promise<boolean>;
-    refreshFiles: () => Promise<WorkspaceEntry[]>;
-    refreshBibliographyIndex: () => Promise<BibliographyIndex>;
-    refreshGitDiff: () => Promise<boolean>;
-    refreshGitRepository: () => Promise<GitRepositoryState>;
-    refreshProjectConfig: () => Promise<ProjectConfigState>;
-    refreshWorkspaces: () => Promise<WorkspaceCatalog>;
-    renameWorkspaceProject: (
-      workspacePath: string,
-      nextWorkspacePath: string
-    ) => Promise<boolean>;
-    renameEntry: (entryPath: string, nextPath: string) => Promise<boolean>;
-    revealPreviewPositionInSource: (location: {
-      page: number;
-      x: number;
-      y: number;
-    }) => Promise<boolean>;
-    revealSourceInPreview: (location: {
-      column: number;
-      line: number;
-      path: string;
-    }) => Promise<boolean>;
-    retryCompile: () => Promise<void>;
-    saveActiveFile: (value?: string) => Promise<boolean>;
-    searchWorkspace: (query: string) => Promise<WorkspaceSearchMatch[]>;
-    showGitDiff: (path: string, scope: GitDiffScope) => Promise<boolean>;
-    stageGitPaths: (paths: string[]) => Promise<boolean>;
-    setAutoCompileEnabled: (enabled: boolean) => void;
-    setCompileTarget: (target: string) => void;
-    switchWorkspace: (workspacePath: string) => Promise<boolean>;
-    setContent: (value: string) => void;
-    toggleCommandPalette: () => void;
-    toggleProjectSwitcher: () => void;
-    unstageGitPaths: (paths: string[]) => Promise<boolean>;
-    updateProjectZoteroSettings: (
-      input: TexforgeZoteroConfig
-    ) => Promise<boolean>;
-  };
-};
-
-type EntryListResponse = {
-  entries?: WorkspaceEntry[];
-};
-
-type FileContentResponse = {
-  content?: string;
-};
-
-type CompileResponse = {
-  cancelled?: boolean;
-  diagnostics?: CompileDiagnostic[];
-  log?: string;
-  ok?: boolean;
-  pdfFile?: string;
-  target?: string;
-};
-
-type SearchResponse = {
-  matches?: WorkspaceSearchMatch[];
-};
-
-type GitRepositoryResponse = {
-  diff?: GitFileDiff;
-  git?: GitRepositoryState;
-  message?: string;
-};
-
-type BibliographyResponse = {
-  bibliography?: BibliographyIndex;
-  watch?: BibliographyIndex["watch"];
-};
-
-type ZoteroResponse = {
-  collections?: ZoteroRemoteCollection[];
-  items?: ZoteroRemoteItem[];
-  libraries?: ZoteroRemoteLibrary[];
-};
-
-type WorkspaceCatalogResponse = {
-  catalog?: WorkspaceCatalog;
-};
-
-type MutationResponse = {
-  nextPath?: string;
-  ok?: boolean;
-  path?: string;
-};
-
-type AppDialogRequest =
-  | {
-      confirmLabel?: string;
-      danger?: boolean;
-      id: number;
-      kind: "confirm";
-      message?: string;
-      resolve: (value: boolean) => void;
-      title: string;
-    }
-  | {
-      confirmLabel?: string;
-      defaultValue?: string;
-      id: number;
-      kind: "input";
-      message?: string;
-      placeholder?: string;
-      resolve: (value: string | null) => void;
-      title: string;
-    }
-  | {
-      choices: Array<{ label: string; value: string }>;
-      id: number;
-      kind: "choice";
-      message?: string;
-      resolve: (value: string | null) => void;
-      title: string;
-    };
-
-const WorkspaceContext = createContext<WorkspaceContextValue | null>(null);
-
-const EDITABLE_EXTENSIONS = new Set([
-  ".tex",
-  ".bib",
-  ".cls",
-  ".json",
-  ".sty",
-  ".md",
-  ".txt",
-]);
-
-const GENERATED_EXTENSIONS = new Set([
-  ".aux",
-  ".bbl",
-  ".bcf",
-  ".blg",
-  ".fdb_latexmk",
-  ".fls",
-  ".log",
-  ".out",
-  ".pdf",
-  ".synctex.gz",
-]);
-
-const AUTO_COMPILE_STORAGE_KEY = "texforge.auto-compile";
-const AUTO_COMPILE_DEBOUNCE_MS = 1200;
-const BIBLIOGRAPHY_WATCH_POLL_MS = 5000;
-const DEFAULT_FILE = "main.tex";
-const RECENT_WORKSPACES_STORAGE_KEY = "texforge.recent-workspaces";
-const DEFAULT_PROJECT_CONFIG: ProjectConfigState = {
-  config: {
-    bibliography: {
-      sources: [],
-      zotero: {
-        apiKey: null,
-        betterBibtexExportPaths: [],
-        libraryId: null,
-        libraryLabel: null,
-        libraryType: "user",
-      },
-    },
-    build: {
-      latexmkArgs: ["-pdf", "-interaction=nonstopmode", "-halt-on-error"],
-      pdfFile: "main.pdf",
-      timeoutMs: 30000,
-    },
-    mainFile: DEFAULT_FILE,
-    projectName: "TeXForge Project",
-    schemaVersion: 1,
-  },
-  compileTargets: [DEFAULT_FILE],
-  configPath: "texforge.json",
-  exists: false,
-};
-const DEFAULT_MOUNTED_PROJECTS_ROOT: MountedProjectsRoot = {
-  name: "workspace",
-};
-const DEFAULT_GIT_STATE: GitRepositoryState = {
-  ahead: 0,
-  behind: 0,
-  branches: [],
-  commits: [],
-  currentBranch: null,
-  hasGit: true,
-  identityConfigured: false,
-  isRepository: false,
-  remotes: [],
-  rootPath: null,
-  stagedChanges: [],
-  userEmail: null,
-  userName: null,
-  unstagedChanges: [],
-};
-const DEFAULT_BIBLIOGRAPHY_INDEX: BibliographyIndex = {
-  entries: [],
-  files: [],
-  generatedAt: "",
-  issues: [],
-  watch: {
-    availableExportPaths: [],
-    enabled: false,
-    exportPaths: [],
-    fingerprint: "",
-    missingExportPaths: [],
-    newestUpdateAt: null,
-  },
-  totalEntries: 0,
-  totalFiles: 0,
-  totalIssues: 0,
-};
-const DEFAULT_ZOTERO_SYNC_STATE: ZoteroSyncState = {
-  collections: [],
-  error: null,
-  issues: [],
-  items: [],
-  lastSyncedAt: null,
-  libraries: [],
-  selectedCollectionKey: null,
-  status: "idle",
-};
-
-function parseBibliographyWatch(
-  value: unknown,
-  fallback: BibliographyIndex["watch"]
-) {
-  if (
-    typeof value !== "object" ||
-    value === null ||
-    typeof (value as Record<string, unknown>).enabled !== "boolean" ||
-    !Array.isArray((value as Record<string, unknown>).exportPaths) ||
-    !Array.isArray((value as Record<string, unknown>).availableExportPaths) ||
-    !Array.isArray((value as Record<string, unknown>).missingExportPaths) ||
-    typeof (value as Record<string, unknown>).fingerprint !== "string" ||
-    !(
-      typeof (value as Record<string, unknown>).newestUpdateAt === "string" ||
-      (value as Record<string, unknown>).newestUpdateAt === null
-    )
-  ) {
-    return fallback;
-  }
-
-  return {
-    availableExportPaths: (value as Record<string, unknown>).availableExportPaths.filter(
-      (entry): entry is string => typeof entry === "string"
-    ),
-    enabled: (value as Record<string, unknown>).enabled as boolean,
-    exportPaths: (value as Record<string, unknown>).exportPaths.filter(
-      (entry): entry is string => typeof entry === "string"
-    ),
-    fingerprint: (value as Record<string, unknown>).fingerprint as string,
-    missingExportPaths: (value as Record<string, unknown>).missingExportPaths.filter(
-      (entry): entry is string => typeof entry === "string"
-    ),
-    newestUpdateAt: (value as Record<string, unknown>).newestUpdateAt as string | null,
-  };
-}
-
-function deriveZoteroSyncIssues(
-  config: TexforgeZoteroConfig,
-  syncError: string | null
-) {
-  const issues: ZoteroSyncState["issues"] = [];
-
-  if (config.apiKey && !config.libraryId) {
-    issues.push({
-      message: "A Zotero API key is configured, but no live Zotero library is selected yet.",
-      severity: "warning",
-    });
-  }
-
-  if (!config.apiKey && config.libraryId) {
-    issues.push({
-      message: "A Zotero library is selected, but the Zotero API key is missing.",
-      severity: "warning",
-    });
-  }
-
-  if (syncError) {
-    issues.push({
-      message: syncError,
-      severity: "error",
-    });
-  }
-
-  return issues;
-}
-
-function parseWorkspaceProject(value: unknown): WorkspaceProject | null {
-  if (typeof value !== "object" || value === null) {
-    return null;
-  }
-
-  const entry = value as Record<string, unknown>;
-
-  if (
-    typeof entry.path !== "string" ||
-    typeof entry.projectName !== "string" ||
-    typeof entry.hasConfig !== "boolean"
-  ) {
-    return null;
-  }
-
-  return {
-    bibliographySources: Array.isArray(entry.bibliographySources)
-      ? entry.bibliographySources.filter(
-          (source): source is string => typeof source === "string"
-        )
-      : [],
-    entryFileState:
-      entry.entryFileState === "invalid" ||
-      entry.entryFileState === "missing" ||
-      entry.entryFileState === "ready"
-        ? entry.entryFileState
-        : "missing",
-    hasConfig: entry.hasConfig,
-    hasGitRepository: entry.hasGitRepository === true,
-    lastOpenedAt:
-      typeof entry.lastOpenedAt === "string" ? entry.lastOpenedAt : null,
-    mainFile: typeof entry.mainFile === "string" ? entry.mainFile : null,
-    path: entry.path,
-    projectName: entry.projectName,
-  };
-}
-
-function parseWorkspaceCatalog(value: unknown): WorkspaceCatalog {
-  if (typeof value !== "object" || value === null) {
-    return {
-      activeWorkspace: { path: "" },
-      mountedProjectsRoot: DEFAULT_MOUNTED_PROJECTS_ROOT,
-      projects: [],
-    };
-  }
-
-  const entry = value as Record<string, unknown>;
-  const activeWorkspace =
-    typeof entry.activeWorkspace === "object" && entry.activeWorkspace !== null
-      ? (entry.activeWorkspace as Record<string, unknown>)
-      : null;
-  const mountedProjectsRoot =
-    typeof entry.mountedProjectsRoot === "object" &&
-    entry.mountedProjectsRoot !== null
-      ? (entry.mountedProjectsRoot as Record<string, unknown>)
-      : null;
-
-  if (
-    !activeWorkspace ||
-    typeof activeWorkspace.path !== "string" ||
-    !mountedProjectsRoot ||
-    typeof mountedProjectsRoot.name !== "string" ||
-    !Array.isArray(entry.projects)
-  ) {
-    return {
-      activeWorkspace: { path: "" },
-      mountedProjectsRoot: DEFAULT_MOUNTED_PROJECTS_ROOT,
-      projects: [],
-    };
-  }
-
-  return {
-    activeWorkspace: {
-      path: activeWorkspace.path,
-    },
-    mountedProjectsRoot: {
-      name: mountedProjectsRoot.name,
-    },
-    projects: entry.projects
-      .map((workspace) => parseWorkspaceProject(workspace))
-      .filter((workspace): workspace is WorkspaceProject => workspace !== null),
-  };
-}
-
-function findWorkspaceProject(
-  catalog: WorkspaceCatalog,
-  workspacePath: string
-) {
-  return catalog.projects.find((workspace) => workspace.path === workspacePath) ?? null;
-}
-
-function shouldAutoOpenProjectSwitcher(catalog: WorkspaceCatalog) {
-  const activeWorkspace = findWorkspaceProject(
-    catalog,
-    catalog.activeWorkspace.path
-  );
-
-  if (!activeWorkspace) {
-    return true;
-  }
-
-  return activeWorkspace.entryFileState !== "ready";
-}
-
-function readStoredRecentWorkspaces() {
-  if (typeof window === "undefined") {
-    return [] as WorkspaceProject[];
-  }
-
-  try {
-    const rawValue = window.localStorage.getItem(RECENT_WORKSPACES_STORAGE_KEY);
-
-    if (!rawValue) {
-      return [];
-    }
-
-    const parsedValue = JSON.parse(rawValue) as unknown;
-
-    if (!Array.isArray(parsedValue)) {
-      return [];
-    }
-
-    return parsedValue
-      .map((entry) => parseWorkspaceProject(entry))
-      .filter((entry): entry is WorkspaceProject => entry !== null);
-  } catch {
-    return [];
-  }
-}
-
-function readStoredAutoCompilePreference() {
-  if (typeof window === "undefined") {
-    return false;
-  }
-
-  try {
-    return window.localStorage.getItem(AUTO_COMPILE_STORAGE_KEY) === "true";
-  } catch {
-    return false;
-  }
-}
-
-function createLoadedSession(
-  content: string,
-  lastSavedAt: string | null = null
-): FileSession {
-  return {
-    content,
-    isLoaded: true,
-    lastSavedAt,
-    savedContent: content,
-  };
-}
-
-function formatTimestamp(value: string | null) {
-  if (!value) {
-    return "Not yet";
-  }
-
-  return new Intl.DateTimeFormat(undefined, {
-    hour: "2-digit",
-    minute: "2-digit",
-    second: "2-digit",
-  }).format(new Date(value));
-}
-
-function normalizeClientPath(inputPath: string) {
-  return inputPath.trim().replaceAll("\\", "/").replace(/^\/+/, "");
-}
-
-function pickCompileTarget(
-  compileTargets: string[],
-  preferredTarget: string | null | undefined,
-  fallbackTarget: string
-) {
-  if (preferredTarget && compileTargets.includes(preferredTarget)) {
-    return preferredTarget;
-  }
-
-  if (compileTargets.includes(fallbackTarget)) {
-    return fallbackTarget;
-  }
-
-  return compileTargets[0] ?? fallbackTarget;
-}
-
-function isEditableFile(file: WorkspaceFile) {
-  return EDITABLE_EXTENSIONS.has(file.extension.toLowerCase());
-}
-
-function isGeneratedFile(file: WorkspaceFile) {
-  return GENERATED_EXTENSIONS.has(file.extension.toLowerCase());
-}
-
-function remapNestedPath(currentPath: string, fromPath: string, toPath: string) {
-  if (currentPath === fromPath) {
-    return toPath;
-  }
-
-  if (!currentPath.startsWith(`${fromPath}/`)) {
-    return currentPath;
-  }
-
-  return `${toPath}${currentPath.slice(fromPath.length)}`;
-}
-
-function pickNextOpenFile(openFiles: string[], removedPath: string) {
-  const remainingFiles = openFiles.filter(
-    (currentPath) =>
-      currentPath !== removedPath && !currentPath.startsWith(`${removedPath}/`)
-  );
-
-  return remainingFiles[0] ?? "";
-}
-
-function formatUnknownClientError(error: unknown) {
-  if (error instanceof Error && error.message.trim().length > 0) {
-    return error.message;
-  }
-
-  if (typeof error === "string" && error.trim().length > 0) {
-    return error;
-  }
-
-  if (typeof error === "object" && error !== null) {
-    try {
-      return JSON.stringify(error);
-    } catch {
-      return String(error);
-    }
-  }
-
-  return "An unknown error occurred.";
-}
-
-async function readJsonOrThrow<T extends Record<string, unknown>>(
-  response: Response
-): Promise<T> {
-  const data = (await response.json().catch(() => null)) as
-    | (T & { error?: unknown })
-    | null;
-
-  if (!response.ok) {
-    const message =
-      typeof data?.error === "string"
-        ? data.error
-        : data?.error !== undefined
-          ? formatUnknownClientError(data.error)
-        : `Request failed with status ${response.status}.`;
-    throw new Error(message);
-  }
-
-  return (data ?? {}) as T;
-}
-
-function AppDialog({
-  request,
-  onClose,
-}: {
-  onClose: () => void;
-  request: AppDialogRequest | null;
-}) {
-  const [inputValue, setInputValue] = useState(
-    request?.kind === "input" ? request.defaultValue ?? "" : ""
-  );
-  const [choiceValue, setChoiceValue] = useState(
-    request?.kind === "choice" ? request.choices[0]?.value ?? "" : ""
-  );
-
-  if (!request) {
-    return null;
-  }
-
-  function resolve(value: boolean | string | null) {
-    if (request.kind === "confirm") {
-      request.resolve(value === true);
-    } else {
-      request.resolve(typeof value === "string" ? value : null);
-    }
-
-    onClose();
-  }
-
-  function onSubmit(event: FormEvent<HTMLFormElement>) {
-    event.preventDefault();
-
-    if (request.kind === "confirm") {
-      resolve(true);
-      return;
-    }
-
-    if (request.kind === "choice") {
-      resolve(choiceValue || null);
-      return;
-    }
-
-    const trimmedValue = inputValue.trim();
-    resolve(trimmedValue.length > 0 ? trimmedValue : null);
-  }
-
-  return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/55 px-4 py-6 backdrop-blur-sm">
-      <form
-        onSubmit={onSubmit}
-        className="w-full max-w-md overflow-hidden rounded-[14px] border border-[var(--tf-border-strong)] bg-[var(--tf-panel)] shadow-2xl"
-      >
-        <div className="border-b border-[var(--tf-border)] px-4 py-3">
-          <h2 className="text-base font-semibold text-[var(--tf-text)]">
-            {request.title}
-          </h2>
-          {request.message ? (
-            <p className="mt-1 text-sm leading-5 text-[var(--tf-text-soft)]">
-              {request.message}
-            </p>
-          ) : null}
-        </div>
-
-        {request.kind === "input" ? (
-          <div className="px-4 py-3">
-            <input
-              autoFocus
-              value={inputValue}
-              onChange={(event) => setInputValue(event.target.value)}
-              placeholder={request.placeholder}
-              className="w-full rounded-lg border border-[var(--tf-border)] bg-[rgba(9,12,18,0.72)] px-3 py-2 text-sm text-[var(--tf-text)] outline-none transition placeholder:text-[var(--tf-text-muted)] focus:border-[var(--tf-border-strong)]"
-            />
-          </div>
-        ) : null}
-
-        {request.kind === "choice" ? (
-          <div className="px-4 py-3">
-            <select
-              autoFocus
-              value={choiceValue}
-              onChange={(event) => setChoiceValue(event.target.value)}
-              className="w-full rounded-lg border border-[var(--tf-border)] bg-[rgba(9,12,18,0.72)] px-3 py-2 text-sm text-[var(--tf-text)] outline-none transition focus:border-[var(--tf-border-strong)]"
-            >
-              {request.choices.map((choice) => (
-                <option key={choice.value} value={choice.value}>
-                  {choice.label}
-                </option>
-              ))}
-            </select>
-          </div>
-        ) : null}
-
-        <div className="flex justify-end gap-2 border-t border-[var(--tf-border)] px-4 py-3">
-          <button
-            type="button"
-            onClick={() => resolve(null)}
-            className="rounded-lg border border-[var(--tf-border)] bg-white/[0.03] px-3 py-1.5 text-xs font-medium text-[var(--tf-text)] transition hover:border-[var(--tf-border-strong)] hover:bg-white/[0.06]"
-          >
-            Cancel
-          </button>
-          <button
-            type="submit"
-            className={`rounded-lg px-3 py-1.5 text-xs font-semibold transition ${
-              request.kind === "confirm" && request.danger
-                ? "border border-[rgba(235,96,91,0.24)] bg-[rgba(235,96,91,0.14)] text-[#ffd2ce] hover:bg-[rgba(235,96,91,0.2)]"
-                : "bg-[var(--tf-accent)] text-[var(--tf-accent-ink)] hover:brightness-105"
-            }`}
-          >
-            {request.kind === "confirm"
-              ? request.confirmLabel ?? "Continue"
-              : request.kind === "input"
-                ? request.confirmLabel ?? "Submit"
-                : "Select"}
-          </button>
-        </div>
-      </form>
-    </div>
-  );
-}
+import { AppDialog } from "@/features/workspace/AppDialog";
+import {
+  buildDirtyOpenFiles,
+  buildRecentWorkspaces,
+  createLoadedSession,
+  formatTimestamp,
+  isAutoCompilePendingState,
+  isEditableFile,
+  isGeneratedFile,
+  normalizeClientPath,
+  pickCompileTarget,
+  pickNextOpenFile,
+  readJsonOrThrow,
+  remapNestedPath,
+} from "@/features/workspace/workspace-client";
+import {
+  AUTO_COMPILE_DEBOUNCE_MS,
+  AUTO_COMPILE_STORAGE_KEY,
+  BIBLIOGRAPHY_WATCH_POLL_MS,
+  DEFAULT_BIBLIOGRAPHY_INDEX,
+  DEFAULT_DOCUMENT_LIFECYCLE_STATE,
+  DEFAULT_FILE,
+  DEFAULT_GIT_STATE,
+  DEFAULT_MOUNTED_PROJECTS_ROOT,
+  DEFAULT_PROJECT_CONFIG,
+  DEFAULT_ZOTERO_SYNC_STATE,
+  EDITABLE_EXTENSIONS,
+  GENERATED_EXTENSIONS,
+  deriveZoteroSyncIssues,
+  parseBibliographyWatch,
+  parseWorkspaceCatalog,
+  readStoredAutoCompilePreference,
+  readStoredRecentWorkspaces,
+  shouldAutoOpenProjectSwitcher,
+  RECENT_WORKSPACES_STORAGE_KEY,
+} from "@/features/workspace/workspace-defaults";
+import { runDocumentLifecycleFlow } from "@/features/workspace/workspace-regression-flows";
+import {
+  WorkspaceContext,
+  type AppDialogRequest,
+  type BibliographyResponse,
+  type CitationInsertRequest,
+  type CommandPaletteMode,
+  type CompileResponse,
+  type CompileState,
+  type DocumentLifecycleSource,
+  type DocumentLifecycleState,
+  type EditorJumpTarget,
+  type EntryListResponse,
+  type FileContentResponse,
+  type FileSession,
+  type GitRepositoryResponse,
+  type MutationResponse,
+  type PreviewJumpTarget,
+  type ProjectConfigState,
+  type SearchResponse,
+  type WorkspaceCatalogResponse,
+  type WorkspaceContextValue,
+  type ZoteroResponse,
+} from "@/features/workspace/workspace-core";
 
 export function WorkspaceProvider({ children }: { children: ReactNode }) {
   const [entries, setEntries] = useState<WorkspaceEntry[]>([]);
@@ -887,6 +95,9 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
   const [compileState, setCompileState] = useState<CompileState>("idle");
   const [compileTarget, setCompileTargetState] = useState(DEFAULT_FILE);
   const [diagnostics, setDiagnostics] = useState<CompileDiagnostic[]>([]);
+  const [documentLifecycle, setDocumentLifecycle] = useState<DocumentLifecycleState>(
+    DEFAULT_DOCUMENT_LIFECYCLE_STATE
+  );
   const [log, setLog] = useState("Compiler log will appear here.");
   const [pdfVersion, setPdfVersion] = useState(0);
   const [previewPdfFile, setPreviewPdfFile] = useState(
@@ -950,42 +161,30 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
   );
 
   const sourceFiles = useMemo(
-    () => files.filter((file) => isEditableFile(file)),
+    () => files.filter((file) => isEditableFile(file, EDITABLE_EXTENSIONS)),
     [files]
   );
 
   const generatedFiles = useMemo(
-    () => files.filter((file) => isGeneratedFile(file)),
+    () => files.filter((file) => isGeneratedFile(file, GENERATED_EXTENSIONS)),
     [files]
   );
 
-  const recentWorkspaces = useMemo(() => {
-    const workspaceMap = new Map(workspaces.map((workspace) => [workspace.path, workspace]));
-
-    return recentWorkspacesState
-      .map((workspace) => workspaceMap.get(workspace.path) ?? workspace)
-      .filter((workspace, index, collection) => {
-        return (
-          workspace.path !== workspacePath &&
-          collection.findIndex((entry) => entry.path === workspace.path) === index
-        );
-      })
-      .slice(0, 6);
-  }, [recentWorkspacesState, workspacePath, workspaces]);
+  const recentWorkspaces = useMemo(
+    () => buildRecentWorkspaces(workspacePath, workspaces, recentWorkspacesState),
+    [recentWorkspacesState, workspacePath, workspaces]
+  );
 
   const dirtyOpenFiles = useMemo(
-    () =>
-      openFiles.filter((filePath) => {
-        const session = fileSessions[filePath];
-        return session?.isLoaded && session.content !== session.savedContent;
-      }),
+    () => buildDirtyOpenFiles(openFiles, fileSessions),
     [fileSessions, openFiles]
   );
-  const isAutoCompilePending =
-    autoCompileEnabled &&
-    compileState !== "running" &&
-    !isSaving &&
-    dirtyOpenFiles.length > 0;
+  const isAutoCompilePending = isAutoCompilePendingState({
+    autoCompileEnabled,
+    compileState,
+    dirtyOpenFiles,
+    isSaving,
+  });
 
   function requestConfirmation(input: {
     confirmLabel?: string;
@@ -1702,20 +901,26 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
       return true;
     }
 
-    const saved = await saveFileSession(activeFile, value);
-
-    if (!saved) {
-      return false;
-    }
-
-    await compileProject();
-    return true;
+    return runCompileLifecycle({
+      activeFileSave: {
+        filePath: activeFile,
+        value,
+      },
+      source: "save",
+    });
   }
 
-  async function saveDirtyOpenFiles() {
+  async function saveDirtyOpenFiles(excludedPaths: string[] = []) {
+    const excludedPathSet = new Set(
+      excludedPaths.map((filePath) => normalizeClientPath(filePath)).filter(Boolean)
+    );
     const dirtyFiles = openFiles.filter((filePath) => {
       const session = fileSessions[filePath];
-      return session?.isLoaded && session.content !== session.savedContent;
+      return (
+        !excludedPathSet.has(filePath) &&
+        session?.isLoaded &&
+        session.content !== session.savedContent
+      );
     });
 
     for (const filePath of dirtyFiles) {
@@ -1728,6 +933,12 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
     }
 
     return true;
+  }
+
+  async function refreshDocumentArtifacts() {
+    await refreshFiles();
+    await refreshBibliographyIndex();
+    await refreshGitRepository();
   }
 
   async function searchWorkspace(query: string) {
@@ -1780,6 +991,7 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
     setOpenFiles([]);
     setFileSessions({});
     setCompileState("idle");
+    setDocumentLifecycle(DEFAULT_DOCUMENT_LIFECYCLE_STATE);
     setCompileTargetState(DEFAULT_FILE);
     setDiagnostics([]);
     setBibliography(DEFAULT_BIBLIOGRAPHY_INDEX);
@@ -2088,6 +1300,18 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
       scope,
       userEmail,
       userName,
+    });
+  }
+
+  function updateDocumentLifecycle(
+    phase: DocumentLifecyclePhase,
+    source: DocumentLifecycleSource | null,
+    label: string
+  ) {
+    setDocumentLifecycle({
+      label,
+      phase,
+      source,
     });
   }
 
@@ -2428,90 +1652,103 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
     }
   }
 
-  async function compileProject() {
-    if (compileState === "running") {
-      return;
-    }
-
-    setCompileState("running");
-    setDiagnostics([]);
-    setLog("Compiling project...");
-
-    const savedAllDirtyFiles = await saveDirtyOpenFiles();
-
-    if (!savedAllDirtyFiles) {
-      setCompileState("error");
-      return;
-    }
-
-    try {
-      const response = await fetch("/api/compile", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ target: compileTarget }),
-      });
-      const data = await readJsonOrThrow<CompileResponse>(response);
-      const ok = data.ok === true;
-      const cancelled = data.cancelled === true;
-      const nextTarget =
-        typeof data.target === "string" && data.target.length > 0
-          ? data.target
-          : compileTarget;
-      const nextPdfFile =
-        typeof data.pdfFile === "string" && data.pdfFile.length > 0
-          ? data.pdfFile
-          : derivePdfPathForTarget(project.config, nextTarget);
-      const nextDiagnostics = Array.isArray(data.diagnostics)
-        ? data.diagnostics.filter(
-            (diagnostic): diagnostic is CompileDiagnostic => {
-              return (
-                typeof diagnostic === "object" &&
-                diagnostic !== null &&
-                (diagnostic.severity === "error" ||
-                  diagnostic.severity === "warning") &&
-                typeof diagnostic.message === "string" &&
-                typeof diagnostic.raw === "string" &&
-                typeof diagnostic.source === "string" &&
-                (typeof diagnostic.path === "string" ||
-                  diagnostic.path === null) &&
-                (typeof diagnostic.line === "number" ||
-                  diagnostic.line === null)
-              );
-            }
-          )
-        : [];
-      const nextLog =
-        typeof data.log === "string" && data.log.length > 0
-          ? data.log
-          : cancelled
-            ? "Compilation cancelled."
-          : ok
-            ? "Compiled successfully."
-            : "Compilation failed.";
-
-      setCompileTargetState(nextTarget);
-      setDiagnostics(nextDiagnostics);
-      setPreviewPdfFile(nextPdfFile);
-      setLog(nextLog);
-      setCompileState(cancelled ? "idle" : ok ? "success" : "error");
-      setPdfVersion(Date.now());
-
-      if (ok) {
-        setLastCompiledAt(new Date().toISOString());
+  async function runCompileLifecycle(input: {
+    source: DocumentLifecycleSource;
+    activeFileSave?: {
+      filePath: string;
+      value: string;
+    };
+  }) {
+    const willSaveOtherDirtyFiles = openFiles.some((filePath) => {
+      if (input.activeFileSave && filePath === input.activeFileSave.filePath) {
+        return false;
       }
 
-      await refreshFiles();
-      await refreshBibliographyIndex();
-      await refreshGitRepository();
-    } catch (error) {
-      setCompileState("error");
-      setDiagnostics([]);
-      setLog(
-        error instanceof Error
-          ? error.message
-          : "An unknown compile error occurred."
-      );
-    }
+      const session = fileSessions[filePath];
+      return session?.isLoaded && session.content !== session.savedContent;
+    });
+
+    const result = await runDocumentLifecycleFlow({
+      activeFileSave: input.activeFileSave,
+      applyCompileResponse: async (data: CompileResponse) => {
+        const ok = data.ok === true;
+        const cancelled = data.cancelled === true;
+        const nextTarget =
+          typeof data.target === "string" && data.target.length > 0
+            ? data.target
+            : compileTarget;
+        const nextPdfFile =
+          typeof data.pdfFile === "string" && data.pdfFile.length > 0
+            ? data.pdfFile
+            : derivePdfPathForTarget(project.config, nextTarget);
+        const nextDiagnostics = Array.isArray(data.diagnostics)
+          ? data.diagnostics.filter(
+              (diagnostic): diagnostic is CompileDiagnostic => {
+                return (
+                  typeof diagnostic === "object" &&
+                  diagnostic !== null &&
+                  (diagnostic.severity === "error" ||
+                    diagnostic.severity === "warning") &&
+                  typeof diagnostic.message === "string" &&
+                  typeof diagnostic.raw === "string" &&
+                  typeof diagnostic.source === "string" &&
+                  (typeof diagnostic.path === "string" ||
+                    diagnostic.path === null) &&
+                  (typeof diagnostic.line === "number" ||
+                    diagnostic.line === null)
+                );
+              }
+            )
+          : [];
+        const nextLog =
+          typeof data.log === "string" && data.log.length > 0
+            ? data.log
+            : cancelled
+              ? "Compilation cancelled."
+              : ok
+                ? "Compiled successfully."
+                : "Compilation failed.";
+
+        setCompileTargetState(nextTarget);
+        setDiagnostics(nextDiagnostics);
+        setPreviewPdfFile(nextPdfFile);
+        setLog(nextLog);
+        setCompileState(cancelled ? "idle" : ok ? "success" : "error");
+        setPdfVersion(Date.now());
+
+        if (ok) {
+          setLastCompiledAt(new Date().toISOString());
+        }
+      },
+      compileState,
+      onCompileStateChange: setCompileState,
+      onDiagnosticsReset: () => setDiagnostics([]),
+      onLifecycleChange: (phase, source, label) =>
+        updateDocumentLifecycle(phase, source, label),
+      onLogChange: setLog,
+      performCompile: async () => {
+        const response = await fetch("/api/compile", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ target: compileTarget }),
+        });
+
+        return readJsonOrThrow<CompileResponse>(response);
+      },
+      refreshArtifacts: refreshDocumentArtifacts,
+      saveDirtyOpenFiles,
+      saveFileSession,
+      source: input.source,
+      willSaveOtherDirtyFiles,
+    });
+
+    return result.ok;
+  }
+
+  async function compileProject() {
+    await runCompileLifecycle({
+      source: "manual-compile",
+    });
   }
 
   async function cancelCompile() {
@@ -2709,7 +1946,9 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
   }
 
   async function retryCompile() {
-    await compileProject();
+    await runCompileLifecycle({
+      source: "retry-compile",
+    });
   }
 
   async function revealSourceInPreview(location: {
@@ -3197,7 +2436,9 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
     })();
   });
   const runAutoCompile = useEffectEvent(() => {
-    void compileProject();
+    void runCompileLifecycle({
+      source: "auto-compile",
+    });
   });
   const pollBibliographyWatch = useEffectEvent(() => {
     void (async () => {
@@ -3298,6 +2539,7 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
     compileTarget,
     compileState,
     content,
+    documentLifecycle,
     diagnostics,
     directories,
     dirtyOpenFiles,
@@ -3425,12 +2667,10 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
   );
 }
 
-export function useWorkspace() {
-  const context = useContext(WorkspaceContext);
-
-  if (!context) {
-    throw new Error("useWorkspace must be used inside a WorkspaceProvider.");
-  }
-
-  return context;
-}
+export { useWorkspace } from "@/features/workspace/workspace-core";
+export type {
+  CompileState,
+  CommandPaletteMode,
+  DocumentLifecycleState,
+  WorkspaceContextValue,
+} from "@/features/workspace/workspace-core";

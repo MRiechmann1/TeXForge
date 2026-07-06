@@ -146,6 +146,18 @@ Steps:
 4. Write contributor docs and architecture docs for frontend, routes, and services.
 5. Set up CI for linting, type-checking, and route-level tests.
 
+### 11. Stabilization Pass
+
+Goal: turn the current feature set into a coherent, reliable alpha before expanding scope further.
+
+Steps:
+
+1. Refactor the save, compile, refresh, and diagnostics pipeline into one explicit document lifecycle shared by editor, preview, bibliography, console, and Git refresh behavior.
+2. Split setup flows from daily work flows across the UI so each major panel defaults to the writing task first and hides secondary configuration behind compact setup sections.
+3. Break the large client workspace state into clearer feature boundaries such as workspace data, editor session state, and shell UI state to reduce coupling and future regressions.
+4. Make persistence rules explicit for project config, panel preferences, Git identity scope, Zotero credentials, and last-opened project behavior so Docker rebuilds and workspace switches stay predictable.
+5. Add high-value regression coverage for the integrated user flows that now define the product, especially save-triggered compile, compile-triggered bibliography refresh, Git identity gating, SyncTeX jumps, and Zotero-to-local bibliography import.
+
 ## Best Next Move
 
 If you want the fastest path from "better-looking demo" to "credible alpha", build these next in order:

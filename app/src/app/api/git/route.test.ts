@@ -172,6 +172,54 @@ describe("git route integration", () => {
     );
   });
 
+  test("blocks commits when git identity is missing", async () => {
+    const workspaceRoot = await createWorkspace({
+      "main.tex": "\\documentclass{article}",
+    });
+    const previousGlobalConfig = process.env.GIT_CONFIG_GLOBAL;
+    process.env.GIT_CONFIG_GLOBAL = `${workspaceRoot}/missing-global.gitconfig`;
+
+    try {
+      execFileSync("git", ["init"], {
+        cwd: workspaceRoot,
+        stdio: "ignore",
+        windowsHide: true,
+      });
+      execFileSync("git", ["add", "main.tex"], {
+        cwd: workspaceRoot,
+        stdio: "ignore",
+        windowsHide: true,
+      });
+
+      setWorkspaceRoot(workspaceRoot);
+      const route = await importRouteModule<GitRouteModule>(
+        new URL("./route.ts", import.meta.url)
+      );
+
+      const response = await route.POST(
+        jsonRequest("POST", "/api/git", {
+          action: "commit",
+          message: "Initial commit",
+        })
+      );
+      const body = (await response.json()) as {
+        code?: string;
+        error?: string;
+        ok?: boolean;
+      };
+
+      expect(response.status).toBe(409);
+      expect(body.ok).toBe(false);
+      expect(body.code).toBe("GIT_IDENTITY_MISSING");
+    } finally {
+      if (previousGlobalConfig === undefined) {
+        delete process.env.GIT_CONFIG_GLOBAL;
+      } else {
+        process.env.GIT_CONFIG_GLOBAL = previousGlobalConfig;
+      }
+    }
+  });
+
   test("returns branch metadata with separate staged and unstaged changes", async () => {
     const workspaceRoot = await createWorkspace({
       "main.tex": "\\documentclass{article}\n\\begin{document}\nHello\n\\end{document}\n",

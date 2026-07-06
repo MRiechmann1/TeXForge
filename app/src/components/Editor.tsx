@@ -4,6 +4,7 @@ import { useEffect, useMemo, useRef, useState, type ComponentProps } from "react
 import MonacoEditor from "@monaco-editor/react";
 import type * as MonacoNamespace from "monaco-editor";
 
+import { WORD_SUGGESTIONS_STORAGE_KEY } from "@/features/workspace/workspace-persistence";
 import { useWorkspace } from "@/features/workspace/WorkspaceProvider";
 import type {
   BibliographyEntry,
@@ -33,8 +34,6 @@ type WorkspaceLabel = {
 type WorkspaceAssistIndex = {
   labels: WorkspaceLabel[];
 };
-
-const WORD_SUGGESTIONS_STORAGE_KEY = "texforge.editor.word-suggestions";
 
 const LATEX_COMMAND_COMPLETIONS: LatexCompletion[] = [
   { label: "\\author", insertText: "\\author{${1:Author Name}}", detail: "Set document author", kind: "command" },
