@@ -172,6 +172,47 @@ Steps:
 6. Add guided conflict awareness to the Git workflow by surfacing diverged state early, warning about stale local work, and introducing a lightweight conflict resolution view for common text-based project files.
 7. Build anchor re-location for review comments so line-linked notes can survive moderate edits by using both line metadata and nearby text excerpts when reopening a project after changes.
 
+### 13. History And Restore
+
+Goal: turn Git commit history into a safe, understandable time-travel workflow for browsing, comparison, and recovery.
+
+Steps:
+
+1. Add a read-only commit browser that lists project history with author, timestamp, and commit message in plain language.
+2. Allow opening a past commit in snapshot mode with file tree browsing, source preview, and clear indicators that the user is not editing the live workspace.
+3. Add compare-against-current and compare-between-commits flows for files and project state, starting with readable text diffs and changed-file summaries.
+4. Add restore-file-from-history with explicit confirmation and a safety snapshot before overwriting the current working copy.
+5. Add restore-project-from-history with strong confirmation language, a safety snapshot, and a clear path back if the restore was not intended.
+6. Add guided history actions such as `Browse past version`, `Restore this file`, and `Restore project snapshot` so non-experts can use history without learning raw Git commands.
+
+### 14. Knowledge Export And LLM Handoff
+
+Goal: make TeXForge useful not only for writing LaTeX, but also for handing content cleanly to LLMs and other downstream tools.
+
+Steps:
+
+1. Add plain-text and Markdown export for the active file so users can quickly copy or download content without LaTeX control syntax getting in the way.
+2. Add project-level Markdown and plain-text export that combines included files in reading order and preserves section structure where possible.
+3. Normalize citations, references, and labels into readable inline placeholders so exported content remains understandable outside the LaTeX toolchain.
+4. Add configurable handling for figures, tables, equations, and code blocks, such as preserving them, replacing them with placeholders, or emitting simplified textual summaries.
+5. Add an `LLM export` mode for a single file with cleaner formatting, prompt-friendly whitespace, and optional metadata blocks such as title, abstract, and bibliography summary.
+6. Add an `LLM export` mode for the whole project that produces a structured bundle, for example overview, chapter order, cleaned content, citation appendix, and optional raw-source appendix.
+7. Add quick actions such as `Copy as Markdown`, `Copy as plain text`, and `Export LLM bundle` in the editor, project tools, and command palette.
+
+### 15. Better Autocomplete And QoL Writing Flow
+
+Goal: make day-to-day writing faster and more forgiving through smarter completion, richer insert flows, and small workflow polish.
+
+Steps:
+
+1. Expand LaTeX autocomplete with command-aware suggestions, snippet completions, and environment templates for common structures such as sections, figures, tables, theorems, and equations.
+2. Add paired environment support with automatic closing blocks and cursor placement for common LaTeX environments.
+3. Add context-aware citation autocomplete inside commands such as `\\cite{...}` using the local bibliography index and Zotero-enriched metadata when available.
+4. Add label and reference autocomplete for commands such as `\\label`, `\\ref`, `\\eqref`, and `\\autoref`, backed by indexed labels across the active project.
+5. Add `.bib`-aware assistance such as entry templates, field suggestions, and duplicate-key prevention while editing bibliography files.
+6. Improve save-and-build QoL with clearer inline status, faster error reveal, and better jump targets from diagnostics, citations, and review items back into source.
+7. Add small writing-flow settings such as toggles for word-based suggestions, snippet behavior, auto-insert helpers, and preferred completion strictness so users can tune the editor without losing simplicity.
+
 ## Best Next Move
 
 If you want the fastest path from "better-looking demo" to "credible alpha", build these next in order:
