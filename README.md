@@ -1,47 +1,80 @@
 # TeXForge
 
-TeXForge is a self-hosted, browser-based LaTeX development environment that aims to combine the editing ergonomics of Overleaf with the workflow power of VS Code.
+![TeXForge README hero](./assets/readme-hero.png)
 
-The current codebase is an early alpha focused on the core local loop:
+TeXForge is a local-first, browser-based LaTeX workbench that combines an Overleaf-like writing flow with Git-aware project management and a self-hosted deployment model.
 
-- Browse project files inside a mounted workspace
-- Edit LaTeX sources in Monaco
-- Compile with `latexmk`
-- Preview the generated PDF in-browser
-- Inspect compiler output without leaving the app
+This repository now contains a usable first alpha for individual researchers, students, and technical writers who want to edit, compile, preview, version, and annotate LaTeX projects without relying on a cloud service.
 
-## Current Shape
+## Current Feature Set
 
-Today the project is strongest as a vertical slice, not yet as a full platform:
+- Multi-project workspace browser with create, import, clone, rename, archive, and delete flows
+- Monaco-based editor with LaTeX syntax highlighting, completions, search, and review markers
+- Structured compilation flow using `latexmk`, diagnostics, auto-compile, and build console output
+- PDF.js preview with zoom, search, page navigation, persisted preview state, and SyncTeX jumps
+- Git-aware workflow with guided sync actions, advanced controls, diffs, identity setup, and history
+- Bibliography indexing with `.bib` validation, citation search, Zotero export support, and optional live Zotero API sync
+- Lightweight review threads stored inside the project under `.texforge/reviews/`
+- ZIP export for the active project and generated PDF download
 
-- The app shell is in place and now presents a clearer product identity
-- The file API can read, write, and list workspace files
-- The compile route runs `latexmk` against `main.tex`
-- The preview route serves the generated PDF
-- Docker Compose already mounts the workspace and starts the app in one command
+## Repository Layout
 
-What is still missing is the deeper workflow layer that makes the product match the vision: Git workflows, bibliography workflows, richer PDF interactions, and a real command surface beyond a thin demo.
+- [app/](./app): Next.js application, API routes, UI, tests, and container image
+- [workspace/](./workspace): local mounted projects root used during development
+- [ROADMAP.md](./ROADMAP.md): implementation roadmap and future work
 
-## Local Development
+The main TeXForge repository now ignores the contents of `workspace/` so local test projects are not committed accidentally.
 
-Run the app with Docker:
+## Quick Start
+
+Run the development stack:
 
 ```bash
-docker compose up
+docker compose up --build
 ```
 
-The web app is exposed on `http://localhost:3000`.
+Open `http://localhost:3000`.
 
-## Product Direction
+The app mounts the local [workspace/](./workspace) directory into the container as `/workspace`.
 
-TeXForge is optimized for individual researchers, students, and technical writers who want:
+## Health And Validation
 
-- Local-first project ownership
-- Browser convenience without cloud lock-in
-- Git as a first-class feature
-- Smooth bibliography management with Zotero and Better BibTeX
-- Fast compile and preview feedback loops
+TeXForge exposes a basic runtime health endpoint at `/api/health`.
 
-## Next Steps
+It verifies:
+
+- the mounted workspace directory is reachable
+- `git` is available
+- `latexmk` is available
+- `biber` is available
+
+## Development Commands
+
+From [app/](./app):
+
+```bash
+npm ci
+npm run lint -- .
+npm test
+npm run build
+```
+
+## Container Modes
+
+The Dockerfile now exposes separate targets:
+
+- `dev`: used by `docker compose up` for live development
+- `prod`: production-oriented image that builds the app and serves it with `next start`
+
+## Notes For First Release
+
+TeXForge is still an alpha. The architecture is in place, but there is still room to improve:
+
+- contributor documentation
+- conflict-resolution UX for collaboration-heavy Git flows
+- broader regression coverage for integrated UI behavior
+- image size and TeX Live dependency trimming
+
+## Roadmap
 
 The implementation roadmap lives in [ROADMAP.md](./ROADMAP.md).

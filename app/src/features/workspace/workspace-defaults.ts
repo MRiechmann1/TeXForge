@@ -132,35 +132,41 @@ export function parseBibliographyWatch(
   value: unknown,
   fallback: BibliographyIndex["watch"]
 ) {
+  const watchValue = value as {
+    availableExportPaths: unknown[];
+    enabled: boolean;
+    exportPaths: unknown[];
+    fingerprint: string;
+    missingExportPaths: unknown[];
+    newestUpdateAt: string | null;
+  };
+
   if (
     typeof value !== "object" ||
     value === null ||
-    typeof (value as Record<string, unknown>).enabled !== "boolean" ||
-    !Array.isArray((value as Record<string, unknown>).exportPaths) ||
-    !Array.isArray((value as Record<string, unknown>).availableExportPaths) ||
-    !Array.isArray((value as Record<string, unknown>).missingExportPaths) ||
-    typeof (value as Record<string, unknown>).fingerprint !== "string" ||
-    !(
-      typeof (value as Record<string, unknown>).newestUpdateAt === "string" ||
-      (value as Record<string, unknown>).newestUpdateAt === null
-    )
+    typeof watchValue.enabled !== "boolean" ||
+    !Array.isArray(watchValue.exportPaths) ||
+    !Array.isArray(watchValue.availableExportPaths) ||
+    !Array.isArray(watchValue.missingExportPaths) ||
+    typeof watchValue.fingerprint !== "string" ||
+    !(typeof watchValue.newestUpdateAt === "string" || watchValue.newestUpdateAt === null)
   ) {
     return fallback;
   }
 
   return {
-    availableExportPaths: (value as Record<string, unknown>).availableExportPaths.filter(
+    availableExportPaths: watchValue.availableExportPaths.filter(
       (entry): entry is string => typeof entry === "string"
     ),
-    enabled: (value as Record<string, unknown>).enabled as boolean,
-    exportPaths: (value as Record<string, unknown>).exportPaths.filter(
+    enabled: watchValue.enabled,
+    exportPaths: watchValue.exportPaths.filter(
       (entry): entry is string => typeof entry === "string"
     ),
-    fingerprint: (value as Record<string, unknown>).fingerprint as string,
-    missingExportPaths: (value as Record<string, unknown>).missingExportPaths.filter(
+    fingerprint: watchValue.fingerprint,
+    missingExportPaths: watchValue.missingExportPaths.filter(
       (entry): entry is string => typeof entry === "string"
     ),
-    newestUpdateAt: (value as Record<string, unknown>).newestUpdateAt as string | null,
+    newestUpdateAt: watchValue.newestUpdateAt,
   };
 }
 

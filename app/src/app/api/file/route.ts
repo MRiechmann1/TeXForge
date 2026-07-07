@@ -58,7 +58,10 @@ async function removeDeletedBibliographyReferences(
   deletedPath: string,
   workspaceRoot: string
 ) {
-  const project = await loadProjectConfig(workspaceRoot);
+  const project = await loadProjectConfig({
+    reconcileBibliographySources: false,
+    workspaceRoot,
+  });
 
   if (!project.exists) {
     return;
@@ -99,7 +102,10 @@ async function remapBibliographyReferences(
   toPath: string,
   workspaceRoot: string
 ) {
-  const project = await loadProjectConfig(workspaceRoot);
+  const project = await loadProjectConfig({
+    reconcileBibliographySources: false,
+    workspaceRoot,
+  });
 
   if (!project.exists) {
     return;

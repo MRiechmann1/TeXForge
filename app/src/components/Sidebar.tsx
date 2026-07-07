@@ -406,7 +406,7 @@ async function collectDroppedImportEntries(dataTransfer: DataTransfer) {
 
       return entryGetter.webkitGetAsEntry?.() ?? null;
     })
-    .filter((entry): entry is FileSystemEntryLike => entry !== null);
+    .filter((entry) => entry !== null);
 
   if (itemEntries.length === 0) {
     return fileListToImportEntries(dataTransfer.files);
@@ -713,7 +713,7 @@ function createCitationSearchText(entry: BibliographyEntry) {
         .join(" ")
     ),
   ]
-    .filter((value): value is string | number => value !== null && value !== undefined)
+    .filter((value): value is string => typeof value === "string")
     .join(" ")
     .toLowerCase();
 }
@@ -2183,7 +2183,7 @@ export default function Sidebar() {
     }
 
     const attachmentSummary = [
-      attachment.label ?? (attachment.kind === "url" ? "Attachment URL" : "Attachment"),
+      attachment.label ?? "Attachment",
       attachment.target,
       attachment.mimeType ? `Type: ${attachment.mimeType}` : null,
     ]
@@ -2484,7 +2484,9 @@ export default function Sidebar() {
 
         return data?.content ?? "";
       },
-      refreshBibliographyIndex,
+      refreshBibliographyIndex: async () => {
+        await refreshBibliographyIndex();
+      },
       requestChoice: ({ choices, message, title }) =>
         requestChoice<string>({ choices, message, title }),
       requestConfirmation,
@@ -4095,7 +4097,7 @@ export default function Sidebar() {
               </button>
               <button
                 type="button"
-                onClick={startSourceReviewComposer}
+                onClick={() => startSourceReviewComposer()}
                 className="rounded-full border border-[rgba(132,184,255,0.22)] bg-[rgba(132,184,255,0.08)] px-2.5 py-0.5 text-[9px] font-medium uppercase tracking-[0.14em] text-[#b7d6ff] transition hover:bg-[rgba(132,184,255,0.14)]"
               >
                 New file note

@@ -184,26 +184,6 @@ If you want the fastest path from "better-looking demo" to "credible alpha", bui
 
 ## Far future plans
 
-1. Multi Collaboration
-2. Review/Comments
-3. Source download
-4. Export as md
-5. load from git repo (online) -> test
-6. Auto complete and highlight latex syntax
-7. Git name etc saved?
-
-Check for proper conflict handling
-
-Notes one the changes:
-Git:
--> Guided to not guided mode 
-    -> looks like it simply vanishes, i think either the advanced option should replace the guided view, or at least the important buttons should take their place (commit, push/pull etc.)
--> advanced git view -> i think it woulod be better if the branch view/selection ist at the top of this view. That feel more natural
--> Some loading indication
--> Feature for History. seeing the history?
-
-Review:
--> should resolved comments be highlighted in the text?
--> edit the replys: maybe also open the editing by double click to allow editing reply (double click them)
--> to many buttons on the individual comment panels , some icons?
-
+1. Export as md
+2. load from git repo (online) -> test
+3. Check for supporting in merge conflict handling

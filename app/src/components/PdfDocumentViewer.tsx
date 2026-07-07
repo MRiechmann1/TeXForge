@@ -7,6 +7,7 @@ import { PDF_PREVIEW_STATE_STORAGE_KEY } from "@/features/workspace/workspace-pe
 
 type PdfJsModule = typeof import("pdfjs-dist/legacy/build/pdf.mjs");
 type PdfTextLayer = InstanceType<PdfJsModule["TextLayer"]>;
+type PdfLoadingTask = ReturnType<PdfJsModule["getDocument"]>;
 
 type PdfDocumentViewerProps = {
   clearPreviewJumpTarget: () => void;
@@ -218,8 +219,8 @@ export default function PdfDocumentViewer({
         canvas: HTMLCanvasElement;
         shell: HTMLElement;
         viewport: {
-          convertToPdfPoint: (x: number, y: number) => [number, number];
-          convertToViewportPoint: (x: number, y: number) => [number, number];
+          convertToPdfPoint: (x: number, y: number) => number[];
+          convertToViewportPoint: (x: number, y: number) => number[];
         };
       }
     >
@@ -320,16 +321,19 @@ export default function PdfDocumentViewer({
       return;
     }
 
+    const activeViewport = viewport;
+
     function syncCurrentPage() {
       const pageElements = Array.from(
-        viewport.querySelectorAll<HTMLElement>("[data-page-number]")
+        activeViewport.querySelectorAll<HTMLElement>("[data-page-number]")
       );
 
       if (pageElements.length === 0) {
         return;
       }
 
-      const viewportCenter = viewport.scrollTop + viewport.clientHeight / 2;
+      const viewportCenter =
+        activeViewport.scrollTop + activeViewport.clientHeight / 2;
       let nearestPage = currentPageRef.current;
       let nearestDistance = Number.POSITIVE_INFINITY;
 
@@ -358,9 +362,9 @@ export default function PdfDocumentViewer({
     }
 
     syncCurrentPage();
-    viewport.addEventListener("scroll", syncCurrentPage, { passive: true });
+    activeViewport.addEventListener("scroll", syncCurrentPage, { passive: true });
 
-    return () => viewport.removeEventListener("scroll", syncCurrentPage);
+    return () => activeViewport.removeEventListener("scroll", syncCurrentPage);
   }, [viewerState.kind]);
 
   useEffect(() => {
@@ -473,7 +477,7 @@ export default function PdfDocumentViewer({
     }
 
     let disposed = false;
-    let loadingTask: { destroy: () => Promise<void> } | null = null;
+    let loadingTask: PdfLoadingTask | null = null;
     const renderTasks: Array<{ cancel: () => void; promise: Promise<unknown> }> = [];
     const textLayerTasks: PdfTextLayer[] = [];
 
@@ -553,7 +557,9 @@ export default function PdfDocumentViewer({
 
           const textContent = await page.getTextContent();
           const pageText = textContent.items
-            .map((item) => ("str" in item ? item.str : ""))
+            .map((item) =>
+              "str" in item && typeof item.str === "string" ? item.str : ""
+            )
             .join(" ")
             .replace(/\s+/g, " ")
             .trim();
@@ -643,6 +649,7 @@ export default function PdfDocumentViewer({
           pageShell.addEventListener("dblclick", triggerPreviewJump);
 
           const renderTask = page.render({
+            canvas,
             canvasContext,
             transform:
               outputScale === 1 ? undefined : [outputScale, 0, 0, outputScale, 0, 0],

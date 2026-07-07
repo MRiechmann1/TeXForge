@@ -28,17 +28,29 @@ type PartialConfig = {
   schemaVersion?: unknown;
 };
 
+type LoadProjectConfigOptions = {
+  reconcileBibliographySources?: boolean;
+  workspaceRoot?: string;
+};
+
 export async function loadProjectConfig(
-  workspaceRoot = WORKSPACE_ROOT
+  options: LoadProjectConfigOptions | string = WORKSPACE_ROOT
 ): Promise<ProjectConfigResponse> {
+  const normalizedOptions =
+    typeof options === "string"
+      ? { workspaceRoot: options }
+      : options;
+  const workspaceRoot = normalizedOptions.workspaceRoot ?? WORKSPACE_ROOT;
+  const reconcileBibliographySources =
+    normalizedOptions.reconcileBibliographySources ?? true;
   const configFilePath = path.join(workspaceRoot, TEXFORGE_CONFIG_PATH);
 
   try {
     const rawConfig = await readFile(configFilePath, "utf8");
-    const parsedConfig = await reconcileProjectConfigBibliographySources(
-      parseProjectConfig(rawConfig),
-      workspaceRoot
-    );
+    const baseConfig = parseProjectConfig(rawConfig);
+    const parsedConfig = reconcileBibliographySources
+      ? await reconcileProjectConfigBibliographySources(baseConfig, workspaceRoot)
+      : baseConfig;
 
     return {
       config: parsedConfig,

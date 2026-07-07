@@ -113,7 +113,7 @@ describe("synctex service", () => {
 
   test("throws a not-found route error when no synctex record exists", () => {
     expect(() => parseFirstSyncTeXRecord("SyncTeX Warning: No tag for main.tex")).toThrowError(
-      expect.objectContaining<RouteError>({
+      expect.objectContaining({
         code: "SYNCTEX_NOT_FOUND",
         status: 404,
       })

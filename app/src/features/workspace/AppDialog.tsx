@@ -22,11 +22,13 @@ export function AppDialog({
     return null;
   }
 
+  const activeRequest = request;
+
   function resolve(value: boolean | string | null) {
-    if (request.kind === "confirm") {
-      request.resolve(value === true);
+    if (activeRequest.kind === "confirm") {
+      activeRequest.resolve(value === true);
     } else {
-      request.resolve(typeof value === "string" ? value : null);
+      activeRequest.resolve(typeof value === "string" ? value : null);
     }
 
     onClose();
@@ -35,12 +37,12 @@ export function AppDialog({
   function onSubmit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
 
-    if (request.kind === "confirm") {
+    if (activeRequest.kind === "confirm") {
       resolve(true);
       return;
     }
 
-    if (request.kind === "choice") {
+    if (activeRequest.kind === "choice") {
       resolve(choiceValue || null);
       return;
     }
@@ -57,28 +59,28 @@ export function AppDialog({
       >
         <div className="border-b border-[var(--tf-border)] px-4 py-3">
           <h2 className="text-base font-semibold text-[var(--tf-text)]">
-            {request.title}
+            {activeRequest.title}
           </h2>
-          {request.message ? (
+          {activeRequest.message ? (
             <p className="mt-1 text-sm leading-5 text-[var(--tf-text-soft)]">
-              {request.message}
+              {activeRequest.message}
             </p>
           ) : null}
         </div>
 
-        {request.kind === "input" ? (
+        {activeRequest.kind === "input" ? (
           <div className="px-4 py-3">
             <input
               autoFocus
               value={inputValue}
               onChange={(event) => setInputValue(event.target.value)}
-              placeholder={request.placeholder}
+              placeholder={activeRequest.placeholder}
               className="w-full rounded-lg border border-[var(--tf-border)] bg-[rgba(9,12,18,0.72)] px-3 py-2 text-sm text-[var(--tf-text)] outline-none transition placeholder:text-[var(--tf-text-muted)] focus:border-[var(--tf-border-strong)]"
             />
           </div>
         ) : null}
 
-        {request.kind === "choice" ? (
+        {activeRequest.kind === "choice" ? (
           <div className="px-4 py-3">
             <select
               autoFocus
@@ -86,7 +88,7 @@ export function AppDialog({
               onChange={(event) => setChoiceValue(event.target.value)}
               className="w-full rounded-lg border border-[var(--tf-border)] bg-[rgba(9,12,18,0.72)] px-3 py-2 text-sm text-[var(--tf-text)] outline-none transition focus:border-[var(--tf-border-strong)]"
             >
-              {request.choices.map((choice) => (
+              {activeRequest.choices.map((choice) => (
                 <option key={choice.value} value={choice.value}>
                   {choice.label}
                 </option>
@@ -106,15 +108,15 @@ export function AppDialog({
           <button
             type="submit"
             className={`rounded-lg px-3 py-1.5 text-xs font-semibold transition ${
-              request.kind === "confirm" && request.danger
+              activeRequest.kind === "confirm" && activeRequest.danger
                 ? "border border-[rgba(235,96,91,0.24)] bg-[rgba(235,96,91,0.14)] text-[#ffd2ce] hover:bg-[rgba(235,96,91,0.2)]"
                 : "bg-[var(--tf-accent)] text-[var(--tf-accent-ink)] hover:brightness-105"
             }`}
           >
-            {request.kind === "confirm"
-              ? request.confirmLabel ?? "Continue"
-              : request.kind === "input"
-                ? request.confirmLabel ?? "Submit"
+            {activeRequest.kind === "confirm"
+              ? activeRequest.confirmLabel ?? "Continue"
+              : activeRequest.kind === "input"
+                ? activeRequest.confirmLabel ?? "Submit"
                 : "Select"}
           </button>
         </div>

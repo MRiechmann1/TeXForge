@@ -8,10 +8,8 @@ import type { ZoteroRemoteItem } from "@/lib/workspace/types";
 
 const ITEM: ZoteroRemoteItem = {
   abstractNote: "A classic paper.",
-  attachments: [],
   authors: ["Donald Knuth"],
   citationKey: "knuth1984",
-  collections: [],
   containerTitle: "The Computer Journal",
   date: "1984",
   doi: "10.1093/comjnl/27.2.97",

@@ -11,10 +11,26 @@ import {
 
 import {
   derivePdfPathForTarget,
+  type ProjectConfigResponse,
   type TexforgeZoteroConfig,
 } from "@/lib/project/config";
 import type {
+  BibliographyIndex,
+  CompileDiagnostic,
   GitDiffScope,
+  GitFileDiff,
+  GitRepositoryState,
+  MountedProjectsRoot,
+  WorkspaceCatalog,
+  WorkspaceDirectory,
+  WorkspaceEntry,
+  WorkspaceFile,
+  WorkspaceProject,
+  WorkspaceProjectCreateTemplate,
+  ZoteroRemoteCollection,
+  ZoteroRemoteItem,
+  ZoteroRemoteLibrary,
+  ZoteroSyncState,
 } from "@/lib/workspace/types";
 import { AppDialog } from "@/features/workspace/AppDialog";
 import {
@@ -62,6 +78,7 @@ import {
   type CompileState,
   type DocumentLifecycleSource,
   type DocumentLifecycleState,
+  type DocumentLifecyclePhase,
   type EditorJumpTarget,
   type EntryListResponse,
   type FileContentResponse,
@@ -993,7 +1010,7 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
         action: "write",
         content: JSON.stringify(
           {
-            schemaVersion: 3,
+            schemaVersion: 4,
             threads: nextThreads,
           } satisfies StoredReviewThreads,
           null,

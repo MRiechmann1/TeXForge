@@ -384,11 +384,11 @@ export async function pushGitRepository(options: {
   workspaceRoot: string;
 }) {
   const gitState = await ensureGitRepositoryAvailable(options);
-  const currentBranch =
-    gitState.currentBranch &&
-    gitState.branches.find(
-      (branch) => !branch.remote && branch.name === gitState.currentBranch
-    );
+  const currentBranch = gitState.currentBranch
+    ? gitState.branches.find(
+        (branch) => !branch.remote && branch.name === gitState.currentBranch
+      ) ?? null
+    : null;
   const hasUpstream = !!currentBranch?.upstream;
 
   await runGitCommandOrThrow(

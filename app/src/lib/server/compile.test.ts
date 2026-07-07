@@ -174,7 +174,7 @@ describe("compile service", () => {
       );
     });
 
-    await expect(promise).rejects.toMatchObject<RouteError>({
+    await expect(promise).rejects.toMatchObject({
       code: "LATEXMK_NOT_FOUND",
       status: 500,
     });

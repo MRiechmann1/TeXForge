@@ -201,6 +201,12 @@ describe("bibliography route integration", () => {
         files: Array<{ path: string }>;
         totalEntries: number;
         totalFiles: number;
+        watch: {
+          availableExportPaths: string[];
+          enabled: boolean;
+          exportPaths: string[];
+          fingerprint: string;
+        };
       };
       ok: boolean;
     };
