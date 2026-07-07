@@ -30,6 +30,7 @@ export default function PdfViewer() {
 
   const previewDocumentId = `${workspacePath || "__root__"}:${compileTarget}:${previewPdfFile}`;
   const pdfUrl = `/api/pdf?v=${pdfVersion}&workspace=${encodeURIComponent(workspacePath)}&target=${encodeURIComponent(compileTarget)}&path=${encodeURIComponent(previewPdfFile)}`;
+  const hasPreviewTarget = compileTarget.length > 0 && previewPdfFile.length > 0;
 
   return (
     <section className="flex h-full flex-col overflow-hidden rounded-[14px] border border-[var(--tf-border)] bg-[var(--tf-panel)] shadow-[inset_0_1px_0_rgba(255,255,255,0.03)]">
@@ -37,7 +38,7 @@ export default function PdfViewer() {
         <div className="flex flex-wrap items-center justify-between gap-1.5">
           <div className="min-w-0 flex-1">
             <div className="max-w-full rounded-lg border border-[var(--tf-border)] bg-[rgba(9,12,18,0.72)] px-2 py-1 text-[12px] font-medium text-[var(--tf-text)]">
-              <span className="truncate">{compileTarget}</span>
+              <span className="truncate">{compileTarget || "No project open"}</span>
             </div>
           </div>
 
@@ -57,7 +58,11 @@ export default function PdfViewer() {
 
         <div className="mt-1.5 flex min-w-0 flex-wrap items-center gap-1 text-[9px] uppercase tracking-[0.12em] text-[var(--tf-text-muted)]">
           <span>{documentLifecycle.label}</span>
-          <span className="truncate">{previewPdfFile}</span>
+          {previewPdfFile ? (
+            <span className="truncate">{previewPdfFile}</span>
+          ) : (
+            <span className="truncate">Open or create a project to preview a PDF.</span>
+          )}
         </div>
 
         {isBuildControlsOpen ? (
@@ -71,8 +76,12 @@ export default function PdfViewer() {
                   id="compile-target"
                   value={compileTarget}
                   onChange={(event) => setCompileTarget(event.target.value)}
+                  disabled={project.compileTargets.length === 0}
                   className="w-full rounded-lg border border-[var(--tf-border)] bg-[rgba(9,12,18,0.72)] px-2 py-1 text-[12px] font-medium text-[var(--tf-text)] outline-none transition hover:border-[var(--tf-border-strong)]"
                 >
+                  {project.compileTargets.length === 0 ? (
+                    <option value="">No compile targets available</option>
+                  ) : null}
                   {project.compileTargets.map((target) => (
                     <option key={target} value={target}>
                       {target}
@@ -103,15 +112,29 @@ export default function PdfViewer() {
 
       <div className="min-h-0 flex-1">
         <div className="h-full overflow-hidden bg-white">
-          <PdfDocumentViewer
-            clearPreviewJumpTarget={clearPreviewJumpTarget}
-            documentId={previewDocumentId}
-            key={previewDocumentId}
-            missingLabel="PDF output is not available yet. Run a build to populate the preview."
-            onPreviewClick={revealPreviewPositionInSource}
-            previewJumpTarget={previewJumpTarget}
-            pdfUrl={pdfUrl}
-          />
+          {hasPreviewTarget ? (
+            <PdfDocumentViewer
+              clearPreviewJumpTarget={clearPreviewJumpTarget}
+              documentId={previewDocumentId}
+              key={previewDocumentId}
+              missingLabel="PDF output is not available yet. Run a build to populate the preview."
+              onPreviewClick={revealPreviewPositionInSource}
+              previewJumpTarget={previewJumpTarget}
+              pdfUrl={pdfUrl}
+            />
+          ) : (
+            <div className="flex h-full items-center justify-center px-6 text-center">
+              <div className="max-w-sm">
+                <div className="text-xs uppercase tracking-[0.22em] text-[#7b8796]">
+                  No PDF preview
+                </div>
+                <p className="mt-3 text-sm leading-6 text-[#5f6977]">
+                  Create, import, or open a project first. Once a compile target is
+                  available, the PDF preview will appear here.
+                </p>
+              </div>
+            </div>
+          )}
         </div>
       </div>
     </section>

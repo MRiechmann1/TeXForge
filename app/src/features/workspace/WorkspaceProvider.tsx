@@ -37,7 +37,6 @@ import {
   BIBLIOGRAPHY_WATCH_POLL_MS,
   DEFAULT_BIBLIOGRAPHY_INDEX,
   DEFAULT_DOCUMENT_LIFECYCLE_STATE,
-  DEFAULT_FILE,
   DEFAULT_GIT_STATE,
   DEFAULT_MOUNTED_PROJECTS_ROOT,
   DEFAULT_PROJECT_CONFIG,
@@ -523,15 +522,15 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
     WorkspaceProject[]
   >([]);
   const [autoCompileEnabled, setAutoCompileEnabledState] = useState(false);
-  const [activeFile, setActiveFile] = useState(DEFAULT_FILE);
-  const [openFiles, setOpenFiles] = useState<string[]>([DEFAULT_FILE]);
+  const [activeFile, setActiveFile] = useState("");
+  const [openFiles, setOpenFiles] = useState<string[]>([]);
   const [fileSessions, setFileSessions] = useState<Record<string, FileSession>>(
     {}
   );
   const [loadingFilePath, setLoadingFilePath] = useState<string | null>(null);
   const [isSaving, setIsSaving] = useState(false);
   const [compileState, setCompileState] = useState<CompileState>("idle");
-  const [compileTarget, setCompileTargetState] = useState(DEFAULT_FILE);
+  const [compileTarget, setCompileTargetState] = useState("");
   const [diagnostics, setDiagnostics] = useState<CompileDiagnostic[]>([]);
   const [documentLifecycle, setDocumentLifecycle] = useState<DocumentLifecycleState>(
     DEFAULT_DOCUMENT_LIFECYCLE_STATE
@@ -577,6 +576,7 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
   const [gitPendingAction, setGitPendingAction] = useState<string | null>(null);
   const [highlightedReviewThreadId, setHighlightedReviewThreadId] =
     useState<string | null>(null);
+  const [isDocumentVisible, setIsDocumentVisible] = useState(true);
   const [editorJumpTarget, setEditorJumpTarget] =
     useState<EditorJumpTarget | null>(null);
   const [isCompactLayout, setIsCompactLayout] = useState(false);
@@ -1333,21 +1333,28 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
         compileTargets:
           discoveredCompileTargets.length > 0
             ? discoveredCompileTargets
-            : [data.config.mainFile],
+            : data.exists
+              ? [data.config.mainFile]
+              : [],
         config: data.config,
         configPath: data.configPath,
         exists: data.exists,
       };
-      const nextCompileTarget = pickCompileTarget(
-        nextProject.compileTargets,
-        compileTarget,
-        nextProject.config.mainFile
-      );
+      const nextCompileTarget =
+        nextProject.compileTargets.length > 0
+          ? pickCompileTarget(
+              nextProject.compileTargets,
+              compileTarget,
+              nextProject.config.mainFile
+            )
+          : "";
 
       setProject(nextProject);
       setCompileTargetState(nextCompileTarget);
       setPreviewPdfFile(
-        derivePdfPathForTarget(nextProject.config, nextCompileTarget)
+        nextCompileTarget
+          ? derivePdfPathForTarget(nextProject.config, nextCompileTarget)
+          : ""
       );
       setZotero(DEFAULT_ZOTERO_SYNC_STATE);
       await refreshBibliographyIndex();
@@ -1832,7 +1839,7 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
     setFileSessions({});
     setCompileState("idle");
     setDocumentLifecycle(DEFAULT_DOCUMENT_LIFECYCLE_STATE);
-    setCompileTargetState(DEFAULT_FILE);
+    setCompileTargetState("");
     setDiagnostics([]);
     setBibliography(DEFAULT_BIBLIOGRAPHY_INDEX);
     setZotero(DEFAULT_ZOTERO_SYNC_STATE);
@@ -1850,7 +1857,7 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
     setLog("Compiler log will appear here.");
     setLastCompiledAt(null);
     setPdfVersion(Date.now());
-    setPreviewPdfFile(DEFAULT_PROJECT_CONFIG.config.build.pdfFile);
+    setPreviewPdfFile("");
     setPreviewJumpTarget(null);
   }
 
@@ -2908,6 +2915,11 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
 
   function setCompileTarget(target: string) {
     const normalizedTarget = normalizeClientPath(target);
+    if (project.compileTargets.length === 0) {
+      setCompileTargetState("");
+      setPreviewPdfFile("");
+      return;
+    }
     const nextTarget = pickCompileTarget(
       project.compileTargets,
       normalizedTarget,
@@ -3349,6 +3361,19 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
   }, []);
 
   useEffect(() => {
+    const syncVisibility = () => {
+      setIsDocumentVisible(document.visibilityState === "visible");
+    };
+
+    syncVisibility();
+    document.addEventListener("visibilitychange", syncVisibility);
+
+    return () => {
+      document.removeEventListener("visibilitychange", syncVisibility);
+    };
+  }, []);
+
+  useEffect(() => {
     if (!isAutoCompilePending) {
       return;
     }
@@ -3367,7 +3392,11 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
   ]);
 
   useEffect(() => {
-    if (!bibliography.watch.enabled) {
+    if (
+      !bibliography.watch.enabled ||
+      bibliography.watch.exportPaths.length === 0 ||
+      !isDocumentVisible
+    ) {
       return;
     }
 
@@ -3379,7 +3408,11 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
     return () => {
       window.clearInterval(intervalId);
     };
-  }, [bibliography.watch.enabled]);
+  }, [
+    bibliography.watch.enabled,
+    bibliography.watch.exportPaths.length,
+    isDocumentVisible,
+  ]);
 
   const value: WorkspaceContextValue = {
     activeFile,

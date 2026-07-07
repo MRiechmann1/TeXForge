@@ -42,8 +42,8 @@ export const GENERATED_EXTENSIONS = new Set([
 ]);
 
 export const AUTO_COMPILE_DEBOUNCE_MS = 1200;
-export const BIBLIOGRAPHY_WATCH_POLL_MS = 5000;
-export const DEFAULT_FILE = "main.tex";
+export const BIBLIOGRAPHY_WATCH_POLL_MS = 15000;
+export const DEFAULT_FILE = "";
 export { AUTO_COMPILE_STORAGE_KEY, RECENT_WORKSPACES_STORAGE_KEY };
 
 export const DEFAULT_PROJECT_CONFIG: ProjectConfigState = {
@@ -63,11 +63,11 @@ export const DEFAULT_PROJECT_CONFIG: ProjectConfigState = {
       pdfFile: "main.pdf",
       timeoutMs: 30000,
     },
-    mainFile: DEFAULT_FILE,
+    mainFile: "main.tex",
     projectName: "TeXForge Project",
     schemaVersion: 1,
   },
-  compileTargets: [DEFAULT_FILE],
+  compileTargets: [],
   configPath: "texforge.json",
   exists: false,
 };

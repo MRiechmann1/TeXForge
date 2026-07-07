@@ -21,8 +21,18 @@ export default function Topbar() {
       saveActiveFile,
     },
   } = useWorkspace();
+  const hasActiveProject = workspacePath.length > 0 || project.exists;
+  const headerSummary = hasActiveProject
+    ? `${project.config.projectName} / ${workspacePath || "workspace root"}${
+        compileTarget ? ` / ${compileTarget}` : ""
+      }`
+    : "No project open. Create, import, or clone a project to get started.";
 
   async function openExportFlow() {
+    if (!hasActiveProject || !compileTarget) {
+      return;
+    }
+
     const exportChoice = await requestChoice<"pdf" | "project-build" | "project-source">({
       choices: [
         {
@@ -79,7 +89,7 @@ export default function Topbar() {
               </span>
             </div>
             <div className="mt-0.5 truncate text-xs text-[var(--tf-text-muted)]">
-              {project.config.projectName} / {workspacePath || "workspace root"} / {compileTarget}
+              {headerSummary}
             </div>
           </div>
         </div>
@@ -99,10 +109,11 @@ export default function Topbar() {
             onClick={() =>
               void (compileState === "running" ? cancelCompile() : compileProject())
             }
+            disabled={compileState !== "running" && compileTarget.length === 0}
             className={`rounded-lg px-3.5 py-1 text-xs font-semibold transition ${
               compileState === "running"
                 ? "border border-[rgba(235,96,91,0.24)] bg-[rgba(235,96,91,0.14)] text-[#ffd2ce] hover:bg-[rgba(235,96,91,0.2)]"
-                : "bg-[var(--tf-accent)] text-[var(--tf-accent-ink)] hover:brightness-105"
+                : "bg-[var(--tf-accent)] text-[var(--tf-accent-ink)] hover:brightness-105 disabled:cursor-default disabled:opacity-45"
             }`}
           >
             {compileState === "running" ? "Cancel" : "Compile PDF"}
@@ -119,7 +130,8 @@ export default function Topbar() {
           <button
             type="button"
             onClick={() => void openExportFlow()}
-            className="rounded-lg border border-[var(--tf-border)] bg-white/[0.03] px-3 py-1 text-xs font-medium text-[var(--tf-text)] transition hover:border-[var(--tf-border-strong)] hover:bg-white/[0.06]"
+            disabled={!hasActiveProject}
+            className="rounded-lg border border-[var(--tf-border)] bg-white/[0.03] px-3 py-1 text-xs font-medium text-[var(--tf-text)] transition hover:border-[var(--tf-border-strong)] hover:bg-white/[0.06] disabled:cursor-default disabled:opacity-60"
           >
             Export
           </button>
