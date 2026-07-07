@@ -32,6 +32,7 @@ import {
   SIDEBAR_TAB_STORAGE_KEY,
 } from "@/features/workspace/workspace-persistence";
 import type {
+  ReviewThreadRange,
   ReviewThread,
 } from "@/features/workspace/workspace-core";
 import {
@@ -120,6 +121,74 @@ function formatReviewTimestamp(value: string) {
     minute: "2-digit",
     month: "short",
   }).format(new Date(value));
+}
+
+function formatReviewRangeValue(
+  range: ReviewThreadRange | null | undefined,
+  fallbackLine: number | null | undefined
+) {
+  if (range) {
+    return `${range.startLine}:${range.startColumn}-${range.endLine}:${range.endColumn}`;
+  }
+
+  return typeof fallbackLine === "number" ? String(fallbackLine) : "1";
+}
+
+function parseReviewRangeInput(value: string): {
+  line: number | null;
+  range: ReviewThreadRange | null;
+} | null {
+  const trimmed = value.trim();
+
+  if (!trimmed) {
+    return null;
+  }
+
+  const singleLineMatch = trimmed.match(/^(\d+)$/);
+
+  if (singleLineMatch) {
+    return {
+      line: Math.max(1, Number.parseInt(singleLineMatch[1], 10)),
+      range: null,
+    };
+  }
+
+  const singlePointMatch = trimmed.match(/^(\d+):(\d+)$/);
+
+  if (singlePointMatch) {
+    const line = Math.max(1, Number.parseInt(singlePointMatch[1], 10));
+    const column = Math.max(1, Number.parseInt(singlePointMatch[2], 10));
+    return {
+      line,
+      range: {
+        endColumn: column + 1,
+        endLine: line,
+        startColumn: column,
+        startLine: line,
+      },
+    };
+  }
+
+  const rangeMatch = trimmed.match(/^(\d+):(\d+)-(\d+):(\d+)$/);
+
+  if (!rangeMatch) {
+    return null;
+  }
+
+  const startLine = Math.max(1, Number.parseInt(rangeMatch[1], 10));
+  const startColumn = Math.max(1, Number.parseInt(rangeMatch[2], 10));
+  const endLine = Math.max(startLine, Number.parseInt(rangeMatch[3], 10));
+  const endColumn = Math.max(1, Number.parseInt(rangeMatch[4], 10));
+
+  return {
+    line: startLine,
+    range: {
+      endColumn,
+      endLine,
+      startColumn,
+      startLine,
+    },
+  };
 }
 
 function getNextReviewStatus(status: ReviewThread["status"]): ReviewThread["status"] {
@@ -1130,7 +1199,7 @@ export default function Sidebar() {
   const [reviewDraftTitle, setReviewDraftTitle] = useState("");
   const [reviewDraftBody, setReviewDraftBody] = useState("");
   const [reviewDraftPath, setReviewDraftPath] = useState("");
-  const [reviewDraftLine, setReviewDraftLine] = useState("1");
+  const [reviewDraftRange, setReviewDraftRange] = useState("1");
   const [editingReviewThreadId, setEditingReviewThreadId] = useState<string | null>(null);
   const [replyDraftThreadId, setReplyDraftThreadId] = useState<string | null>(null);
   const [replyDraftBody, setReplyDraftBody] = useState("");
@@ -1233,7 +1302,12 @@ export default function Sidebar() {
   }, [highlightedReviewThreadId, workspaceStorageKey]);
 
   const handleStartSourceReviewComposerEvent = useEffectEvent(
-    (detail?: { line?: number; path?: string; title?: string }) => {
+    (detail?: {
+      line?: number;
+      path?: string;
+      range?: ReviewThreadRange | null;
+      title?: string;
+    }) => {
       setActiveTabMap((currentValue) => ({
         ...currentValue,
         [workspaceStorageKey]: "review",
@@ -1249,6 +1323,7 @@ export default function Sidebar() {
       const customEvent = event as CustomEvent<{
         line?: number;
         path?: string;
+        range?: ReviewThreadRange | null;
         title?: string;
       }>;
       handleStartSourceReviewComposerEvent(customEvent.detail);
@@ -1556,10 +1631,15 @@ export default function Sidebar() {
     setReviewDraftTitle("General review note");
     setReviewDraftBody("");
     setReviewDraftPath("");
-    setReviewDraftLine("1");
+    setReviewDraftRange("1");
   }
 
-  function startSourceReviewComposer(input?: { line?: number; path?: string; title?: string }) {
+  function startSourceReviewComposer(input?: {
+    line?: number;
+    path?: string;
+    range?: ReviewThreadRange | null;
+    title?: string;
+  }) {
     const defaultSourcePath =
       (input?.path && sourceFiles.some((file) => file.path === input.path)
         ? input.path
@@ -1574,7 +1654,9 @@ export default function Sidebar() {
     setReviewDraftTitle(input?.title ?? "Source review note");
     setReviewDraftBody("");
     setReviewDraftPath(defaultSourcePath);
-    setReviewDraftLine(String(input?.line ?? 1));
+    setReviewDraftRange(
+      formatReviewRangeValue(input?.range ?? null, input?.line ?? 1)
+    );
   }
 
   function cancelReviewComposer() {
@@ -1583,7 +1665,7 @@ export default function Sidebar() {
     setReviewDraftTitle("");
     setReviewDraftBody("");
     setReviewDraftPath("");
-    setReviewDraftLine("1");
+    setReviewDraftRange("1");
   }
 
   function startEditingReviewThread(thread: ReviewThread) {
@@ -1594,7 +1676,7 @@ export default function Sidebar() {
     setReviewDraftTitle(thread.title);
     setReviewDraftBody(thread.body);
     setReviewDraftPath(thread.path ?? "");
-    setReviewDraftLine(String(thread.line ?? 1));
+    setReviewDraftRange(formatReviewRangeValue(thread.range, thread.line));
   }
 
   async function submitReviewComposer() {
@@ -1606,24 +1688,26 @@ export default function Sidebar() {
     }
 
     if (reviewComposerMode === "source") {
-      const lineNumber = Math.max(1, Number.parseInt(reviewDraftLine, 10) || 1);
       const targetPath = reviewDraftPath.trim();
+      const parsedRange = parseReviewRangeInput(reviewDraftRange);
 
-      if (!targetPath) {
+      if (!targetPath || !parsedRange) {
         return;
       }
 
       const ok = editingReviewThreadId
         ? await updateReviewThread({
             body,
-            line: lineNumber,
+            line: parsedRange.line,
+            range: parsedRange.range,
             threadId: editingReviewThreadId,
             title,
           })
         : await createReviewThread({
             body,
-            line: lineNumber,
+            line: parsedRange.line,
             path: targetPath,
+            range: parsedRange.range,
             title,
           });
 
@@ -4031,25 +4115,31 @@ export default function Sidebar() {
                     className="w-full rounded-xl border border-[var(--tf-border)] bg-[rgba(9,12,18,0.72)] px-2.5 py-2 text-[12px] text-[var(--tf-text)] outline-none transition hover:border-[var(--tf-border-strong)]"
                   />
                   {reviewComposerMode === "source" ? (
-                    <div className="grid grid-cols-[minmax(0,1fr)_84px] gap-2">
-                      <select
-                        value={reviewDraftPath}
-                        onChange={(event) => setReviewDraftPath(event.target.value)}
-                        className="w-full rounded-xl border border-[var(--tf-border)] bg-[rgba(9,12,18,0.72)] px-2.5 py-2 text-[12px] text-[var(--tf-text)] outline-none transition hover:border-[var(--tf-border-strong)]"
-                      >
-                        {reviewSourceFiles.map((file) => (
-                          <option key={file.path} value={file.path}>
-                            {file.path}
-                          </option>
-                        ))}
-                      </select>
-                      <input
-                        value={reviewDraftLine}
-                        onChange={(event) => setReviewDraftLine(event.target.value)}
-                        placeholder="Line"
-                        className="w-full rounded-xl border border-[var(--tf-border)] bg-[rgba(9,12,18,0.72)] px-2.5 py-2 text-[12px] text-[var(--tf-text)] outline-none transition hover:border-[var(--tf-border-strong)]"
-                      />
-                    </div>
+                    <>
+                      <div className="grid grid-cols-[minmax(0,1fr)_164px] gap-2">
+                        <select
+                          value={reviewDraftPath}
+                          onChange={(event) => setReviewDraftPath(event.target.value)}
+                          className="w-full rounded-xl border border-[var(--tf-border)] bg-[rgba(9,12,18,0.72)] px-2.5 py-2 text-[12px] text-[var(--tf-text)] outline-none transition hover:border-[var(--tf-border-strong)]"
+                        >
+                          {reviewSourceFiles.map((file) => (
+                            <option key={file.path} value={file.path}>
+                              {file.path}
+                            </option>
+                          ))}
+                        </select>
+                        <input
+                          value={reviewDraftRange}
+                          onChange={(event) => setReviewDraftRange(event.target.value)}
+                          placeholder="12 or 12:5-14:8"
+                          className="w-full rounded-xl border border-[var(--tf-border)] bg-[rgba(9,12,18,0.72)] px-2.5 py-2 text-[12px] text-[var(--tf-text)] outline-none transition hover:border-[var(--tf-border-strong)]"
+                        />
+                      </div>
+                      <div className="text-[10px] leading-4 text-[var(--tf-text-muted)]">
+                        Use a line like `12`, or a source range like `12:5-14:8`. Notes
+                        created from an editor selection fill this automatically.
+                      </div>
+                    </>
                   ) : null}
                   <textarea
                     value={reviewDraftBody}
@@ -4113,7 +4203,7 @@ export default function Sidebar() {
                           </span>
                           <span className="rounded-full border border-[var(--tf-border)] bg-white/[0.03] px-1.5 py-0.5">
                             {thread.path
-                              ? `${thread.path}${thread.line ? `:${thread.line}` : ""}`
+                              ? `${thread.path}${formatReviewRangeValue(thread.range, thread.line) ? `:${formatReviewRangeValue(thread.range, thread.line)}` : ""}`
                               : "General note"}
                           </span>
                           <span className="rounded-full border border-[var(--tf-border)] bg-white/[0.03] px-1.5 py-0.5">

@@ -865,14 +865,19 @@ async function readWorkspaceProjectInfo(
       parsedConfig.mainFile.trim().length > 0
         ? normalizeWorkspacePath(parsedConfig.mainFile)
         : DEFAULT_MAIN_TEX;
-    const bibliographySources = readBibliographySources(
+    const configuredBibliographySources = readBibliographySources(
       parsedConfig.bibliography,
       inferredBibliographySources
+    );
+    const bibliographySources = await filterExistingWorkspacePaths(
+      configuredBibliographySources,
+      workspaceRoot
     );
     const entryFileState = await readEntryFileState(workspaceRoot, mainFile);
 
     return {
-      bibliographySources,
+      bibliographySources:
+        bibliographySources.length > 0 ? bibliographySources : inferredBibliographySources,
       entryFileState,
       hasConfig: true,
       hasGitRepository,
@@ -1133,6 +1138,29 @@ function readBibliographySources(
   const mergedSources = [...new Set([...normalizedSources, ...normalizedExportPaths])];
 
   return mergedSources.length > 0 ? mergedSources : fallbackSources;
+}
+
+async function filterExistingWorkspacePaths(
+  candidatePaths: string[],
+  workspaceRoot: string
+) {
+  const nextPaths = (
+    await Promise.all(
+      candidatePaths.map(async (candidatePath) => {
+        try {
+          const { resolvedPath } = resolveWorkspacePath(candidatePath, {
+            workspaceRoot,
+          });
+          const candidateStats = await stat(resolvedPath);
+          return candidateStats.isFile() ? candidatePath : null;
+        } catch {
+          return null;
+        }
+      })
+    )
+  ).filter((candidatePath): candidatePath is string => candidatePath !== null);
+
+  return [...new Set(nextPaths)];
 }
 
 async function readEntryFileState(

@@ -96,4 +96,56 @@ describe("project route integration", () => {
       '"libraryLabel": "My Zotero Library"'
     );
   });
+
+  test("reconciles deleted local bibliography sources on refresh", async () => {
+    const workspaceRoot = await createWorkspace({
+      "main.tex": "\\documentclass{article}\n\\begin{document}\nHi\n\\end{document}\n",
+      "texforge.json": JSON.stringify({
+        schemaVersion: 1,
+        projectName: "Refresh Repair",
+        mainFile: "main.tex",
+        bibliography: {
+          sources: ["references.bib", "deleted.bib"],
+          zotero: {
+            apiKey: null,
+            betterBibtexExportPaths: ["deleted.bib"],
+            libraryId: null,
+            libraryLabel: null,
+            libraryType: "user",
+          },
+        },
+        build: {
+          latexmkArgs: ["-pdf", "-interaction=nonstopmode", "-halt-on-error"],
+          pdfFile: "main.pdf",
+          timeoutMs: 30000,
+        },
+      }),
+      "references.bib": "@article{alpha,title={Alpha}}",
+    });
+
+    setWorkspaceRoot(workspaceRoot);
+    const route = await importRouteModule<ProjectRouteModule>(
+      new URL("./route.ts", import.meta.url)
+    );
+    const response = await route.GET(getRequest("/api/project"));
+    const body = (await response.json()) as {
+      config: {
+        bibliography: {
+          sources: string[];
+          zotero: { betterBibtexExportPaths: string[] };
+        };
+      };
+      ok: boolean;
+    };
+
+    expect(response.status).toBe(200);
+    expect(body.ok).toBe(true);
+    expect(body.config.bibliography.sources).toEqual(["references.bib"]);
+    expect(body.config.bibliography.zotero.betterBibtexExportPaths).toEqual([
+      "deleted.bib",
+    ]);
+    await expect(readWorkspaceFile(workspaceRoot, "texforge.json")).resolves.toContain(
+      '"sources": [\n      "references.bib"\n    ]'
+    );
+  });
 });

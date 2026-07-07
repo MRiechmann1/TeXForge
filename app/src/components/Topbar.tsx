@@ -17,9 +17,49 @@ export default function Topbar() {
       compileProject,
       openCommandPalette,
       openProjectSwitcher,
+      requestChoice,
       saveActiveFile,
     },
   } = useWorkspace();
+
+  async function openExportFlow() {
+    const exportChoice = await requestChoice<"pdf" | "project-build" | "project-source">({
+      choices: [
+        {
+          label: "Download PDF",
+          value: "pdf",
+        },
+        {
+          label: "Project ZIP",
+          value: "project-source",
+        },
+        {
+          label: "ZIP + build",
+          value: "project-build",
+        },
+      ],
+      message:
+        "Download the current PDF or export the active project as a ZIP archive.",
+      title: "Export project",
+    });
+
+    if (!exportChoice || typeof window === "undefined") {
+      return;
+    }
+
+    const url =
+      exportChoice === "pdf"
+        ? `/api/export?mode=pdf&target=${encodeURIComponent(compileTarget)}`
+        : `/api/export?mode=project&includeBuildOutputs=${
+            exportChoice === "project-build" ? "true" : "false"
+          }`;
+    const link = document.createElement("a");
+    link.href = url;
+    link.rel = "noopener";
+    document.body.appendChild(link);
+    link.click();
+    link.remove();
+  }
 
   return (
     <div className="shrink-0 px-1 pb-1 pt-0.5 md:px-0">
@@ -74,6 +114,14 @@ export default function Topbar() {
             className="rounded-lg border border-[var(--tf-border)] bg-white/[0.03] px-3 py-1 text-xs font-medium text-[var(--tf-text)] transition hover:border-[var(--tf-border-strong)] hover:bg-white/[0.06]"
           >
             Projects
+          </button>
+
+          <button
+            type="button"
+            onClick={() => void openExportFlow()}
+            className="rounded-lg border border-[var(--tf-border)] bg-white/[0.03] px-3 py-1 text-xs font-medium text-[var(--tf-text)] transition hover:border-[var(--tf-border-strong)] hover:bg-white/[0.06]"
+          >
+            Export
           </button>
 
           <button

@@ -11,6 +11,7 @@ import {
   requireString,
   RouteError,
 } from "@/lib/server/api";
+import { loadProjectConfig, saveProjectConfig } from "@/lib/server/project-config";
 import {
   assertRenameTarget,
   resolveActiveWorkspaceRoot,
@@ -40,6 +41,104 @@ type SearchResponse = {
   ok: true;
   query: string;
 };
+
+function remapConfigPath(currentPath: string, fromPath: string, toPath: string) {
+  if (currentPath === fromPath) {
+    return toPath;
+  }
+
+  if (!currentPath.startsWith(`${fromPath}/`)) {
+    return currentPath;
+  }
+
+  return `${toPath}${currentPath.slice(fromPath.length)}`;
+}
+
+async function removeDeletedBibliographyReferences(
+  deletedPath: string,
+  workspaceRoot: string
+) {
+  const project = await loadProjectConfig(workspaceRoot);
+
+  if (!project.exists) {
+    return;
+  }
+
+  const shouldKeepPath = (candidate: string) =>
+    candidate !== deletedPath && !candidate.startsWith(`${deletedPath}/`);
+  const nextSources = project.config.bibliography.sources.filter(shouldKeepPath);
+  const nextExportPaths =
+    project.config.bibliography.zotero.betterBibtexExportPaths.filter(shouldKeepPath);
+
+  if (
+    nextSources.length === project.config.bibliography.sources.length &&
+    nextExportPaths.length ===
+      project.config.bibliography.zotero.betterBibtexExportPaths.length
+  ) {
+    return;
+  }
+
+  await saveProjectConfig(
+    {
+      ...project.config,
+      bibliography: {
+        ...project.config.bibliography,
+        sources: nextSources,
+        zotero: {
+          ...project.config.bibliography.zotero,
+          betterBibtexExportPaths: nextExportPaths,
+        },
+      },
+    },
+    workspaceRoot
+  );
+}
+
+async function remapBibliographyReferences(
+  fromPath: string,
+  toPath: string,
+  workspaceRoot: string
+) {
+  const project = await loadProjectConfig(workspaceRoot);
+
+  if (!project.exists) {
+    return;
+  }
+
+  const nextSources = project.config.bibliography.sources.map((candidate) =>
+    remapConfigPath(candidate, fromPath, toPath)
+  );
+  const nextExportPaths =
+    project.config.bibliography.zotero.betterBibtexExportPaths.map((candidate) =>
+      remapConfigPath(candidate, fromPath, toPath)
+    );
+  const sourcesChanged = nextSources.some(
+    (candidate, index) => candidate !== project.config.bibliography.sources[index]
+  );
+  const exportPathsChanged = nextExportPaths.some(
+    (candidate, index) =>
+      candidate !== project.config.bibliography.zotero.betterBibtexExportPaths[index]
+  );
+
+  if (!sourcesChanged && !exportPathsChanged) {
+    return;
+  }
+
+  await saveProjectConfig(
+    {
+      ...project.config,
+      bibliography: {
+        ...project.config.bibliography,
+        sources: nextSources,
+        zotero: {
+          ...project.config.bibliography.zotero,
+          betterBibtexExportPaths: nextExportPaths,
+        },
+      },
+    },
+    workspaceRoot
+  );
+}
 
 export async function GET(req: NextRequest) {
   try {
@@ -301,6 +400,11 @@ export async function PATCH(req: NextRequest) {
 
     await mkdir(path.dirname(nextResolvedPath.resolvedPath), { recursive: true });
     await rename(currentEntry.resolvedPath, nextResolvedPath.resolvedPath);
+    await remapBibliographyReferences(
+      currentEntry.normalizedPath,
+      nextResolvedPath.normalizedPath,
+      workspaceRoot
+    );
 
     return NextResponse.json({
       nextPath: nextResolvedPath.normalizedPath,
@@ -325,6 +429,10 @@ export async function DELETE(req: NextRequest) {
     });
 
     await rm(existingEntry.resolvedPath, { force: false, recursive: true });
+    await removeDeletedBibliographyReferences(
+      existingEntry.normalizedPath,
+      workspaceRoot
+    );
 
     return NextResponse.json({
       ok: true,

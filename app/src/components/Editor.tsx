@@ -4,6 +4,7 @@ import { useEffect, useMemo, useRef, useState, type ComponentProps } from "react
 import MonacoEditor from "@monaco-editor/react";
 import type * as MonacoNamespace from "monaco-editor";
 
+import type { ReviewThreadRange } from "@/features/workspace/workspace-core";
 import { WORD_SUGGESTIONS_STORAGE_KEY } from "@/features/workspace/workspace-persistence";
 import { useWorkspace } from "@/features/workspace/WorkspaceProvider";
 import type {
@@ -270,6 +271,120 @@ function completionKindFor(
     default:
       return monaco.languages.CompletionItemKind.Keyword;
   }
+}
+
+function getSelectionReviewRange(
+  selection: MonacoNamespace.Selection | MonacoNamespace.Range | null | undefined
+): ReviewThreadRange | null {
+  if (!selection) {
+    return null;
+  }
+
+  const startLine = Math.min(selection.startLineNumber, selection.endLineNumber);
+  const endLine = Math.max(selection.startLineNumber, selection.endLineNumber);
+  const sameDirection =
+    selection.startLineNumber < selection.endLineNumber ||
+    (selection.startLineNumber === selection.endLineNumber &&
+      selection.startColumn <= selection.endColumn);
+  const startColumn = sameDirection ? selection.startColumn : selection.endColumn;
+  const endColumn = sameDirection ? selection.endColumn : selection.startColumn;
+
+  if (startLine === endLine && startColumn === endColumn) {
+    return null;
+  }
+
+  return {
+    endColumn,
+    endLine,
+    startColumn,
+    startLine,
+  };
+}
+
+function formatReviewRangeLabel(
+  range: ReviewThreadRange | null | undefined,
+  fallbackLine: number | null | undefined
+) {
+  if (range) {
+    return `${range.startLine}:${range.startColumn}-${range.endLine}:${range.endColumn}`;
+  }
+
+  return typeof fallbackLine === "number" ? String(fallbackLine) : null;
+}
+
+function buildReviewHoverMessage(
+  thread: {
+    body: string;
+    line: number | null;
+    path: string | null;
+    range: ReviewThreadRange | null;
+    title: string;
+  }
+) {
+  return {
+    value: [
+      `**${thread.title}**`,
+      thread.body,
+      thread.path
+        ? `Source: \`${thread.path}${formatReviewRangeLabel(thread.range, thread.line) ? `:${formatReviewRangeLabel(thread.range, thread.line)}` : ""}\``
+        : null,
+      "Double click to jump to the comment.",
+    ]
+      .filter((value): value is string => Boolean(value))
+      .join("\n\n"),
+  };
+}
+
+function buildReviewGutterTooltip(
+  thread: {
+    body: string;
+    line: number | null;
+    path: string | null;
+    range: ReviewThreadRange | null;
+    title: string;
+  }
+) {
+  return [
+    thread.title,
+    thread.body,
+    thread.path
+      ? `Source: ${thread.path}${formatReviewRangeLabel(thread.range, thread.line) ? `:${formatReviewRangeLabel(thread.range, thread.line)}` : ""}`
+      : null,
+    "Double click to jump to the comment.",
+  ]
+    .filter((value): value is string => Boolean(value))
+    .join("\n\n");
+}
+
+function threadContainsPosition(
+  thread: {
+    line: number | null;
+    range: ReviewThreadRange | null;
+  },
+  position: { column: number; lineNumber: number }
+) {
+  if (thread.range) {
+    const { endColumn, endLine, startColumn, startLine } = thread.range;
+
+    if (
+      position.lineNumber < startLine ||
+      position.lineNumber > endLine
+    ) {
+      return false;
+    }
+
+    if (position.lineNumber === startLine && position.column < startColumn) {
+      return false;
+    }
+
+    if (position.lineNumber === endLine && position.column > endColumn) {
+      return false;
+    }
+
+    return true;
+  }
+
+  return thread.line === position.lineNumber;
 }
 
 function toSnippetSuggestion(
@@ -755,6 +870,7 @@ export default function Editor() {
       reviewDecorationsRef.current,
       activeFileReviewThreads.map((thread) => ({
         options: {
+          description: "texforge-review-thread",
           className:
             thread.status === "resolved"
               ? "texforge-review-line-highlight-resolved"
@@ -763,20 +879,14 @@ export default function Editor() {
             thread.status === "resolved"
               ? "texforge-review-line-glyph-resolved"
               : "texforge-review-line-glyph",
-          glyphMarginHoverMessage: {
-            value: [
-              `**${thread.title}**`,
-              thread.body,
-              thread.path && thread.line ? `Source: \`${thread.path}:${thread.line}\`` : null,
-            ]
-              .filter((value): value is string => Boolean(value))
-              .join("\n\n"),
-          },
-          isWholeLine: true,
+          glyphMarginHoverMessage: buildReviewHoverMessage(thread),
+          hoverMessage: buildReviewHoverMessage(thread),
+          isWholeLine: thread.range === null,
           linesDecorationsClassName:
             thread.status === "resolved"
               ? "texforge-review-line-gutter-resolved"
               : "texforge-review-line-gutter",
+          linesDecorationsTooltip: buildReviewGutterTooltip(thread),
           overviewRuler: {
             color:
               thread.status === "resolved"
@@ -787,7 +897,14 @@ export default function Editor() {
             position: monaco.editor.OverviewRulerLane.Right,
           },
         },
-        range: new monaco.Range(thread.line ?? 1, 1, thread.line ?? 1, 1),
+        range: thread.range
+          ? new monaco.Range(
+              thread.range.startLine,
+              thread.range.startColumn,
+              thread.range.endLine,
+              thread.range.endColumn
+            )
+          : new monaco.Range(thread.line ?? 1, 1, thread.line ?? 1, 1),
       }))
     );
 
@@ -809,14 +926,29 @@ export default function Editor() {
     const mouseDownDisposable = editor.onMouseDown((event) => {
       if (
         event.event.detail < 2 ||
-        event.target.type !== monaco.editor.MouseTargetType.GUTTER_GLYPH_MARGIN ||
         !event.target.position
       ) {
         return;
       }
 
+      const supportedTargetTypes = new Set([
+        monaco.editor.MouseTargetType.CONTENT_EMPTY,
+        monaco.editor.MouseTargetType.CONTENT_TEXT,
+        monaco.editor.MouseTargetType.GUTTER_GLYPH_MARGIN,
+        monaco.editor.MouseTargetType.GUTTER_LINE_DECORATIONS,
+        monaco.editor.MouseTargetType.GUTTER_LINE_NUMBERS,
+      ]);
+
+      if (!supportedTargetTypes.has(event.target.type)) {
+        return;
+      }
+
       const matchingThread = activeFileReviewThreads.find(
-        (thread) => thread.line === event.target.position?.lineNumber
+        (thread) =>
+          threadContainsPosition(thread, {
+            column: event.target.position?.column ?? 1,
+            lineNumber: event.target.position?.lineNumber ?? 1,
+          })
       );
 
       if (!matchingThread) {
@@ -843,6 +975,7 @@ export default function Editor() {
             detail: {
               line: position.lineNumber,
               path: activeFileRef.current,
+              range: getSelectionReviewRange(editor.getSelection()),
               title: "Source review note",
             },
           })
@@ -1146,11 +1279,14 @@ export default function Editor() {
       return;
     }
 
+    const selection = editorRef.current?.getSelection();
+
     window.dispatchEvent(
       new CustomEvent("texforge:start-source-review-note", {
         detail: {
           line: cursorPosition.line,
           path: activeFile,
+          range: getSelectionReviewRange(selection),
           title: "Source review note",
         },
       })
@@ -1219,7 +1355,7 @@ export default function Editor() {
               onClick={() => void addReviewNoteAtCursor()}
               disabled={!hasActiveFile || isLoading}
               className="rounded-lg border border-[rgba(132,184,255,0.18)] bg-[rgba(132,184,255,0.08)] px-2 py-1 text-[10px] font-medium text-[#b7d6ff] transition hover:bg-[rgba(132,184,255,0.14)] disabled:cursor-default disabled:opacity-60"
-              title="Create a review note for the current line"
+              title="Create a review note for the current selection or line"
             >
               Note
             </button>

@@ -1,4 +1,4 @@
-import { readFile, writeFile } from "fs/promises";
+import { readFile, stat, writeFile } from "fs/promises";
 import path from "path";
 
 import { RouteError } from "@/lib/server/api";
@@ -35,7 +35,10 @@ export async function loadProjectConfig(
 
   try {
     const rawConfig = await readFile(configFilePath, "utf8");
-    const parsedConfig = parseProjectConfig(rawConfig);
+    const parsedConfig = await reconcileProjectConfigBibliographySources(
+      parseProjectConfig(rawConfig),
+      workspaceRoot
+    );
 
     return {
       config: parsedConfig,
@@ -62,6 +65,40 @@ export async function loadProjectConfig(
       status: 500,
     });
   }
+}
+
+async function reconcileProjectConfigBibliographySources(
+  config: TexforgeConfig,
+  workspaceRoot: string
+) {
+  const nextSources = (
+    await Promise.all(
+      config.bibliography.sources.map(async (entryPath) => {
+        try {
+          const resolvedPath = path.join(workspaceRoot, entryPath);
+          const entryStats = await stat(resolvedPath);
+          return entryStats.isFile() ? entryPath : null;
+        } catch {
+          return null;
+        }
+      })
+    )
+  ).filter((entryPath): entryPath is string => entryPath !== null);
+
+  if (nextSources.length === config.bibliography.sources.length) {
+    return config;
+  }
+
+  return saveProjectConfig(
+    {
+      ...config,
+      bibliography: {
+        ...config.bibliography,
+        sources: nextSources,
+      },
+    },
+    workspaceRoot
+  );
 }
 
 export async function saveProjectConfig(

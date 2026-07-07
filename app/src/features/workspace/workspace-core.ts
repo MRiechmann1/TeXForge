@@ -71,6 +71,13 @@ export type CitationInsertRequest = {
 
 export type ReviewThreadStatus = "open" | "resolved" | "working";
 
+export type ReviewThreadRange = {
+  endColumn: number;
+  endLine: number;
+  startColumn: number;
+  startLine: number;
+};
+
 export type ReviewComment = {
   author: string;
   body: string;
@@ -93,13 +100,14 @@ export type ReviewThread = {
   id: string;
   line: number | null;
   path: string | null;
+  range: ReviewThreadRange | null;
   status: ReviewThreadStatus;
   title: string;
   updatedAt: string;
 };
 
 export type StoredReviewThreads = {
-  schemaVersion: 3;
+  schemaVersion: 4;
   threads: ReviewThread[];
 };
 
@@ -191,6 +199,7 @@ export type WorkspaceContextValue = {
       body: string;
       line?: number | null;
       path?: string | null;
+      range?: ReviewThreadRange | null;
       title: string;
     }) => Promise<boolean>;
     createDirectory: (directoryPath: string) => Promise<boolean>;
@@ -322,6 +331,7 @@ export type WorkspaceContextValue = {
     updateReviewThread: (input: {
       body: string;
       line?: number | null;
+      range?: ReviewThreadRange | null;
       threadId: string;
       title: string;
     }) => Promise<boolean>;

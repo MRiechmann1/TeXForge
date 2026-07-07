@@ -84,6 +84,61 @@ describe("workspace route integration", () => {
     );
   });
 
+  test("does not count missing bibliography files in project summaries", async () => {
+    const workspaceRoot = await createWorkspace({
+      "alpha/main.tex": "Alpha workspace",
+      "alpha/references.bib": "@article{alpha,title={Alpha}}",
+      "alpha/texforge.json": JSON.stringify({
+        schemaVersion: 1,
+        projectName: "Alpha Project",
+        mainFile: "main.tex",
+        bibliography: {
+          sources: ["references.bib", "deleted.bib"],
+          zotero: {
+            apiKey: null,
+            betterBibtexExportPaths: ["deleted.bib"],
+            libraryId: null,
+            libraryLabel: null,
+            libraryType: "user",
+          },
+        },
+        build: {
+          latexmkArgs: ["-pdf", "-interaction=nonstopmode", "-halt-on-error"],
+          pdfFile: "main.pdf",
+          timeoutMs: 30000,
+        },
+      }),
+    });
+
+    setWorkspaceRoot(workspaceRoot);
+    const route = await importRouteModule<WorkspaceRouteModule>(
+      new URL("./route.ts", import.meta.url)
+    );
+    const response = await route.GET(
+      getRequest("/api/workspace", { Cookie: "texforge-workspace=alpha" })
+    );
+    const body = (await response.json()) as {
+      catalog: {
+        projects: Array<{
+          bibliographySources: string[];
+          path: string;
+        }>;
+      };
+      ok: boolean;
+    };
+
+    expect(response.status).toBe(200);
+    expect(body.ok).toBe(true);
+    expect(body.catalog.projects).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({
+          bibliographySources: ["references.bib"],
+          path: "alpha",
+        }),
+      ])
+    );
+  });
+
   test("switches the active workspace and sets the selection cookie", async () => {
     const workspaceRoot = await createWorkspace({
       "alpha/main.tex": "Alpha workspace",

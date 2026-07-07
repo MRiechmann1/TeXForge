@@ -898,8 +898,11 @@ export default function PdfDocumentViewer({
           </button>
         </div>
 
-        <div className="ml-auto rounded-lg border border-[rgba(16,20,27,0.08)] bg-white/80 px-2 py-1 text-[10px] font-medium uppercase tracking-[0.14em] text-[#6a7482] shadow-[0_8px_18px_rgba(5,8,12,0.04)]">
-          Jump to source: Ctrl/Cmd + click
+        <div
+          title="Jump to source: Ctrl/Cmd + click"
+          className="ml-auto shrink-0 whitespace-nowrap rounded-lg border border-[rgba(16,20,27,0.08)] bg-white/80 px-1.5 py-1 text-[9px] font-medium uppercase tracking-[0.12em] text-[#6a7482] shadow-[0_8px_18px_rgba(5,8,12,0.04)]"
+        >
+          Ctrl/Cmd + click
         </div>
 
       </div>

@@ -74,6 +74,7 @@ import {
   type ProjectConfigState,
   type ReviewComment,
   type ReviewThreadAnchor,
+  type ReviewThreadRange,
   type ReviewThread,
   type ReviewThreadStatus,
   type SearchResponse,
@@ -94,20 +95,77 @@ function splitReviewAnchorLines(content: string) {
   return content.replace(/\r\n/g, "\n").split("\n");
 }
 
-function createReviewThreadAnchor(
-  content: string,
-  line: number | null | undefined
-): ReviewThreadAnchor | null {
-  if (typeof line !== "number" || !Number.isFinite(line)) {
+function normalizeReviewRange(
+  range: ReviewThreadRange | null | undefined
+): ReviewThreadRange | null {
+  if (!range) {
     return null;
   }
 
+  const startLine = Math.max(1, Math.trunc(range.startLine));
+  const startColumn = Math.max(1, Math.trunc(range.startColumn));
+  const endLine = Math.max(startLine, Math.trunc(range.endLine));
+  const endColumn =
+    endLine === startLine
+      ? Math.max(startColumn, Math.trunc(range.endColumn))
+      : Math.max(1, Math.trunc(range.endColumn));
+
+  return {
+    endColumn,
+    endLine,
+    startColumn,
+    startLine,
+  };
+}
+
+function createReviewThreadAnchor(
+  content: string,
+  line: number | null | undefined,
+  range?: ReviewThreadRange | null
+): ReviewThreadAnchor | null {
   const lines = splitReviewAnchorLines(content);
-  const lineIndex = Math.max(0, Math.min(lines.length - 1, Math.trunc(line) - 1));
-  const excerpt = lines[lineIndex] ?? "";
-  const contextBefore = lineIndex > 0 ? lines[lineIndex - 1] ?? "" : null;
+  const normalizedRange = normalizeReviewRange(range);
+  const fallbackLine =
+    typeof line === "number" && Number.isFinite(line)
+      ? Math.max(1, Math.trunc(line))
+      : normalizedRange?.startLine ?? null;
+
+  if (fallbackLine === null || lines.length === 0) {
+    return null;
+  }
+
+  const startLineIndex = Math.max(
+    0,
+    Math.min(lines.length - 1, (normalizedRange?.startLine ?? fallbackLine) - 1)
+  );
+  const endLineIndex = Math.max(
+    startLineIndex,
+    Math.min(lines.length - 1, (normalizedRange?.endLine ?? fallbackLine) - 1)
+  );
+  let excerpt = lines[startLineIndex] ?? "";
+
+  if (normalizedRange) {
+    const selectedLines = lines.slice(startLineIndex, endLineIndex + 1);
+
+    if (selectedLines.length === 1) {
+      excerpt = selectedLines[0].slice(
+        Math.max(0, normalizedRange.startColumn - 1),
+        Math.max(normalizedRange.startColumn - 1, normalizedRange.endColumn - 1)
+      );
+    } else if (selectedLines.length > 1) {
+      selectedLines[0] = selectedLines[0].slice(
+        Math.max(0, normalizedRange.startColumn - 1)
+      );
+      selectedLines[selectedLines.length - 1] = selectedLines[
+        selectedLines.length - 1
+      ].slice(0, Math.max(0, normalizedRange.endColumn - 1));
+      excerpt = selectedLines.join("\n");
+    }
+  }
+
+  const contextBefore = startLineIndex > 0 ? lines[startLineIndex - 1] ?? "" : null;
   const contextAfter =
-    lineIndex < lines.length - 1 ? lines[lineIndex + 1] ?? "" : null;
+    endLineIndex < lines.length - 1 ? lines[endLineIndex + 1] ?? "" : null;
 
   if (
     normalizeReviewAnchorText(excerpt).length === 0 &&
@@ -162,6 +220,36 @@ function scoreReviewAnchorCandidate(
 function relocateReviewThreadLine(content: string, thread: ReviewThread) {
   if (!thread.path || thread.line === null || !thread.anchor?.excerpt) {
     return thread.line;
+  }
+
+  const normalizedExcerpt = normalizeReviewAnchorText(thread.anchor.excerpt);
+
+  if (normalizedExcerpt.length > 0 && thread.anchor.excerpt.includes("\n")) {
+    const normalizedContent = normalizeReviewAnchorText(content);
+    const excerptIndex = normalizedContent.indexOf(normalizedExcerpt);
+
+    if (excerptIndex >= 0) {
+      const rawContent = content.replace(/\r\n/g, "\n");
+      let rawIndex = 0;
+      let normalizedIndex = 0;
+
+      while (rawIndex < rawContent.length && normalizedIndex < excerptIndex) {
+        const currentCharacter = rawContent[rawIndex];
+
+        if (/\s/.test(currentCharacter)) {
+          while (rawIndex < rawContent.length && /\s/.test(rawContent[rawIndex])) {
+            rawIndex += 1;
+          }
+          normalizedIndex += 1;
+          continue;
+        }
+
+        rawIndex += 1;
+        normalizedIndex += 1;
+      }
+
+      return rawContent.slice(0, rawIndex).split("\n").length;
+    }
   }
 
   const lines = splitReviewAnchorLines(content);
@@ -240,17 +328,30 @@ async function relocateReviewThreadsForContent(
             return value;
           });
       const relocatedLine = relocateReviewThreadLine(content, thread);
-      const nextAnchor = createReviewThreadAnchor(content, relocatedLine);
+      const lineDelta =
+        relocatedLine !== null && thread.line !== null
+          ? relocatedLine - thread.line
+          : 0;
+      const nextRange = thread.range
+        ? {
+            ...thread.range,
+            endLine: thread.range.endLine + lineDelta,
+            startLine: thread.range.startLine + lineDelta,
+          }
+        : null;
+      const nextAnchor = createReviewThreadAnchor(content, relocatedLine, nextRange);
 
       if (
         relocatedLine !== thread.line ||
-        JSON.stringify(nextAnchor) !== JSON.stringify(thread.anchor ?? null)
+        JSON.stringify(nextAnchor) !== JSON.stringify(thread.anchor ?? null) ||
+        JSON.stringify(nextRange) !== JSON.stringify(thread.range ?? null)
       ) {
         changed = true;
         return {
           ...thread,
           anchor: nextAnchor,
           line: relocatedLine,
+          range: nextRange,
         };
       }
 
@@ -288,6 +389,7 @@ function parseStoredReviewThreads(value: unknown) {
       const thread = entry as Partial<ReviewThread> & {
         anchor?: unknown;
         comments?: unknown[];
+        range?: unknown;
       };
       const anchor =
         typeof thread.anchor === "object" && thread.anchor !== null
@@ -324,6 +426,27 @@ function parseStoredReviewThreads(value: unknown) {
               id: comment.id,
             }))
         : [];
+      const range =
+        typeof thread.range === "object" && thread.range !== null
+          ? normalizeReviewRange({
+              endColumn:
+                typeof (thread.range as ReviewThreadRange).endColumn === "number"
+                  ? (thread.range as ReviewThreadRange).endColumn
+                  : 1,
+              endLine:
+                typeof (thread.range as ReviewThreadRange).endLine === "number"
+                  ? (thread.range as ReviewThreadRange).endLine
+                  : 1,
+              startColumn:
+                typeof (thread.range as ReviewThreadRange).startColumn === "number"
+                  ? (thread.range as ReviewThreadRange).startColumn
+                  : 1,
+              startLine:
+                typeof (thread.range as ReviewThreadRange).startLine === "number"
+                  ? (thread.range as ReviewThreadRange).startLine
+                  : 1,
+            })
+          : null;
 
       return {
         anchor,
@@ -336,8 +459,12 @@ function parseStoredReviewThreads(value: unknown) {
             ? thread.createdAt
             : new Date(0).toISOString(),
         id: typeof thread.id === "string" ? thread.id : "",
-        line: typeof thread.line === "number" ? thread.line : null,
+        line:
+          typeof thread.line === "number"
+            ? thread.line
+            : range?.startLine ?? null,
         path: typeof thread.path === "string" ? thread.path : null,
+        range,
         status:
           thread.status === "resolved" ||
           thread.status === "working" ||
@@ -958,6 +1085,7 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
     body: string;
     line?: number | null;
     path?: string | null;
+    range?: ReviewThreadRange | null;
     title: string;
   }) {
     const title = input.title.trim();
@@ -973,14 +1101,16 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
     const normalizedLine =
       typeof input.line === "number" && Number.isFinite(input.line)
         ? Math.max(1, Math.trunc(input.line))
-        : null;
+        : normalizeReviewRange(input.range)?.startLine ?? null;
+    const normalizedRange = normalizeReviewRange(input.range);
     const anchor =
       normalizedPath && normalizedLine !== null
         ? createReviewThreadAnchor(
             fileSessions[normalizedPath]?.isLoaded
               ? fileSessions[normalizedPath]?.content ?? ""
               : await fetchFileContent(normalizedPath).catch(() => ""),
-            normalizedLine
+            normalizedLine,
+            normalizedRange
           )
         : null;
 
@@ -994,6 +1124,7 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
         id: `review-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`,
         line: normalizedLine,
         path: normalizedPath,
+        range: normalizedRange,
         status: "open",
         title,
         updatedAt: now,
@@ -1065,6 +1196,7 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
   async function updateReviewThread(input: {
     body: string;
     line?: number | null;
+    range?: ReviewThreadRange | null;
     threadId: string;
     title: string;
   }) {
@@ -1086,16 +1218,18 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
     const normalizedLine =
       typeof input.line === "number" && Number.isFinite(input.line)
         ? Math.max(1, Math.trunc(input.line))
-        : targetThread.path
-          ? targetThread.line
-          : null;
+        : normalizeReviewRange(input.range)?.startLine ??
+          (targetThread.path ? targetThread.line : null);
+    const normalizedRange =
+      normalizeReviewRange(input.range) ?? targetThread.range ?? null;
     const nextAnchor =
       targetThread.path && normalizedLine !== null
         ? createReviewThreadAnchor(
             fileSessions[targetThread.path]?.isLoaded
               ? fileSessions[targetThread.path]?.content ?? ""
               : await fetchFileContent(targetThread.path).catch(() => ""),
-            normalizedLine
+            normalizedLine,
+            normalizedRange
           )
         : null;
 
@@ -1107,6 +1241,7 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
               anchor: nextAnchor,
               body,
               line: normalizedLine,
+              range: normalizedRange,
               title,
               updatedAt: new Date().toISOString(),
             }
@@ -1580,6 +1715,7 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
       }
 
       await refreshFiles();
+      await refreshWorkspaces();
       if (
         normalizedPath === project.configPath ||
         normalizedPath.toLowerCase().endsWith(".bib")

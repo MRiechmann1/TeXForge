@@ -153,6 +153,83 @@ describe("file route integration", () => {
     ).rejects.toThrow();
   });
 
+  test("keeps bibliography config in sync when bibliography files are renamed or deleted", async () => {
+    const workspaceRoot = await createWorkspace({
+      "references.bib": "@article{alpha, title={Alpha}}\n",
+      "nested/library.bib": "@article{beta, title={Beta}}\n",
+      "main.tex": "\\documentclass{article}\n\\begin{document}\nMain\n\\end{document}\n",
+      "texforge.json": JSON.stringify({
+        schemaVersion: 1,
+        projectName: "Test Project",
+        mainFile: "main.tex",
+        bibliography: {
+          sources: ["references.bib", "nested/library.bib"],
+          zotero: {
+            apiKey: null,
+            betterBibtexExportPaths: ["nested/library.bib"],
+            libraryId: null,
+            libraryLabel: null,
+            libraryType: "user",
+          },
+        },
+        build: {
+          latexmkArgs: ["-pdf", "-interaction=nonstopmode", "-halt-on-error"],
+          pdfFile: "main.pdf",
+          timeoutMs: 30000,
+        },
+      }),
+    });
+
+    setWorkspaceRoot(workspaceRoot);
+    const route = await importRouteModule<FileRouteModule>(
+      new URL("./route.ts", import.meta.url)
+    );
+
+    const renameResponse = await route.PATCH(
+      jsonRequest("PATCH", "/api/file", {
+        path: "nested/library.bib",
+        nextPath: "nested/renamed-library.bib",
+      })
+    );
+    expect(renameResponse.status).toBe(200);
+
+    const renamedConfig = JSON.parse(
+      await readWorkspaceFile(workspaceRoot, "texforge.json")
+    ) as {
+      bibliography: {
+        sources: string[];
+        zotero: { betterBibtexExportPaths: string[] };
+      };
+    };
+
+    expect(renamedConfig.bibliography.sources).toEqual([
+      "references.bib",
+      "nested/renamed-library.bib",
+    ]);
+    expect(renamedConfig.bibliography.zotero.betterBibtexExportPaths).toEqual([
+      "nested/renamed-library.bib",
+    ]);
+
+    const deleteResponse = await route.DELETE(
+      jsonRequest("DELETE", "/api/file", {
+        path: "nested/renamed-library.bib",
+      })
+    );
+    expect(deleteResponse.status).toBe(200);
+
+    const deletedConfig = JSON.parse(
+      await readWorkspaceFile(workspaceRoot, "texforge.json")
+    ) as {
+      bibliography: {
+        sources: string[];
+        zotero: { betterBibtexExportPaths: string[] };
+      };
+    };
+
+    expect(deletedConfig.bibliography.sources).toEqual(["references.bib"]);
+    expect(deletedConfig.bibliography.zotero.betterBibtexExportPaths).toEqual([]);
+  });
+
   test("imports uploaded files into nested workspace paths", async () => {
     const workspaceRoot = await createWorkspace({
       "main.tex": "Initial document",
