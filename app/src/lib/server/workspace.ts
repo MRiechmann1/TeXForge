@@ -735,22 +735,6 @@ export async function listWorkspaceProjects(
 
   await visitWorkspaceProjects("", WORKSPACE_ROOT, 0, discoveredProjects, registry);
 
-  if (!discoveredProjects.has("")) {
-    discoveredProjects.set("", {
-      bibliographySources: [],
-      entryFileState: "missing",
-      hasConfig: false,
-      hasGitRepository: await detectGitRepository(WORKSPACE_ROOT),
-      lastOpenedAt:
-        registry.lastOpenedAtByPath[
-          normalizeWorkspacePath("", { allowEmpty: true })
-        ] ?? null,
-      mainFile: null,
-      path: "",
-      projectName: path.basename(WORKSPACE_ROOT) || "Workspace root",
-    });
-  }
-
   return [...discoveredProjects.values()].sort((left, right) => {
     if (left.path === currentWorkspacePath) {
       return -1;
@@ -940,6 +924,7 @@ async function extractTemplateArchiveIntoProject(
     await writeFile(archivePath, archiveBuffer);
     await validateArchiveEntries(archivePath);
     await extractArchive(archivePath, destinationPath);
+    await normalizeExtractedArchivePaths(destinationPath);
   } finally {
     await rm(tempDirectory, { force: true, recursive: true });
   }
@@ -1028,7 +1013,52 @@ async function extractArchive(archivePath: string, destinationPath: string) {
     return;
   }
 
-  await execFile("unzip", ["-q", archivePath, "-d", destinationPath]);
+  try {
+    await execFile("unzip", ["-q", archivePath, "-d", destinationPath]);
+  } catch (error) {
+    const execError = error as { code?: number; stderr?: string };
+
+    if (
+      execError.code === 1 &&
+      execError.stderr?.includes("appears to use backslashes as path separators")
+    ) {
+      return;
+    }
+
+    throw error;
+  }
+}
+
+async function normalizeExtractedArchivePaths(directoryPath: string) {
+  const entries = await readdir(directoryPath, { withFileTypes: true });
+
+  await Promise.all(
+    entries.map(async (entry) => {
+      const entryPath = path.join(directoryPath, entry.name);
+
+      if (entry.isDirectory()) {
+        await normalizeExtractedArchivePaths(entryPath);
+      }
+
+      if (!entry.name.includes("\\")) {
+        return;
+      }
+
+      const normalizedSegments = entry.name
+        .split("\\")
+        .map((segment) => segment.trim())
+        .filter(Boolean);
+
+      if (normalizedSegments.length === 0) {
+        await rm(entryPath, { force: true, recursive: true });
+        return;
+      }
+
+      const normalizedPath = path.join(directoryPath, ...normalizedSegments);
+      await mkdir(path.dirname(normalizedPath), { recursive: true });
+      await rename(entryPath, normalizedPath);
+    })
+  );
 }
 
 async function collapseSingleRootDirectory(projectPath: string) {

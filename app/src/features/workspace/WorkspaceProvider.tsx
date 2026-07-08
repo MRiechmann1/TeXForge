@@ -1,7 +1,6 @@
 "use client";
 
 import {
-  startTransition,
   useEffect,
   useEffectEvent,
   useMemo,
@@ -79,6 +78,7 @@ import {
   type DocumentLifecycleSource,
   type DocumentLifecycleState,
   type DocumentLifecyclePhase,
+  type EditorContentChange,
   type EditorJumpTarget,
   type EntryListResponse,
   type FileContentResponse,
@@ -374,6 +374,244 @@ async function relocateReviewThreadsForContent(
       return thread;
     })
   );
+
+  return {
+    changed,
+    threads: nextThreads,
+  };
+}
+
+function relocateReviewThreadsForPathContent(
+  threads: ReviewThread[],
+  filePath: string,
+  content: string
+) {
+  let changed = false;
+
+  const nextThreads = threads.map((thread) => {
+    if (thread.path !== filePath || thread.line === null) {
+      return thread;
+    }
+
+    const relocatedLine = relocateReviewThreadLine(content, thread);
+    const lineDelta =
+      relocatedLine !== null && thread.line !== null
+        ? relocatedLine - thread.line
+        : 0;
+    const nextRange = thread.range
+      ? {
+          ...thread.range,
+          endLine: thread.range.endLine + lineDelta,
+          startLine: thread.range.startLine + lineDelta,
+        }
+      : null;
+    const nextAnchor = createReviewThreadAnchor(content, relocatedLine, nextRange);
+
+    if (
+      relocatedLine === thread.line &&
+      JSON.stringify(nextAnchor) === JSON.stringify(thread.anchor ?? null) &&
+      JSON.stringify(nextRange) === JSON.stringify(thread.range ?? null)
+    ) {
+      return thread;
+    }
+
+    changed = true;
+    return {
+      ...thread,
+      anchor: nextAnchor,
+      line: relocatedLine,
+      range: nextRange,
+    };
+  });
+
+  return {
+    changed,
+    threads: nextThreads,
+  };
+}
+
+type ReviewPosition = {
+  column: number;
+  line: number;
+};
+
+function compareReviewPositions(left: ReviewPosition, right: ReviewPosition) {
+  return left.line === right.line
+    ? left.column - right.column
+    : left.line - right.line;
+}
+
+function readInsertedEndPosition(change: EditorContentChange) {
+  const insertedLines = change.text.replace(/\r\n/g, "\n").replace(/\r/g, "\n").split("\n");
+
+  if (insertedLines.length === 1) {
+    return {
+      column: change.range.startColumn + insertedLines[0].length,
+      line: change.range.startLineNumber,
+    };
+  }
+
+  return {
+    column: (insertedLines.at(-1)?.length ?? 0) + 1,
+    line: change.range.startLineNumber + insertedLines.length - 1,
+  };
+}
+
+function transformReviewPositionAfterChange(
+  position: ReviewPosition,
+  change: EditorContentChange
+): ReviewPosition {
+  const editEnd = {
+    column: change.range.endColumn,
+    line: change.range.endLineNumber,
+  };
+
+  if (compareReviewPositions(position, editEnd) < 0) {
+    return position;
+  }
+
+  const insertedEnd = readInsertedEndPosition(change);
+  const lineDelta = insertedEnd.line - change.range.endLineNumber;
+
+  if (position.line === change.range.endLineNumber) {
+    return {
+      column:
+        insertedEnd.column + Math.max(0, position.column - change.range.endColumn),
+      line: position.line + lineDelta,
+    };
+  }
+
+  return {
+    column: position.column,
+    line: position.line + lineDelta,
+  };
+}
+
+function isPureInsertion(change: EditorContentChange) {
+  return (
+    change.range.startLineNumber === change.range.endLineNumber &&
+    change.range.startColumn === change.range.endColumn
+  );
+}
+
+function transformReviewRangeByChange(
+  range: ReviewThreadRange,
+  change: EditorContentChange
+): ReviewThreadRange {
+  const start = { column: range.startColumn, line: range.startLine };
+  const end = { column: range.endColumn, line: range.endLine };
+  const editStart = {
+    column: change.range.startColumn,
+    line: change.range.startLineNumber,
+  };
+  const editEnd = {
+    column: change.range.endColumn,
+    line: change.range.endLineNumber,
+  };
+  const insertion = isPureInsertion(change);
+
+  if (insertion) {
+    if (compareReviewPositions(editStart, start) < 0) {
+      const nextStart = transformReviewPositionAfterChange(start, change);
+      const nextEnd = transformReviewPositionAfterChange(end, change);
+      return {
+        endColumn: nextEnd.column,
+        endLine: nextEnd.line,
+        startColumn: nextStart.column,
+        startLine: nextStart.line,
+      };
+    }
+
+    if (compareReviewPositions(editStart, end) <= 0) {
+      const nextEnd = transformReviewPositionAfterChange(end, change);
+      return {
+        ...range,
+        endColumn: nextEnd.column,
+        endLine: nextEnd.line,
+      };
+    }
+
+    return range;
+  }
+
+  if (compareReviewPositions(editEnd, start) <= 0) {
+    const nextStart = transformReviewPositionAfterChange(start, change);
+    const nextEnd = transformReviewPositionAfterChange(end, change);
+    return {
+      endColumn: nextEnd.column,
+      endLine: nextEnd.line,
+      startColumn: nextStart.column,
+      startLine: nextStart.line,
+    };
+  }
+
+  if (compareReviewPositions(editStart, end) >= 0) {
+    return range;
+  }
+
+  const nextEnd = transformReviewPositionAfterChange(end, change);
+  const nextStart =
+    compareReviewPositions(editStart, start) < 0 ? editStart : start;
+
+  return {
+    endColumn: Math.max(nextStart.column, nextEnd.column),
+    endLine: Math.max(nextStart.line, nextEnd.line),
+    startColumn: nextStart.column,
+    startLine: nextStart.line,
+  };
+}
+
+function transformReviewLineByChange(line: number, change: EditorContentChange) {
+  const linePosition = { column: 1, line };
+  const editStart = {
+    column: change.range.startColumn,
+    line: change.range.startLineNumber,
+  };
+
+  if (isPureInsertion(change) && compareReviewPositions(editStart, linePosition) >= 0) {
+    return line;
+  }
+
+  return transformReviewPositionAfterChange(linePosition, change).line;
+}
+
+function transformReviewThreadsForContentChanges(
+  threads: ReviewThread[],
+  filePath: string,
+  content: string,
+  changes: EditorContentChange[]
+) {
+  let changed = false;
+
+  const nextThreads = threads.map((thread) => {
+    if (thread.path !== filePath || thread.line === null) {
+      return thread;
+    }
+
+    const nextRange = thread.range
+      ? changes.reduce(transformReviewRangeByChange, thread.range)
+      : null;
+    const nextLine = nextRange
+      ? nextRange.startLine
+      : changes.reduce(transformReviewLineByChange, thread.line);
+    const nextAnchor = createReviewThreadAnchor(content, nextLine, nextRange);
+
+    if (
+      nextLine === thread.line &&
+      JSON.stringify(nextRange) === JSON.stringify(thread.range ?? null) &&
+      JSON.stringify(nextAnchor) === JSON.stringify(thread.anchor ?? null)
+    ) {
+      return thread;
+    }
+
+    changed = true;
+    return {
+      ...thread,
+      anchor: nextAnchor,
+      line: nextLine,
+      range: nextRange,
+    };
+  });
 
   return {
     changed,
@@ -3280,27 +3518,43 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
     }
   }
 
-  function updateContent(value: string) {
+  function updateContent(value: string, changes?: EditorContentChange[]) {
     if (!activeFile) {
       return;
     }
 
-    startTransition(() => {
-      setFileSessions((currentSessions) => {
-        const currentSession = currentSessions[activeFile];
+    setFileSessions((currentSessions) => {
+      const currentSession = currentSessions[activeFile];
 
-        if (!currentSession) {
-          return currentSessions;
-        }
+      if (!currentSession) {
+        return currentSessions;
+      }
 
-        return {
-          ...currentSessions,
-          [activeFile]: {
-            ...currentSession,
-            content: value,
-          },
-        };
-      });
+      return {
+        ...currentSessions,
+        [activeFile]: {
+          ...currentSession,
+          content: value,
+        },
+      };
+    });
+
+    setReviewThreads((currentThreads) => {
+      const relocatedThreads =
+        changes && changes.length > 0
+          ? transformReviewThreadsForContentChanges(
+              currentThreads,
+              activeFile,
+              value,
+              changes
+            )
+          : relocateReviewThreadsForPathContent(
+              currentThreads,
+              activeFile,
+              value
+            );
+
+      return relocatedThreads.changed ? relocatedThreads.threads : currentThreads;
     });
   }
 

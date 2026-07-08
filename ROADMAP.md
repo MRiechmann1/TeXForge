@@ -228,3 +228,8 @@ If you want the fastest path from "better-looking demo" to "credible alpha", bui
 1. Export as md
 2. load from git repo (online) -> test
 3. Check for supporting in merge conflict handling
+
+## Errors
+
+1. Comment jump when text befor the comment is changed
+2. Curser jumps to end of file during writing

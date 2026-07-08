@@ -245,6 +245,29 @@ describe("workspace route integration", () => {
     expect(body.catalog.activeWorkspace.path).toBe("");
   });
 
+  test("does not list the empty mounted workspace root as a project", async () => {
+    const workspaceRoot = await createWorkspace({});
+
+    setWorkspaceRoot(workspaceRoot);
+    const route = await importRouteModule<WorkspaceRouteModule>(
+      new URL("./route.ts", import.meta.url)
+    );
+
+    const response = await route.GET(getRequest("/api/workspace"));
+    const body = (await response.json()) as {
+      catalog: {
+        activeWorkspace: { path: string };
+        projects: Array<{ path: string }>;
+      };
+      ok: boolean;
+    };
+
+    expect(response.status).toBe(200);
+    expect(body.ok).toBe(true);
+    expect(body.catalog.activeWorkspace.path).toBe("");
+    expect(body.catalog.projects).toEqual([]);
+  });
+
   test("creates a new project from a starter template and switches to it", async () => {
     const workspaceRoot = await createWorkspace({
       "alpha/main.tex": "Alpha workspace",
@@ -566,7 +589,7 @@ describe("workspace route integration", () => {
     );
   });
 
-  test("archives an active project and falls back to the workspace root", async () => {
+  test("archives an active project and falls back to the project picker state", async () => {
     const workspaceRoot = await createWorkspace({
       "projects/alpha/main.tex": "\\documentclass{article}",
     });

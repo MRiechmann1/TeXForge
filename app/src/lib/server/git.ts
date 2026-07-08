@@ -183,6 +183,7 @@ export async function initializeGitRepository(options: {
 
   if (options.includeLatexGitIgnore) {
     await ensureLatexGitIgnore(options.workspaceRoot);
+    await commitInitialGitIgnoreIfIdentityExists(options.workspaceRoot);
   }
 
   return detectGitRepository(options);
@@ -634,6 +635,29 @@ async function ensureLatexGitIgnore(workspaceRoot: string) {
       "",
     ].join("\n"),
     "utf8"
+  );
+}
+
+async function commitInitialGitIgnoreIfIdentityExists(workspaceRoot: string) {
+  const identity = await readGitIdentity(workspaceRoot);
+
+  if (!identity.identityConfigured) {
+    return;
+  }
+
+  await runGitCommandOrThrow(["add", "--", ".gitignore"], workspaceRoot);
+  const stagedGitIgnore = await runGitCommandOrThrow(
+    ["diff", "--cached", "--name-only", "--", ".gitignore"],
+    workspaceRoot
+  );
+
+  if (!stagedGitIgnore.stdout.trim()) {
+    return;
+  }
+
+  await runGitCommandOrThrow(
+    ["commit", "-m", "Initial LaTeX gitignore"],
+    workspaceRoot
   );
 }
 

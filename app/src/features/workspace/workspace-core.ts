@@ -78,6 +78,16 @@ export type ReviewThreadRange = {
   startLine: number;
 };
 
+export type EditorContentChange = {
+  range: {
+    endColumn: number;
+    endLineNumber: number;
+    startColumn: number;
+    startLineNumber: number;
+  };
+  text: string;
+};
+
 export type ReviewComment = {
   author: string;
   body: string;
@@ -320,7 +330,7 @@ export type WorkspaceContextValue = {
     setAutoCompileEnabled: (enabled: boolean) => void;
     setCompileTarget: (target: string) => void;
     switchWorkspace: (workspacePath: string) => Promise<boolean>;
-    setContent: (value: string) => void;
+    setContent: (value: string, changes?: EditorContentChange[]) => void;
     toggleCommandPalette: () => void;
     toggleProjectSwitcher: () => void;
     unstageGitPaths: (paths: string[]) => Promise<boolean>;

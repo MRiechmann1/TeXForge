@@ -109,28 +109,65 @@ describe("git route integration", () => {
     const workspaceRoot = await createWorkspace({
       "main.tex": "\\documentclass{article}",
     });
+    const previousGlobalConfig = process.env.GIT_CONFIG_GLOBAL;
+    process.env.GIT_CONFIG_GLOBAL = `${workspaceRoot}/global.gitconfig`;
 
-    setWorkspaceRoot(workspaceRoot);
-    const route = await importRouteModule<GitRouteModule>(
-      new URL("./route.ts", import.meta.url)
-    );
+    try {
+      execFileSync("git", ["config", "--global", "user.name", "TeXForge Test"], {
+        cwd: workspaceRoot,
+        stdio: "ignore",
+        windowsHide: true,
+      });
+      execFileSync("git", ["config", "--global", "user.email", "test@example.com"], {
+        cwd: workspaceRoot,
+        stdio: "ignore",
+        windowsHide: true,
+      });
 
-    const response = await route.POST(
-      jsonRequest("POST", "/api/git", {
-        action: "init",
-        includeLatexGitIgnore: true,
-      })
-    );
-    const body = (await response.json()) as {
-      git: { isRepository: boolean };
-      ok: boolean;
-    };
+      setWorkspaceRoot(workspaceRoot);
+      const route = await importRouteModule<GitRouteModule>(
+        new URL("./route.ts", import.meta.url)
+      );
 
-    expect(response.status).toBe(200);
-    expect(body.ok).toBe(true);
-    expect(body.git.isRepository).toBe(true);
-    expect(await readFile(`${workspaceRoot}/.gitignore`, "utf8")).toContain("*.synctex.gz");
-    expect(await readFile(`${workspaceRoot}/.gitignore`, "utf8")).toContain("*.aux");
+      const response = await route.POST(
+        jsonRequest("POST", "/api/git", {
+          action: "init",
+          includeLatexGitIgnore: true,
+        })
+      );
+      const body = (await response.json()) as {
+        git: {
+          commits: Array<{ subject: string }>;
+          isRepository: boolean;
+          stagedChanges: unknown[];
+          unstagedChanges: unknown[];
+        };
+        ok: boolean;
+      };
+
+      expect(response.status).toBe(200);
+      expect(body.ok).toBe(true);
+      expect(body.git.isRepository).toBe(true);
+      expect(body.git.commits).toEqual(
+        expect.arrayContaining([
+          expect.objectContaining({ subject: "Initial LaTeX gitignore" }),
+        ])
+      );
+      expect(body.git.stagedChanges).toEqual([]);
+      expect(body.git.unstagedChanges).not.toEqual(
+        expect.arrayContaining([expect.objectContaining({ path: ".gitignore" })])
+      );
+      expect(await readFile(`${workspaceRoot}/.gitignore`, "utf8")).toContain(
+        "*.synctex.gz"
+      );
+      expect(await readFile(`${workspaceRoot}/.gitignore`, "utf8")).toContain("*.aux");
+    } finally {
+      if (previousGlobalConfig === undefined) {
+        delete process.env.GIT_CONFIG_GLOBAL;
+      } else {
+        process.env.GIT_CONFIG_GLOBAL = previousGlobalConfig;
+      }
+    }
   });
 
   test("allows commits when git identity is already available", async () => {
@@ -139,6 +176,16 @@ describe("git route integration", () => {
     });
 
     execFileSync("git", ["init"], {
+      cwd: workspaceRoot,
+      stdio: "ignore",
+      windowsHide: true,
+    });
+    execFileSync("git", ["config", "user.name", "Test User"], {
+      cwd: workspaceRoot,
+      stdio: "ignore",
+      windowsHide: true,
+    });
+    execFileSync("git", ["config", "user.email", "test@example.com"], {
       cwd: workspaceRoot,
       stdio: "ignore",
       windowsHide: true,

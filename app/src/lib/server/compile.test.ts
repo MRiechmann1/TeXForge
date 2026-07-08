@@ -2,7 +2,6 @@ import { EventEmitter } from "events";
 import { PassThrough } from "stream";
 import { describe, expect, test, vi } from "vitest";
 
-import { RouteError } from "@/lib/server/api";
 import {
   cancelWorkspaceCompilation,
   compileWorkspaceProject,

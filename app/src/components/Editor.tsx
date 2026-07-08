@@ -644,6 +644,7 @@ export default function Editor() {
   } = useWorkspace();
   const editorRef = useRef<MonacoEditorInstance | null>(null);
   const completionProviderDisposableRef = useRef<{ dispose: () => void } | null>(null);
+  const applyingExternalContentRef = useRef(false);
   const reviewDecorationsRef = useRef<string[]>([]);
   const [monaco, setMonaco] = useState<MonacoInstance | null>(null);
   const [cursorPosition, setCursorPosition] = useState({ column: 1, line: 1 });
@@ -721,6 +722,48 @@ export default function Editor() {
   useEffect(() => {
     contentRef.current = content;
   }, [content]);
+
+  useEffect(() => {
+    const editor = editorRef.current;
+    const model = editor?.getModel();
+
+    if (!editor || !model || normalizeModelPath(model.uri.path) !== activeFile) {
+      return;
+    }
+
+    if (model.getValue() === content) {
+      return;
+    }
+
+    const selections = editor.getSelections();
+    const position = editor.getPosition();
+    const scrollLeft = editor.getScrollLeft();
+    const scrollTop = editor.getScrollTop();
+
+    applyingExternalContentRef.current = true;
+    model.pushEditOperations(
+      selections ?? [],
+      [
+        {
+          range: model.getFullModelRange(),
+          text: content,
+        },
+      ],
+      () => selections ?? null
+    );
+
+    if (selections) {
+      editor.setSelections(selections);
+    } else if (position) {
+      editor.setPosition(position);
+    }
+
+    editor.setScrollLeft(scrollLeft);
+    editor.setScrollTop(scrollTop);
+    queueMicrotask(() => {
+      applyingExternalContentRef.current = false;
+    });
+  }, [activeFile, content]);
 
   useEffect(() => {
     filesRef.current = files;
@@ -1425,8 +1468,23 @@ export default function Editor() {
               });
             }}
             theme="texforge-nocturne"
-            value={content}
-            onChange={(value) => setContent(value ?? "")}
+            defaultValue={content}
+            onChange={(value, event) => {
+              if (!applyingExternalContentRef.current) {
+                setContent(
+                  value ?? "",
+                  event.changes.map((change) => ({
+                    range: {
+                      endColumn: change.range.endColumn,
+                      endLineNumber: change.range.endLineNumber,
+                      startColumn: change.range.startColumn,
+                      startLineNumber: change.range.startLineNumber,
+                    },
+                    text: change.text,
+                  }))
+                );
+              }
+            }}
             options={{
               quickSuggestions: {
                 comments: false,

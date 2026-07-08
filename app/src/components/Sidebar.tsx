@@ -1187,12 +1187,10 @@ export default function Sidebar() {
   const [expandedDirectoryMap, setExpandedDirectoryMap] = useState<
     Record<string, string[]>
   >({});
-  const [activeTabMap, setActiveTabMap] = useState<Record<string, SidebarTab>>(() =>
-    readStoredSidebarTabs()
-  );
-  const [gitAdvancedModeMap, setGitAdvancedModeMap] = useState<Record<string, boolean>>(() =>
-    readStoredGitDisplayModes()
-  );
+  const [activeTabMap, setActiveTabMap] = useState<Record<string, SidebarTab>>({});
+  const [gitAdvancedModeMap, setGitAdvancedModeMap] = useState<Record<string, boolean>>({});
+  const [storedSidebarPreferencesLoaded, setStoredSidebarPreferencesLoaded] =
+    useState(false);
   const [citationPreviewLimit, setCitationPreviewLimit] = useState("6");
   const [citationQuery, setCitationQuery] = useState("");
   const [reviewComposerMode, setReviewComposerMode] = useState<ReviewComposerMode | null>(null);
@@ -1234,6 +1232,12 @@ export default function Sidebar() {
     setExpandedDirectoryMap(readStoredExpandedDirectories());
   });
 
+  const hydrateSidebarPreferences = useEffectEvent(() => {
+    setActiveTabMap(readStoredSidebarTabs());
+    setGitAdvancedModeMap(readStoredGitDisplayModes());
+    setStoredSidebarPreferencesLoaded(true);
+  });
+
   useEffect(() => {
     queueMicrotask(() => {
       hydrateExpandedDirectories();
@@ -1241,7 +1245,13 @@ export default function Sidebar() {
   }, []);
 
   useEffect(() => {
-    if (typeof window === "undefined") {
+    queueMicrotask(() => {
+      hydrateSidebarPreferences();
+    });
+  }, []);
+
+  useEffect(() => {
+    if (!storedSidebarPreferencesLoaded || typeof window === "undefined") {
       return;
     }
 
@@ -1249,10 +1259,10 @@ export default function Sidebar() {
       SIDEBAR_TAB_STORAGE_KEY,
       JSON.stringify(activeTabMap)
     );
-  }, [activeTabMap]);
+  }, [activeTabMap, storedSidebarPreferencesLoaded]);
 
   useEffect(() => {
-    if (typeof window === "undefined") {
+    if (!storedSidebarPreferencesLoaded || typeof window === "undefined") {
       return;
     }
 
@@ -1260,7 +1270,7 @@ export default function Sidebar() {
       GIT_ADVANCED_MODE_STORAGE_KEY,
       JSON.stringify(gitAdvancedModeMap)
     );
-  }, [gitAdvancedModeMap]);
+  }, [gitAdvancedModeMap, storedSidebarPreferencesLoaded]);
 
   useEffect(() => {
     if (!isImportMenuOpen) {
