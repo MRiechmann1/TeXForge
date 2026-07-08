@@ -10,7 +10,6 @@ import {
 } from "react";
 import {
   AlertCircle,
-  BookOpen,
   ChevronDown,
   ChevronRight,
   FileText,
@@ -26,7 +25,6 @@ import {
 } from "lucide-react";
 
 import {
-  describeGitIdentityPersistence,
   EXPANDED_DIRECTORIES_STORAGE_KEY,
   PERSISTENCE_RULES,
   SIDEBAR_TAB_STORAGE_KEY,
@@ -35,9 +33,6 @@ import type {
   ReviewThreadRange,
   ReviewThread,
 } from "@/features/workspace/workspace-core";
-import {
-  importZoteroItemToLocalBibliography,
-} from "@/features/workspace/workspace-zotero-import";
 import { useWorkspace } from "@/features/workspace/WorkspaceProvider";
 import type {
   BibliographyAttachment,
@@ -50,7 +45,6 @@ import type {
   WorkspaceDirectory,
   WorkspaceFile,
   WorkspaceProject,
-  ZoteroRemoteItem,
 } from "@/lib/workspace/types";
 
 const GIT_ADVANCED_MODE_STORAGE_KEY = "texforge.git-display-mode";
@@ -682,14 +676,6 @@ function formatCitationReference(entry: BibliographyEntry) {
   return `${authorList}.${year}${title}${publication}${doi}`.trim();
 }
 
-function formatZoteroItemSummary(item: ZoteroRemoteItem) {
-  const author = item.authors[0] ?? "Unknown author";
-  const year = item.year ?? "n.d.";
-  const publication = item.publication ? `, ${item.publication}` : "";
-
-  return `${author}, ${year}${publication}`;
-}
-
 function normalizeCitationSearchQuery(value: string) {
   return value.trim().toLowerCase();
 }
@@ -1124,6 +1110,7 @@ export default function Sidebar() {
   const {
     activeFile,
     bibliography,
+    citationPreviewLimit,
     diagnostics,
     directories,
     files,
@@ -1140,22 +1127,19 @@ export default function Sidebar() {
     ui: { gitPendingAction, highlightedReviewThreadId },
     actions: {
       addReviewThreadReply,
-      browseZoteroCollections,
       checkoutGitReference,
       cloneWorkspaceProjectFromRemote,
       clearHighlightedReviewThread,
       closeGitDiff,
       clearGitWorkflowNotice,
       commitGitChanges,
-      configureGitIdentity,
-      connectGitRemote,
       createDirectory,
       createFile,
       deleteReviewThread,
-      discoverZoteroLibraries,
       importWorkspaceEntries,
       initializeGitRepository,
       insertCitationKey,
+      openSettings,
       openProjectSwitcher,
       discardGitPaths,
       deleteEntry,
@@ -1171,7 +1155,6 @@ export default function Sidebar() {
       refreshGitRepository,
       refreshGitDiff,
       refreshReviewThreads,
-      refreshZoteroItems,
       renameEntry,
       showGitDiff,
       stageGitPaths,
@@ -1181,7 +1164,6 @@ export default function Sidebar() {
       updateReviewThread,
       updateReviewThreadStatus,
       createReviewThread,
-      updateProjectZoteroSettings,
     },
   } = useWorkspace();
   const [expandedDirectoryMap, setExpandedDirectoryMap] = useState<
@@ -1191,7 +1173,6 @@ export default function Sidebar() {
   const [gitAdvancedModeMap, setGitAdvancedModeMap] = useState<Record<string, boolean>>({});
   const [storedSidebarPreferencesLoaded, setStoredSidebarPreferencesLoaded] =
     useState(false);
-  const [citationPreviewLimit, setCitationPreviewLimit] = useState("6");
   const [citationQuery, setCitationQuery] = useState("");
   const [reviewComposerMode, setReviewComposerMode] = useState<ReviewComposerMode | null>(null);
   const [reviewDraftTitle, setReviewDraftTitle] = useState("");
@@ -1210,14 +1191,11 @@ export default function Sidebar() {
   const [isGitHistoryOpen, setIsGitHistoryOpen] = useState(false);
   const [isGitSetupOpen, setIsGitSetupOpen] = useState(false);
   const [isImportMenuOpen, setIsImportMenuOpen] = useState(false);
-  const [isZoteroPreviewOpen, setIsZoteroPreviewOpen] = useState(false);
-  const [livePreviewLimit, setLivePreviewLimit] = useState("6");
   const [renamingPath, setRenamingPath] = useState<string | null>(null);
   const [isDraggingImport, setIsDraggingImport] = useState(false);
   const importMenuRef = useRef<HTMLDivElement | null>(null);
   const fileImportInputRef = useRef<HTMLInputElement | null>(null);
   const folderImportInputRef = useRef<HTMLInputElement | null>(null);
-  const previousLivePreviewLimitRef = useRef(livePreviewLimit);
   const reviewThreadRefs = useRef<Record<string, HTMLDivElement | null>>({});
   const workspaceStorageKey = workspacePath || "__root__";
   const activeTab = activeTabMap[workspaceStorageKey] ?? "files";
@@ -1435,12 +1413,8 @@ export default function Sidebar() {
     selectedZoteroCollection,
   ]);
   const visibleCitationEntries = useMemo(
-    () => filteredBibliographyEntries.slice(0, Number(citationPreviewLimit)),
+    () => filteredBibliographyEntries.slice(0, citationPreviewLimit),
     [citationPreviewLimit, filteredBibliographyEntries]
-  );
-  const visibleZoteroItems = useMemo(
-    () => zotero.items.slice(0, Number(livePreviewLimit)),
-    [livePreviewLimit, zotero.items]
   );
   const reviewSourceFiles = useMemo(
     () =>
@@ -1520,29 +1494,6 @@ export default function Sidebar() {
     );
     return nextValue;
   }, [activeFile, expandedDirectories]);
-
-  useEffect(() => {
-    if (previousLivePreviewLimitRef.current === livePreviewLimit) {
-      return;
-    }
-
-    previousLivePreviewLimitRef.current = livePreviewLimit;
-
-    if (zotero.status === "idle" || zotero.lastSyncedAt === null) {
-      return;
-    }
-
-    void refreshZoteroItems({
-      collectionKey: zotero.selectedCollectionKey,
-      limit: Number(livePreviewLimit),
-    }).catch(() => {});
-  }, [
-    livePreviewLimit,
-    refreshZoteroItems,
-    zotero.lastSyncedAt,
-    zotero.selectedCollectionKey,
-    zotero.status,
-  ]);
 
   function updateExpandedDirectories(
     updater: (currentValue: Set<string>) => Set<string>
@@ -1909,81 +1860,6 @@ export default function Sidebar() {
     void commitGitChanges(message).catch(() => {});
   }
 
-  async function promptForGitIdentity() {
-    const userName = await requestTextInput({
-      confirmLabel: "Next",
-      defaultValue: git.userName ?? "",
-      title: "Git user.name",
-    });
-
-    if (!userName) {
-      return;
-    }
-
-    const userEmail = await requestTextInput({
-      confirmLabel: "Next",
-      defaultValue: git.userEmail ?? "",
-      title: "Git user.email",
-    });
-
-    if (!userEmail) {
-      return;
-    }
-
-    const scope = await requestChoice<"global" | "local">({
-      choices: [
-        {
-          label: "Add local",
-          value: "local",
-        },
-        {
-          label: "Add global",
-          value: "global",
-        },
-      ],
-      message:
-        `Local keeps the identity in this repository only: ${describeGitIdentityPersistence("local")} Global reuses it across TeXForge projects: ${describeGitIdentityPersistence("global")}`,
-      title: "Save Git identity where?",
-    });
-
-    if (!scope) {
-      return;
-    }
-
-    void configureGitIdentity({
-      scope,
-      userEmail,
-      userName,
-    }).catch(() => {});
-  }
-
-  async function promptForRemote() {
-    const remoteUrl = await requestTextInput({
-      confirmLabel: "Next",
-      defaultValue: "",
-      title: "Remote repository URL",
-    });
-
-    if (!remoteUrl) {
-      return;
-    }
-
-    const remoteName = await requestTextInput({
-      confirmLabel: "Connect",
-      defaultValue: "origin",
-      title: "Remote name",
-    });
-
-    if (!remoteName) {
-      return;
-    }
-
-    void connectGitRemote({
-      name: remoteName,
-      url: remoteUrl,
-    }).catch(() => {});
-  }
-
   async function promptForCloneFromRemote() {
     const remoteUrl = await requestTextInput({
       confirmLabel: "Next",
@@ -2210,309 +2086,6 @@ export default function Sidebar() {
       defaultValue: attachmentSummary,
       message: "TeXForge could not open this attachment directly, so here are the attachment details.",
       title: "Attachment metadata",
-    });
-  }
-
-  async function promptForZoteroSettings() {
-    const bibliographyFiles = sourceFiles
-      .filter((file) => file.extension.toLowerCase() === ".bib")
-      .sort((left, right) => left.path.localeCompare(right.path));
-    let betterBibtexExportPaths =
-      project.config.bibliography.zotero.betterBibtexExportPaths;
-
-    if (bibliographyFiles.length > 0) {
-      const exportPathMode = await requestChoice<
-        "choose-existing" | "clear" | "manual"
-      >({
-        choices: [
-          { label: "Choose project .bib", value: "choose-existing" },
-          { label: "Manual path", value: "manual" },
-          { label: "Clear export", value: "clear" },
-        ],
-        message:
-          "Pick an exported bibliography file from the current project, or fall back to manual entry.",
-        title: "Better BibTeX export source",
-      });
-
-      if (!exportPathMode) {
-        return;
-      }
-
-      if (exportPathMode === "clear") {
-        betterBibtexExportPaths = [];
-      } else if (exportPathMode === "choose-existing") {
-        const selectedBibFile = await requestChoice<string>({
-          choices: bibliographyFiles.slice(0, 12).map((file) => ({
-            label: file.name,
-            value: file.path,
-          })),
-          message: "Choose the `.bib` export file TeXForge should watch for this project.",
-          title: "Select bibliography file",
-        });
-
-        if (!selectedBibFile) {
-          return;
-        }
-
-        betterBibtexExportPaths = [selectedBibFile];
-      } else {
-        const exportPathsInput = await requestTextInput({
-          confirmLabel: "Next",
-          defaultValue:
-            project.config.bibliography.zotero.betterBibtexExportPaths.join(", "),
-          message:
-            "Enter workspace-relative Better BibTeX export paths as a comma-separated list. Leave blank to clear them.",
-          title: "Better BibTeX export paths",
-        });
-
-        if (exportPathsInput === null) {
-          return;
-        }
-
-        betterBibtexExportPaths = exportPathsInput
-          .split(",")
-          .map((entry) => entry.trim())
-          .filter(Boolean);
-      }
-    } else {
-      const exportPathsInput = await requestTextInput({
-        confirmLabel: "Next",
-        defaultValue:
-          project.config.bibliography.zotero.betterBibtexExportPaths.join(", "),
-        message:
-          "No `.bib` files were found in the project yet, so enter a workspace-relative export path manually.",
-        title: "Better BibTeX export paths",
-      });
-
-      if (exportPathsInput === null) {
-        return;
-      }
-
-      betterBibtexExportPaths = exportPathsInput
-        .split(",")
-        .map((entry) => entry.trim())
-        .filter(Boolean);
-    }
-
-    const libraryLabel = await requestTextInput({
-      confirmLabel: "Next",
-      defaultValue: project.config.bibliography.zotero.libraryLabel ?? "",
-      message:
-        "Optional label shown in TeXForge, for example your library or collection name.",
-      title: "Zotero library label",
-    });
-
-    if (libraryLabel === null) {
-      return;
-    }
-
-    const credentialMode = await requestChoice<"clear" | "keep" | "update">({
-      choices: [
-        { label: "Keep current", value: "keep" },
-        { label: "Update API", value: "update" },
-        { label: "Clear API", value: "clear" },
-      ],
-      message:
-        "Optional direct API credentials are only needed for the later sync flow.",
-      title: "Zotero API credentials",
-    });
-
-    if (!credentialMode) {
-      return;
-    }
-
-    let libraryId = project.config.bibliography.zotero.libraryId;
-    let libraryType = project.config.bibliography.zotero.libraryType;
-    let apiKey = project.config.bibliography.zotero.apiKey;
-
-    if (credentialMode === "clear") {
-      libraryId = null;
-      apiKey = null;
-    }
-
-    if (credentialMode === "update") {
-      const nextLibraryId = await requestTextInput({
-        confirmLabel: "Next",
-        defaultValue: libraryId ?? "",
-        message: "Optional Zotero library identifier used for direct API sync.",
-        title: "Zotero library ID",
-      });
-
-      if (nextLibraryId === null) {
-        return;
-      }
-
-      const nextLibraryType = await requestChoice<"group" | "user">({
-        choices: [
-          { label: "User library", value: "user" },
-          { label: "Group library", value: "group" },
-        ],
-        title: "Zotero library type",
-      });
-
-      if (!nextLibraryType) {
-        return;
-      }
-
-      const nextApiKey = await requestTextInput({
-        confirmLabel: "Save",
-        defaultValue: apiKey ?? "",
-        message: "Optional Zotero API key for direct sync.",
-        title: "Zotero API key",
-      });
-
-      if (nextApiKey === null) {
-        return;
-      }
-
-      libraryId = nextLibraryId.trim() || null;
-      libraryType = nextLibraryType;
-      apiKey = nextApiKey.trim() || null;
-    }
-
-    void updateProjectZoteroSettings({
-      apiKey,
-      betterBibtexExportPaths,
-      libraryId,
-      libraryLabel: libraryLabel.trim() || null,
-      libraryType,
-    }).catch(() => {});
-  }
-
-  async function promptForZoteroLibraryDiscovery() {
-    const libraries = await discoverZoteroLibraries();
-
-    if (libraries.length === 0) {
-      return;
-    }
-
-    const selectedLibrary = await requestChoice<string>({
-      choices: libraries.slice(0, 12).map((library) => ({
-        label: library.label,
-        value: `${library.type}:${library.id}`,
-      })),
-      message: "Choose the Zotero library TeXForge should use for live sync.",
-      title: "Select Zotero library",
-    });
-
-    if (!selectedLibrary) {
-      return;
-    }
-
-    const [libraryType, libraryId] = selectedLibrary.split(":");
-    const library = libraries.find(
-      (entry) => entry.id === libraryId && entry.type === libraryType
-    );
-
-    if (!library) {
-      return;
-    }
-
-    void updateProjectZoteroSettings({
-      ...project.config.bibliography.zotero,
-      libraryId: library.id,
-      libraryLabel: library.label,
-      libraryType: library.type,
-    }).catch(() => {});
-  }
-
-  async function promptForZoteroCollections() {
-    const collections = await browseZoteroCollections();
-
-    if (collections.length === 0) {
-      return;
-    }
-
-    const collectionChoice = await requestChoice<string>({
-      choices: [
-        { label: "Top-level items", value: "__all__" },
-        ...collections.slice(0, 11).map((collection) => ({
-          label: collection.label,
-          value: collection.key,
-        })),
-      ],
-      message: "Choose a Zotero collection to preview live items from.",
-      title: "Browse Zotero collections",
-    });
-
-    if (!collectionChoice) {
-      return;
-    }
-
-    void refreshZoteroItems({
-      collectionKey: collectionChoice === "__all__" ? null : collectionChoice,
-      limit: Number(livePreviewLimit),
-    }).catch(() => {});
-  }
-
-  async function importZoteroItemToBibliography(item: ZoteroRemoteItem) {
-    await importZoteroItemToLocalBibliography({
-      bibliographyFiles: sourceFiles
-        .filter((file) => file.extension.toLowerCase() === ".bib")
-        .map((file) => ({ name: file.name, path: file.path })),
-      configuredSources: project.config.bibliography.sources,
-      createFile: async (targetPath, content) => createFile(targetPath, content),
-      exportItem: async (itemKey) => {
-        try {
-          const exportResponse = await fetch("/api/zotero", {
-            method: "POST",
-            headers: { "Content-Type": "application/json" },
-            body: JSON.stringify({
-              action: "export-item",
-              itemKey,
-            }),
-          });
-
-          if (!exportResponse.ok) {
-            return null;
-          }
-
-          const exportData = (await exportResponse.json().catch(() => null)) as
-            | { entry?: string; ok?: boolean }
-            | null;
-
-          return typeof exportData?.entry === "string" && exportData.entry.trim().length > 0
-            ? exportData.entry
-            : null;
-        } catch {
-          return null;
-        }
-      },
-      item,
-      readFile: async (targetPath) => {
-        const response = await fetch(
-          `/api/file?path=${encodeURIComponent(targetPath)}`,
-          { method: "GET" }
-        );
-        const data = (await response.json().catch(() => null)) as
-          | { content?: string; ok?: boolean }
-          | null;
-
-        if (!response.ok) {
-          throw new Error("Unable to read the selected bibliography file.");
-        }
-
-        return data?.content ?? "";
-      },
-      refreshBibliographyIndex: async () => {
-        await refreshBibliographyIndex();
-      },
-      requestChoice: ({ choices, message, title }) =>
-        requestChoice<string>({ choices, message, title }),
-      requestConfirmation,
-      writeFile: async (targetPath, content) => {
-        const writeResponse = await fetch("/api/file", {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({
-            action: "write",
-            content,
-            path: targetPath,
-          }),
-        });
-
-        return writeResponse.ok;
-      },
     });
   }
 
@@ -2888,37 +2461,43 @@ export default function Sidebar() {
           </div>
 
           <div className="space-y-1.5">
-            <div className="rounded-[16px] border border-[var(--tf-border)] bg-[var(--tf-surface)] p-2 shadow-[inset_0_1px_0_rgba(255,255,255,0.03)]">
-              <div className="flex items-start gap-2">
-                <BookOpen className="mt-0.5 h-4 w-4 shrink-0 text-[var(--tf-accent)]" />
-                <div className="min-w-0">
-                  <div className="text-[12px] leading-4.5 text-[var(--tf-text)]">
-                    {bibliography.totalEntries} indexed citation
-                    {bibliography.totalEntries === 1 ? "" : "s"}
-                  </div>
-                  <div className="mt-1 text-[11px] leading-4.5 text-[var(--tf-text-soft)]">
-                    {bibliography.totalFiles > 0
-                      ? bibliography.files.map((file) => file.path).join(", ")
-                      : "No .bib files detected yet."}
-                  </div>
+            <div className="rounded-[12px] border border-[var(--tf-border)] bg-[rgba(255,255,255,0.025)] p-2">
+              <div className="mb-2 flex flex-wrap items-center justify-between gap-2 text-[10px] uppercase tracking-[0.14em] text-[var(--tf-text-muted)]">
+                <div className="flex flex-wrap gap-1.5">
+                  <span className="rounded-full border border-[rgba(104,184,132,0.22)] bg-[rgba(104,184,132,0.08)] px-2 py-0.5 text-[#b9e6c6]">
+                    {bibliography.totalEntries} keys
+                  </span>
+                  <span
+                    className={`rounded-full border px-2 py-0.5 ${
+                      bibliography.totalIssues > 0
+                        ? "border-[rgba(235,96,91,0.22)] bg-[rgba(235,96,91,0.08)] text-[#f1a29d]"
+                        : "border-[var(--tf-border)] bg-white/[0.03]"
+                    }`}
+                  >
+                    {bibliography.totalIssues} issues
+                  </span>
+                  <span className="rounded-full border border-[var(--tf-border)] bg-white/[0.03] px-2 py-0.5">
+                    {zotero.items.length} live
+                  </span>
+                </div>
+                <div className="flex gap-1.5">
+                  <button
+                    type="button"
+                    onClick={() => void refreshBibliographyIndex()}
+                    className="rounded-full border border-[var(--tf-border)] bg-white/[0.03] px-2.5 py-0.5 text-[9px] font-medium uppercase tracking-[0.14em] text-[var(--tf-text)] transition hover:border-[var(--tf-border-strong)] hover:bg-white/[0.06]"
+                  >
+                    Refresh
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => openSettings("bibliography")}
+                    className="rounded-full border border-[rgba(132,184,255,0.22)] bg-[rgba(132,184,255,0.08)] px-2.5 py-0.5 text-[9px] font-medium uppercase tracking-[0.14em] text-[#b7d6ff] transition hover:bg-[rgba(132,184,255,0.14)]"
+                  >
+                    Settings
+                  </button>
                 </div>
               </div>
-              <div className="mt-2 flex flex-wrap gap-1">
-                <span className="rounded-full border border-[rgba(104,184,132,0.22)] bg-[rgba(104,184,132,0.08)] px-2 py-0.5 text-[10px] uppercase tracking-[0.14em] text-[#b9e6c6]">
-                  {bibliography.totalEntries} keys
-                </span>
-                <span
-                  className={`rounded-full border px-2 py-0.5 text-[10px] uppercase tracking-[0.14em] ${
-                    bibliography.totalIssues > 0
-                      ? "border-[rgba(235,96,91,0.22)] bg-[rgba(235,96,91,0.08)] text-[#f1a29d]"
-                      : "border-[var(--tf-border)] bg-white/[0.03] text-[var(--tf-text-muted)]"
-                  }`}
-                >
-                  {bibliography.totalIssues} issue
-                  {bibliography.totalIssues === 1 ? "" : "s"}
-                </span>
-              </div>
-              <div className="mt-2 grid gap-1.5 md:grid-cols-[minmax(0,1fr)_auto_auto]">
+              <div>
                 <label className="relative block">
                   <span className="sr-only">Search citations</span>
                   <Search className="pointer-events-none absolute left-2 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-[var(--tf-text-muted)]" />
@@ -2930,48 +2509,6 @@ export default function Sidebar() {
                     className="w-full rounded-2xl border border-[var(--tf-border)] bg-[rgba(9,12,18,0.72)] py-1.5 pl-7 pr-3 text-[11px] text-[var(--tf-text)] outline-none transition hover:border-[var(--tf-border-strong)] focus:border-[var(--tf-border-strong)]"
                   />
                 </label>
-                <label className="flex items-center gap-2 rounded-2xl border border-[var(--tf-border)] bg-[rgba(9,12,18,0.5)] px-2 py-1 text-[10px] uppercase tracking-[0.14em] text-[var(--tf-text-muted)]">
-                  Local
-                  <select
-                    value={citationPreviewLimit}
-                    onChange={(event) => setCitationPreviewLimit(event.target.value)}
-                    className="rounded-xl border border-[var(--tf-border)] bg-[rgba(9,12,18,0.82)] px-2 py-1 text-[10px] text-[var(--tf-text)] outline-none"
-                  >
-                    <option value="4">4</option>
-                    <option value="6">6</option>
-                    <option value="8">8</option>
-                    <option value="12">12</option>
-                  </select>
-                </label>
-                <label className="flex items-center gap-2 rounded-2xl border border-[var(--tf-border)] bg-[rgba(9,12,18,0.5)] px-2 py-1 text-[10px] uppercase tracking-[0.14em] text-[var(--tf-text-muted)]">
-                  Live
-                  <select
-                    value={livePreviewLimit}
-                    onChange={(event) => setLivePreviewLimit(event.target.value)}
-                    className="rounded-xl border border-[var(--tf-border)] bg-[rgba(9,12,18,0.82)] px-2 py-1 text-[10px] text-[var(--tf-text)] outline-none"
-                  >
-                    <option value="3">3</option>
-                    <option value="6">6</option>
-                    <option value="8">8</option>
-                    <option value="12">12</option>
-                  </select>
-                </label>
-              </div>
-              <div className="mt-2 flex flex-wrap gap-1.5">
-                <button
-                  type="button"
-                  onClick={() => void refreshBibliographyIndex()}
-                  className="rounded-full border border-[var(--tf-border)] bg-white/[0.03] px-2.5 py-0.5 text-[9px] font-medium uppercase tracking-[0.14em] text-[var(--tf-text)] transition hover:border-[var(--tf-border-strong)] hover:bg-white/[0.06]"
-                >
-                  Refresh
-                </button>
-                <button
-                  type="button"
-                  onClick={promptForZoteroSettings}
-                  className="rounded-full border border-[rgba(132,184,255,0.22)] bg-[rgba(132,184,255,0.08)] px-2.5 py-0.5 text-[9px] font-medium uppercase tracking-[0.14em] text-[#b7d6ff] transition hover:bg-[rgba(132,184,255,0.14)]"
-                >
-                  Zotero
-                </button>
               </div>
             </div>
 
@@ -3142,133 +2679,6 @@ export default function Sidebar() {
                 </div>
               </div>
             ) : null}
-
-            <div className="rounded-[16px] border border-[rgba(132,184,255,0.16)] bg-[rgba(132,184,255,0.05)] p-2">
-              <button
-                type="button"
-                onClick={() => setIsZoteroPreviewOpen((currentValue) => !currentValue)}
-                className="flex w-full items-start justify-between gap-3 text-left"
-              >
-                <div className="min-w-0">
-                  <div className="text-[11px] font-medium uppercase tracking-[0.14em] text-[var(--tf-text)]">
-                    Zotero live
-                  </div>
-                  <div className="mt-0.5 text-[10px] leading-4 text-[var(--tf-text-muted)]">
-                    {project.config.bibliography.zotero.libraryLabel ?? "No Zotero library selected"}
-                    {zotero.lastSyncedAt
-                      ? ` · ${zotero.status} ${new Intl.DateTimeFormat(undefined, {
-                          hour: "2-digit",
-                          minute: "2-digit",
-                        }).format(new Date(zotero.lastSyncedAt))}`
-                      : " · not synced yet"}
-                  </div>
-                </div>
-                <div className="flex shrink-0 items-center gap-1 text-[10px] uppercase tracking-[0.14em] text-[var(--tf-text-muted)]">
-                  <span>{zotero.items.length} live</span>
-                  <span>{isZoteroPreviewOpen ? "Hide" : "Show"}</span>
-                </div>
-              </button>
-
-              {isZoteroPreviewOpen ? (
-                <div className="mt-2 space-y-2">
-                  <div className="flex flex-wrap gap-1">
-                    <button
-                      type="button"
-                      onClick={() => void promptForZoteroLibraryDiscovery()}
-                      className="rounded-full border border-[rgba(132,184,255,0.22)] bg-[rgba(132,184,255,0.08)] px-2.5 py-0.5 text-[9px] font-medium uppercase tracking-[0.14em] text-[#b7d6ff] transition hover:bg-[rgba(132,184,255,0.14)]"
-                    >
-                      Discover
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => void promptForZoteroCollections()}
-                      className="rounded-full border border-[var(--tf-border)] bg-white/[0.03] px-2.5 py-0.5 text-[9px] font-medium uppercase tracking-[0.14em] text-[var(--tf-text)] transition hover:border-[var(--tf-border-strong)] hover:bg-white/[0.06]"
-                    >
-                      Collections
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() =>
-                        void refreshZoteroItems({
-                          collectionKey: zotero.selectedCollectionKey,
-                          limit: Number(livePreviewLimit),
-                        })
-                      }
-                      className="rounded-full border border-[rgba(104,184,132,0.22)] bg-[rgba(104,184,132,0.08)] px-2.5 py-0.5 text-[9px] font-medium uppercase tracking-[0.14em] text-[#b9e6c6] transition hover:bg-[rgba(104,184,132,0.14)]"
-                    >
-                      Refresh
-                    </button>
-                    {selectedZoteroCollection ? (
-                      <button
-                        type="button"
-                        onClick={() =>
-                          void refreshZoteroItems({
-                            collectionKey: null,
-                            limit: Number(livePreviewLimit),
-                          })
-                        }
-                        className="rounded-full border border-[var(--tf-border)] bg-white/[0.03] px-2.5 py-0.5 text-[9px] font-medium uppercase tracking-[0.14em] text-[var(--tf-text)] transition hover:border-[var(--tf-border-strong)] hover:bg-white/[0.06]"
-                      >
-                        Clear collection
-                      </button>
-                    ) : null}
-                  </div>
-
-                  <div className="flex flex-wrap items-center gap-1 text-[10px] uppercase tracking-[0.14em] text-[var(--tf-text-muted)]">
-                    <span className="rounded-full border border-[rgba(132,184,255,0.22)] bg-[rgba(132,184,255,0.08)] px-2 py-0.5 text-[#b7d6ff]">
-                      {project.config.bibliography.zotero.libraryLabel ?? "No Zotero label"}
-                    </span>
-                    <span className="rounded-full border border-[var(--tf-border)] bg-white/[0.03] px-2 py-0.5">
-                      {project.config.bibliography.zotero.apiKey ? "API ready" : "API optional"}
-                    </span>
-                    <span className="rounded-full border border-[var(--tf-border)] bg-white/[0.03] px-2 py-0.5">
-                      {bibliography.watch.enabled
-                        ? `${bibliography.watch.availableExportPaths.length}/${bibliography.watch.exportPaths.length} watched`
-                        : "Watch off"}
-                    </span>
-                    {selectedZoteroCollection ? (
-                      <span className="rounded-full border border-[rgba(231,145,58,0.2)] bg-[rgba(231,145,58,0.1)] px-2 py-0.5 text-[#f3bf80]">
-                        {selectedZoteroCollection.label}
-                      </span>
-                    ) : null}
-                  </div>
-
-                  {zotero.items.length > 0 ? (
-                    <div className="space-y-1">
-                      {visibleZoteroItems.map((item) => (
-                        <div
-                          key={item.itemKey}
-                          className="rounded-2xl border border-[rgba(132,184,255,0.14)] bg-[rgba(255,255,255,0.02)] px-2 py-1.5"
-                        >
-                          <div className="flex items-center justify-between gap-2">
-                            <span className="truncate font-mono text-[10px] text-[#b7d6ff]">
-                              {item.citationKey}
-                            </span>
-                            <button
-                              type="button"
-                              onClick={() => void importZoteroItemToBibliography(item)}
-                              className="rounded-full border border-[rgba(104,184,132,0.18)] bg-[rgba(104,184,132,0.08)] px-2 py-0.5 text-[9px] font-medium uppercase tracking-[0.12em] text-[#b9e6c6] transition hover:bg-[rgba(104,184,132,0.14)]"
-                            >
-                              Add to .bib
-                            </button>
-                          </div>
-                          <div className="mt-0.5 truncate text-[11px] text-[var(--tf-text)]">
-                            {item.title ?? "Untitled Zotero item"}
-                          </div>
-                          <div className="mt-0.5 truncate text-[10px] text-[var(--tf-text-soft)]">
-                            {formatZoteroItemSummary(item)}
-                          </div>
-                        </div>
-                      ))}
-                    </div>
-                  ) : (
-                    <div className="rounded-2xl border border-dashed border-[var(--tf-border)] px-2 py-1.5 text-[11px] text-[var(--tf-text-soft)]">
-                      No live Zotero items loaded yet.
-                    </div>
-                  )}
-                </div>
-              ) : null}
-            </div>
 
           </div>
         </section>
@@ -3471,33 +2881,22 @@ export default function Sidebar() {
                   </div>
                 ) : null}
 
-                <div className="mt-2 rounded-[16px] border border-[var(--tf-border)] bg-[rgba(255,255,255,0.02)] p-2">
-                  <div className="flex items-start justify-between gap-3">
-                    <div className="min-w-0">
-                      <div className="text-[10px] uppercase tracking-[0.16em] text-[var(--tf-text-muted)]">
-                        Identity
+                {!git.identityConfigured ? (
+                  <div className="mt-2 rounded-[16px] border border-[rgba(235,96,91,0.2)] bg-[rgba(235,96,91,0.08)] px-2.5 py-2">
+                    <div className="flex items-center justify-between gap-2">
+                      <div className="min-w-0 text-[11px] leading-4 text-[#ffd2ce]">
+                        Git identity is required before creating commits.
                       </div>
-                      <div className="mt-1 text-[11px] leading-4.5 text-[var(--tf-text)]">
-                        {git.identityConfigured
-                          ? `${git.userName ?? "Git user"} <${git.userEmail ?? ""}>`
-                          : "Git user.name and user.email are not configured yet."}
-                      </div>
-                      <div className="mt-1 text-[10px] leading-4 text-[var(--tf-text-soft)]">
-                        Local identity stays with this repo. Global identity stays with the
-                        current container user profile and can reset after a rebuild.
-                      </div>
-                    </div>
-                    {!git.identityConfigured ? (
                       <button
                         type="button"
-                        onClick={promptForGitIdentity}
+                        onClick={() => openSettings("git")}
                         className="shrink-0 rounded-full border border-[rgba(235,96,91,0.22)] bg-[rgba(235,96,91,0.1)] px-2.5 py-0.5 text-[9px] font-medium uppercase tracking-[0.14em] text-[#ffd2ce] transition hover:bg-[rgba(235,96,91,0.16)]"
                       >
-                        Set identity
+                        Settings
                       </button>
-                    ) : null}
+                    </div>
                   </div>
-                </div>
+                ) : null}
 
                 {gitActionLabel ? (
                   <div className="mt-2 rounded-[16px] border border-[rgba(132,184,255,0.18)] bg-[rgba(132,184,255,0.08)] px-2.5 py-2">
@@ -3768,11 +3167,11 @@ export default function Sidebar() {
                             <div className="flex flex-wrap gap-1.5">
                               <button
                                 type="button"
-                                onClick={promptForRemote}
+                                onClick={() => openSettings("git")}
                                 disabled={isGitBusy}
                                 className="rounded-full border border-[var(--tf-border)] bg-white/[0.03] px-2.5 py-0.5 text-[9px] font-medium uppercase tracking-[0.14em] text-[var(--tf-text)] transition hover:border-[var(--tf-border-strong)] hover:bg-white/[0.06]"
                               >
-                                Remote
+                                Settings
                               </button>
                               <button
                                 type="button"
@@ -3803,18 +3202,16 @@ export default function Sidebar() {
                             </div>
                             <button
                               type="button"
-                              onClick={promptForGitIdentity}
+                              onClick={() => openSettings("git")}
                               disabled={isGitBusy}
                               className="rounded-full border border-[var(--tf-border)] bg-white/[0.03] px-2.5 py-0.5 text-[9px] font-medium uppercase tracking-[0.14em] text-[var(--tf-text)] transition hover:border-[var(--tf-border-strong)] hover:bg-white/[0.06]"
                             >
-                              Identity
+                              Settings
                             </button>
                           </div>
 
                           <div className="mt-2 rounded-[10px] border border-white/[0.04] bg-[rgba(9,12,18,0.24)] px-2 py-1.5 text-[10px] leading-4 text-[var(--tf-text-soft)]">
-                            `Local` identity is saved in `.git/config`. `Global` identity is saved
-                            for the current container user and may need to be set again after
-                            Docker rebuilds.
+                            Identity details now live in Settings.
                           </div>
                         </div>
                       </div>
@@ -4037,10 +3434,10 @@ export default function Sidebar() {
                 <div className="flex flex-wrap gap-1.5">
                   <button
                     type="button"
-                    onClick={promptForGitIdentity}
+                    onClick={() => openSettings("git")}
                     className="rounded-full border border-[var(--tf-border)] bg-white/[0.03] px-2.5 py-0.5 text-[9px] font-medium uppercase tracking-[0.14em] text-[var(--tf-text)] transition hover:border-[var(--tf-border-strong)] hover:bg-white/[0.06]"
                   >
-                    Identity setup
+                    Git settings
                   </button>
                 </div>
               </div>

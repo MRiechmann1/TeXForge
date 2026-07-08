@@ -17,6 +17,7 @@ export default function Topbar() {
       compileProject,
       openCommandPalette,
       openProjectSwitcher,
+      openSettings,
       requestChoice,
       saveActiveFile,
     },
@@ -134,6 +135,14 @@ export default function Topbar() {
             className="rounded-lg border border-[var(--tf-border)] bg-white/[0.03] px-3 py-1 text-xs font-medium text-[var(--tf-text)] transition hover:border-[var(--tf-border-strong)] hover:bg-white/[0.06] disabled:cursor-default disabled:opacity-60"
           >
             Export
+          </button>
+
+          <button
+            type="button"
+            onClick={() => openSettings()}
+            className="rounded-lg border border-[var(--tf-border)] bg-white/[0.03] px-3 py-1 text-xs font-medium text-[var(--tf-text)] transition hover:border-[var(--tf-border-strong)] hover:bg-white/[0.06]"
+          >
+            Settings
           </button>
 
           <button

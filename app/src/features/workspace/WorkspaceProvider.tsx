@@ -32,6 +32,7 @@ import type {
   ZoteroSyncState,
 } from "@/lib/workspace/types";
 import { AppDialog } from "@/features/workspace/AppDialog";
+import SettingsPanel from "@/components/SettingsPanel";
 import {
   buildDirtyOpenFiles,
   buildRecentWorkspaces,
@@ -66,6 +67,11 @@ import {
   shouldAutoOpenProjectSwitcher,
   RECENT_WORKSPACES_STORAGE_KEY,
 } from "@/features/workspace/workspace-defaults";
+import {
+  CITATION_PREVIEW_LIMIT_STORAGE_KEY,
+  WORD_SUGGESTIONS_STORAGE_KEY,
+  ZOTERO_PREVIEW_LIMIT_STORAGE_KEY,
+} from "@/features/workspace/workspace-persistence";
 import { runDocumentLifecycleFlow } from "@/features/workspace/workspace-regression-flows";
 import {
   WorkspaceContext,
@@ -94,6 +100,7 @@ import {
   type ReviewThread,
   type ReviewThreadStatus,
   type SearchResponse,
+  type SettingsSection,
   type StoredReviewThreads,
   type WorkspaceCatalogResponse,
   type WorkspaceContextValue,
@@ -102,6 +109,43 @@ import {
 
 const REVIEW_THREADS_STORAGE_KEY = "texforge.review-threads";
 const REVIEW_THREADS_PATH = ".texforge/reviews/threads.json";
+
+function readStoredWordSuggestionsPreference() {
+  if (typeof window === "undefined") {
+    return true;
+  }
+
+  try {
+    const rawValue = window.localStorage.getItem(WORD_SUGGESTIONS_STORAGE_KEY);
+
+    if (rawValue === null) {
+      return true;
+    }
+
+    return rawValue === "true";
+  } catch {
+    return true;
+  }
+}
+
+function readStoredNumberPreference(
+  storageKey: string,
+  fallback: number,
+  allowedValues: number[]
+) {
+  if (typeof window === "undefined") {
+    return fallback;
+  }
+
+  try {
+    const rawValue = window.localStorage.getItem(storageKey);
+    const value = rawValue ? Number(rawValue) : fallback;
+
+    return allowedValues.includes(value) ? value : fallback;
+  } catch {
+    return fallback;
+  }
+}
 
 function normalizeReviewAnchorText(value: string | null | undefined) {
   return value?.replace(/\s+/g, " ").trim().toLowerCase() ?? "";
@@ -825,6 +869,9 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
   const [commandPaletteMode, setCommandPaletteMode] =
     useState<CommandPaletteMode>("all");
   const [projectSwitcherOpen, setProjectSwitcherOpen] = useState(false);
+  const [settingsOpen, setSettingsOpen] = useState(false);
+  const [settingsSection, setSettingsSection] =
+    useState<SettingsSection>("project");
   const [pendingCitationInsert, setPendingCitationInsert] =
     useState<CitationInsertRequest | null>(null);
   const [reviewThreads, setReviewThreads] = useState<ReviewThread[]>([]);
@@ -839,6 +886,9 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
     useState<PreviewJumpTarget | null>(null);
   const [appDialogRequest, setAppDialogRequest] =
     useState<AppDialogRequest | null>(null);
+  const [wordSuggestionsEnabled, setWordSuggestionsEnabledState] = useState(true);
+  const [citationPreviewLimit, setCitationPreviewLimitState] = useState(6);
+  const [zoteroPreviewLimit, setZoteroPreviewLimitState] = useState(6);
 
   const activeSession = activeFile ? fileSessions[activeFile] : undefined;
   const content = activeSession?.content ?? "";
@@ -3168,6 +3218,41 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
     } catch {}
   }
 
+  function setWordSuggestionsEnabled(enabled: boolean) {
+    setWordSuggestionsEnabledState(enabled);
+
+    try {
+      window.localStorage.setItem(
+        WORD_SUGGESTIONS_STORAGE_KEY,
+        String(enabled)
+      );
+    } catch {}
+  }
+
+  function setCitationPreviewLimit(limit: number) {
+    const normalizedLimit = [4, 6, 8, 12].includes(limit) ? limit : 6;
+    setCitationPreviewLimitState(normalizedLimit);
+
+    try {
+      window.localStorage.setItem(
+        CITATION_PREVIEW_LIMIT_STORAGE_KEY,
+        String(normalizedLimit)
+      );
+    } catch {}
+  }
+
+  function setZoteroPreviewLimit(limit: number) {
+    const normalizedLimit = [3, 6, 8, 12].includes(limit) ? limit : 6;
+    setZoteroPreviewLimitState(normalizedLimit);
+
+    try {
+      window.localStorage.setItem(
+        ZOTERO_PREVIEW_LIMIT_STORAGE_KEY,
+        String(normalizedLimit)
+      );
+    } catch {}
+  }
+
   function setCompileTarget(target: string) {
     const normalizedTarget = normalizeClientPath(target);
     if (project.compileTargets.length === 0) {
@@ -3561,6 +3646,23 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
   const bootstrapWorkspace = useEffectEvent(() => {
     void (async () => {
       setAutoCompileEnabledState(readStoredAutoCompilePreference());
+      setWordSuggestionsEnabledState(readStoredWordSuggestionsPreference());
+      setCitationPreviewLimitState(
+        readStoredNumberPreference(CITATION_PREVIEW_LIMIT_STORAGE_KEY, 6, [
+          4,
+          6,
+          8,
+          12,
+        ])
+      );
+      setZoteroPreviewLimitState(
+        readStoredNumberPreference(ZOTERO_PREVIEW_LIMIT_STORAGE_KEY, 6, [
+          3,
+          6,
+          8,
+          12,
+        ])
+      );
       setRecentWorkspacesState(readStoredRecentWorkspaces());
       const workspaceCatalog = await refreshWorkspaces();
       setProjectSwitcherOpen(shouldAutoOpenProjectSwitcher(workspaceCatalog));
@@ -3689,6 +3791,7 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
     activeFile,
     autoCompileEnabled,
     bibliography,
+    citationPreviewLimit,
     compileTarget,
     compileState,
     content,
@@ -3720,11 +3823,15 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
     sourceFiles,
     workspacePath,
     workspaces,
+    wordSuggestionsEnabled,
+    zoteroPreviewLimit,
     zotero,
     ui: {
       commandPaletteOpen,
       commandPaletteMode,
       projectSwitcherOpen,
+      settingsOpen,
+      settingsSection,
       pendingCitationInsert,
       editorJumpTarget,
       gitPendingAction,
@@ -3759,6 +3866,7 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
         setCommandPaletteMode("all");
       },
       closeProjectSwitcher: () => setProjectSwitcherOpen(false),
+      closeSettings: () => setSettingsOpen(false),
       compileProject,
       commitGitChanges,
       configureGitIdentity,
@@ -3782,6 +3890,10 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
         setCommandPaletteOpen(true);
       },
       openProjectSwitcher: () => setProjectSwitcherOpen(true),
+      openSettings: (section = "project") => {
+        setSettingsSection(section);
+        setSettingsOpen(true);
+      },
       openFile,
       openFileAtPosition,
       pullGitRepository,
@@ -3811,8 +3923,12 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
       highlightReviewThread: (threadId) => setHighlightedReviewThreadId(threadId),
       stageGitPaths,
       setAutoCompileEnabled,
+      setCitationPreviewLimit,
       setCompileTarget,
       setContent: updateContent,
+      setSettingsSection,
+      setWordSuggestionsEnabled,
+      setZoteroPreviewLimit,
       switchWorkspace,
       toggleCommandPalette: () => {
         setCommandPaletteMode("all");
@@ -3830,6 +3946,7 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
   return (
     <WorkspaceContext.Provider value={value}>
       {children}
+      <SettingsPanel />
       <AppDialog
         key={appDialogRequest?.id ?? "empty"}
         request={appDialogRequest}

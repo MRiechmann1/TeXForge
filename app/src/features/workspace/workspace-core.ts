@@ -40,6 +40,13 @@ export type DocumentLifecycleSource =
   | "retry-compile"
   | "save";
 export type CommandPaletteMode = "all" | "citations" | "files";
+export type SettingsSection =
+  | "project"
+  | "editor"
+  | "preview"
+  | "bibliography"
+  | "git"
+  | "review";
 
 export type FileSession = {
   content: string;
@@ -147,6 +154,7 @@ export type WorkspaceContextValue = {
   compileTarget: string;
   compileState: CompileState;
   content: string;
+  citationPreviewLimit: number;
   documentLifecycle: DocumentLifecycleState;
   diagnostics: CompileDiagnostic[];
   directories: WorkspaceDirectory[];
@@ -179,11 +187,15 @@ export type WorkspaceContextValue = {
   mountedProjectsRoot: MountedProjectsRoot;
   workspacePath: string;
   workspaces: WorkspaceProject[];
+  wordSuggestionsEnabled: boolean;
+  zoteroPreviewLimit: number;
   zotero: ZoteroSyncState;
   ui: {
     commandPaletteOpen: boolean;
     commandPaletteMode: CommandPaletteMode;
     projectSwitcherOpen: boolean;
+    settingsOpen: boolean;
+    settingsSection: SettingsSection;
     pendingCitationInsert: CitationInsertRequest | null;
     editorJumpTarget: EditorJumpTarget | null;
     gitPendingAction: string | null;
@@ -203,6 +215,7 @@ export type WorkspaceContextValue = {
     closeActiveFile: (filePath: string) => Promise<void>;
     closeCommandPalette: () => void;
     closeProjectSwitcher: () => void;
+    closeSettings: () => void;
     compileProject: () => Promise<void>;
     commitGitChanges: (message: string) => Promise<boolean>;
     createReviewThread: (input: {
@@ -261,6 +274,7 @@ export type WorkspaceContextValue = {
     insertCitationKey: (citationKey: string) => boolean;
     openCommandPalette: (mode?: CommandPaletteMode) => void;
     openProjectSwitcher: () => void;
+    openSettings: (section?: SettingsSection) => void;
     openFile: (filePath: string) => Promise<void>;
     openFileAtPosition: (
       filePath: string,
@@ -328,9 +342,13 @@ export type WorkspaceContextValue = {
     highlightReviewThread: (threadId: string) => void;
     stageGitPaths: (paths: string[]) => Promise<boolean>;
     setAutoCompileEnabled: (enabled: boolean) => void;
+    setCitationPreviewLimit: (limit: number) => void;
     setCompileTarget: (target: string) => void;
     switchWorkspace: (workspacePath: string) => Promise<boolean>;
     setContent: (value: string, changes?: EditorContentChange[]) => void;
+    setSettingsSection: (section: SettingsSection) => void;
+    setWordSuggestionsEnabled: (enabled: boolean) => void;
+    setZoteroPreviewLimit: (limit: number) => void;
     toggleCommandPalette: () => void;
     toggleProjectSwitcher: () => void;
     unstageGitPaths: (paths: string[]) => Promise<boolean>;

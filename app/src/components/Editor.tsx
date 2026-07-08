@@ -5,7 +5,6 @@ import MonacoEditor from "@monaco-editor/react";
 import type * as MonacoNamespace from "monaco-editor";
 
 import type { ReviewThreadRange } from "@/features/workspace/workspace-core";
-import { WORD_SUGGESTIONS_STORAGE_KEY } from "@/features/workspace/workspace-persistence";
 import { useWorkspace } from "@/features/workspace/WorkspaceProvider";
 import type {
   BibliographyEntry,
@@ -99,15 +98,6 @@ function buildMarkerMessage(diagnostic: CompileDiagnostic) {
   return diagnostic.source === "latex"
     ? diagnostic.message
     : `${diagnostic.source}: ${diagnostic.message}`;
-}
-
-function setStoredWordSuggestionsPreference(enabled: boolean) {
-  try {
-    window.localStorage.setItem(
-      WORD_SUGGESTIONS_STORAGE_KEY,
-      String(enabled)
-    );
-  } catch {}
 }
 
 function normalizeLookupValue(value: string) {
@@ -235,24 +225,6 @@ function scoreLookupMatch(value: string, query: string) {
   }
 
   return 0;
-}
-
-function readStoredWordSuggestionsPreference() {
-  if (typeof window === "undefined") {
-    return true;
-  }
-
-  try {
-    const rawValue = window.localStorage.getItem(WORD_SUGGESTIONS_STORAGE_KEY);
-
-    if (rawValue === null) {
-      return true;
-    }
-
-    return rawValue === "true";
-  } catch {
-    return true;
-  }
 }
 
 function completionKindFor(
@@ -629,6 +601,7 @@ export default function Editor() {
     lastSavedLabel,
     openFiles,
     reviewThreads,
+    wordSuggestionsEnabled,
     zotero,
     ui: { editorJumpTarget, pendingCitationInsert },
     actions: {
@@ -640,6 +613,7 @@ export default function Editor() {
       revealSourceInPreview,
       saveActiveFile,
       setContent,
+      setWordSuggestionsEnabled,
     },
   } = useWorkspace();
   const editorRef = useRef<MonacoEditorInstance | null>(null);
@@ -651,7 +625,6 @@ export default function Editor() {
   const [workspaceAssistIndex, setWorkspaceAssistIndex] = useState<WorkspaceAssistIndex>({
     labels: [],
   });
-  const [wordSuggestionsEnabled, setWordSuggestionsEnabled] = useState(true);
   const activeFileRef = useRef(activeFile);
   const bibliographyEntriesRef = useRef(bibliography.entries);
   const contentRef = useRef(content);
@@ -704,12 +677,6 @@ export default function Editor() {
     () => resolveEditorLanguage(activeFile),
     [activeFile]
   );
-
-  useEffect(() => {
-    queueMicrotask(() => {
-      setWordSuggestionsEnabled(readStoredWordSuggestionsPreference());
-    });
-  }, []);
 
   useEffect(() => {
     activeFileRef.current = activeFile;
@@ -1310,11 +1277,7 @@ export default function Editor() {
   }, [monaco]);
 
   function toggleWordSuggestions() {
-    setWordSuggestionsEnabled((currentValue) => {
-      const nextValue = !currentValue;
-      setStoredWordSuggestionsPreference(nextValue);
-      return nextValue;
-    });
+    setWordSuggestionsEnabled(!wordSuggestionsEnabled);
   }
 
   async function addReviewNoteAtCursor() {

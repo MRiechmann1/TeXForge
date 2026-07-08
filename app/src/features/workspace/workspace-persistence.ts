@@ -4,6 +4,8 @@ export const EXPANDED_DIRECTORIES_STORAGE_KEY = "texforge.expanded-directories";
 export const SIDEBAR_TAB_STORAGE_KEY = "texforge.sidebar-tab";
 export const PDF_PREVIEW_STATE_STORAGE_KEY = "texforge.pdf-preview-state";
 export const WORD_SUGGESTIONS_STORAGE_KEY = "texforge.editor.word-suggestions";
+export const CITATION_PREVIEW_LIMIT_STORAGE_KEY = "texforge.citations.preview-limit";
+export const ZOTERO_PREVIEW_LIMIT_STORAGE_KEY = "texforge.zotero.preview-limit";
 
 export const PANEL_LAYOUT_STORAGE_KEYS = {
   horizontal: "texforge-shell-horizontal",

@@ -172,7 +172,21 @@ Steps:
 6. Add guided conflict awareness to the Git workflow by surfacing diverged state early, warning about stale local work, and introducing a lightweight conflict resolution view for common text-based project files.
 7. Build anchor re-location for review comments so line-linked notes can survive moderate edits by using both line metadata and nearby text excerpts when reopening a project after changes.
 
-### 13. History And Restore
+### 13. Settings And UI Cleanup
+
+Goal: declutter the daily writing interface by moving setup, preferences, and secondary explanations into a dedicated settings area while keeping core workflows fast.
+
+Steps:
+
+1. Add a dedicated Settings view for project, editor, preview/compile, bibliography/Zotero, Git, and review preferences.
+2. Move persistent setup controls such as Git identity, remote configuration, Zotero library settings, compile target defaults, and UI preferences out of the daily workflow panels where possible.
+3. Simplify the Citations tab into search, citation results, issue status, and immediate citation actions, with Zotero setup and preview-count options living in Settings.
+4. Simplify the Git tab into branch/status, working-tree changes, commit/sync actions, and conflict alerts, with identity, remote management, history details, and advanced mode moved into Settings or compact secondary sections.
+5. Simplify the Review tab into note creation, open-thread triage, replies, status changes, and source navigation, with storage explanations and review preferences moved into Settings.
+6. Replace repeated explanatory cards, large badges, and nested panels with compact status rows, action strips, collapsible advanced sections, and consistent empty/error states.
+7. Add command palette entries for opening Settings and jumping directly to common settings sections such as Git identity, Zotero, compile target, and editor preferences.
+
+### 14. History And Restore
 
 Goal: turn Git commit history into a safe, understandable time-travel workflow for browsing, comparison, and recovery.
 
@@ -185,7 +199,7 @@ Steps:
 5. Add restore-project-from-history with strong confirmation language, a safety snapshot, and a clear path back if the restore was not intended.
 6. Add guided history actions such as `Browse past version`, `Restore this file`, and `Restore project snapshot` so non-experts can use history without learning raw Git commands.
 
-### 14. Knowledge Export And LLM Handoff
+### 15. Knowledge Export And LLM Handoff
 
 Goal: make TeXForge useful not only for writing LaTeX, but also for handing content cleanly to LLMs and other downstream tools.
 
@@ -199,7 +213,7 @@ Steps:
 6. Add an `LLM export` mode for the whole project that produces a structured bundle, for example overview, chapter order, cleaned content, citation appendix, and optional raw-source appendix.
 7. Add quick actions such as `Copy as Markdown`, `Copy as plain text`, and `Export LLM bundle` in the editor, project tools, and command palette.
 
-### 15. Better Autocomplete And QoL Writing Flow
+### 16. Better Autocomplete And QoL Writing Flow
 
 Goal: make day-to-day writing faster and more forgiving through smarter completion, richer insert flows, and small workflow polish.
 
@@ -231,5 +245,4 @@ If you want the fastest path from "better-looking demo" to "credible alpha", bui
 
 ## Errors
 
-1. Comment jump when text befor the comment is changed
-2. Curser jumps to end of file during writing
+1. Setting window -> appearance like new project window
