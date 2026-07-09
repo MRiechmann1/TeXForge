@@ -7,6 +7,7 @@ import {
   type SettingsSection,
   useWorkspace,
 } from "@/features/workspace/workspace-core";
+import { PERSISTENCE_RULES } from "@/features/workspace/workspace-persistence";
 
 const SETTINGS_SECTIONS: Array<{ id: SettingsSection; label: string }> = [
   { id: "project", label: "Project" },
@@ -178,7 +179,7 @@ export default function SettingsPanel() {
     });
 
     if (!userName) {
-      return;
+      return false;
     }
 
     const userEmail = await requestTextInput({
@@ -188,22 +189,36 @@ export default function SettingsPanel() {
     });
 
     if (!userEmail) {
-      return;
+      return false;
     }
 
     const scope = await requestChoice<"local" | "global">({
-      choices: [
-        { label: "Local", value: "local" },
-        { label: "Global", value: "global" },
-      ],
+      choices: git.isRepository
+        ? [
+            { label: "Local", value: "local" },
+            { label: "Global", value: "global" },
+          ]
+        : [{ label: "Global", value: "global" }],
       title: "Git identity scope",
     });
 
     if (!scope) {
-      return;
+      return false;
     }
 
-    void configureGitIdentity({ scope, userEmail, userName });
+    return configureGitIdentity({ scope, userEmail, userName });
+  }
+
+  async function promptForGitInit() {
+    if (!git.identityConfigured) {
+      const configured = await promptForGitIdentity();
+
+      if (!configured) {
+        return;
+      }
+    }
+
+    void initializeGitRepository({ includeLatexGitIgnore: true });
   }
 
   async function promptForRemote() {
@@ -309,6 +324,13 @@ export default function SettingsPanel() {
             label="Editable files"
             value={`${sourceFiles.length} file${sourceFiles.length === 1 ? "" : "s"}`}
           />
+          {PERSISTENCE_RULES.map((rule) => (
+            <SettingsRow
+              key={rule.label}
+              label={`Persistence: ${rule.label}`}
+              value={`${rule.scope} / ${rule.detail}`}
+            />
+          ))}
         </>
       );
     }
@@ -486,9 +508,7 @@ export default function SettingsPanel() {
             action={
               !git.isRepository && git.hasGit ? (
                 <SettingsButton
-                  onClick={() =>
-                    void initializeGitRepository({ includeLatexGitIgnore: true })
-                  }
+                  onClick={() => void promptForGitInit()}
                 >
                   Initialize
                 </SettingsButton>
@@ -518,8 +538,20 @@ export default function SettingsPanel() {
             value={git.remotes.length > 0 ? git.remotes.join(", ") : "None"}
           />
           <SettingsRow
+            label="Branches"
+            value={`${git.branches.filter((branch) => !branch.remote).length} local, ${git.branches.filter((branch) => branch.remote).length} remote`}
+          />
+          <SettingsRow
+            label="History"
+            value={
+              git.commits.length > 0
+                ? `${git.commits.length} recent commit${git.commits.length === 1 ? "" : "s"} indexed`
+                : "No commits yet"
+            }
+          />
+          <SettingsRow
             label="Working tree"
-            value={`${git.stagedChanges.length} staged · ${git.unstagedChanges.length} unstaged`}
+            value={`${git.stagedChanges.length} staged / ${git.unstagedChanges.length} unstaged`}
           />
         </>
       );
@@ -541,10 +573,21 @@ export default function SettingsPanel() {
           value={`${reviewThreads.filter((thread) => thread.status !== "resolved").length} unresolved`}
         />
         <SettingsRow
+          label="Resolved"
+          value={`${reviewThreads.filter((thread) => thread.status === "resolved").length}`}
+        />
+        <SettingsRow
+          label="Source notes"
+          value={`${reviewThreads.filter((thread) => thread.path !== null).length}`}
+        />
+        <SettingsRow
           label="General notes"
           value={`${reviewThreads.filter((thread) => thread.path === null).length}`}
         />
-        <SettingsRow label="Storage" value=".texforge/reviews/threads.json" />
+        <SettingsRow
+          label="Storage"
+          value=".texforge/reviews/threads.json"
+        />
       </>
     );
   };

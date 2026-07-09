@@ -4,6 +4,7 @@ import {
   useEffect,
   useEffectEvent,
   useMemo,
+  useRef,
   useState,
   type ReactNode,
 } from "react";
@@ -875,6 +876,8 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
   const [pendingCitationInsert, setPendingCitationInsert] =
     useState<CitationInsertRequest | null>(null);
   const [reviewThreads, setReviewThreads] = useState<ReviewThread[]>([]);
+  const reviewThreadsRef = useRef<ReviewThread[]>([]);
+  const dirtyReviewAnchorPathsRef = useRef<Set<string>>(new Set());
   const [gitPendingAction, setGitPendingAction] = useState<string | null>(null);
   const [highlightedReviewThreadId, setHighlightedReviewThreadId] =
     useState<string | null>(null);
@@ -894,6 +897,11 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
   const content = activeSession?.content ?? "";
   const savedContent = activeSession?.savedContent ?? "";
   const isDirty = activeSession ? content !== savedContent : false;
+
+  function commitReviewThreadsState(nextThreads: ReviewThread[]) {
+    reviewThreadsRef.current = nextThreads;
+    setReviewThreads(nextThreads);
+  }
   const lastSavedAt = activeSession?.lastSavedAt ?? null;
   const isLoading = activeFile
     ? loadingFilePath === activeFile || !(activeSession?.isLoaded ?? false)
@@ -1326,7 +1334,8 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
 
       if (response.status === 404) {
         const migratedThreads = readStoredReviewThreads()[workspaceStorageKey] ?? [];
-        setReviewThreads(migratedThreads);
+        dirtyReviewAnchorPathsRef.current.clear();
+        commitReviewThreadsState(migratedThreads);
 
         if (migratedThreads.length > 0) {
           await persistReviewThreads(migratedThreads, { skipRefresh: true });
@@ -1350,7 +1359,8 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
         fetchFileContent
       );
 
-      setReviewThreads(relocatedThreads.threads);
+      dirtyReviewAnchorPathsRef.current.clear();
+      commitReviewThreadsState(relocatedThreads.threads);
 
       if (relocatedThreads.changed) {
         await persistReviewThreads(relocatedThreads.threads, { skipRefresh: true });
@@ -1358,7 +1368,8 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
 
       return relocatedThreads.threads;
     } catch {
-      setReviewThreads([]);
+      dirtyReviewAnchorPathsRef.current.clear();
+      commitReviewThreadsState([]);
       return [] as ReviewThread[];
     }
   }
@@ -1366,9 +1377,14 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
   async function updateStoredReviewThreads(
     updater: (currentThreads: ReviewThread[]) => ReviewThread[]
   ) {
-    let nextThreads = reviewThreads;
+    let nextThreads = reviewThreadsRef.current;
     setReviewThreads((currentThreads) => {
-      nextThreads = updater(currentThreads);
+      const currentThreadState =
+        currentThreads === reviewThreadsRef.current
+          ? currentThreads
+          : reviewThreadsRef.current;
+      nextThreads = updater(currentThreadState);
+      reviewThreadsRef.current = nextThreads;
       return nextThreads;
     });
 
@@ -1595,7 +1611,8 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
       return;
     }
 
-    const matchingThreads = reviewThreads.filter(
+    const currentThreads = reviewThreadsRef.current;
+    const matchingThreads = currentThreads.filter(
       (thread) => thread.path === normalizedPath && thread.line !== null
     );
 
@@ -1604,16 +1621,21 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
     }
 
     const relocatedThreads = await relocateReviewThreadsForContent(
-      reviewThreads,
+      currentThreads,
       async (path) => (path === normalizedPath ? nextContent : fetchFileContent(path))
     );
 
-    if (!relocatedThreads.changed) {
+    if (relocatedThreads.changed) {
+      commitReviewThreadsState(relocatedThreads.threads);
+      await persistReviewThreads(relocatedThreads.threads, { skipRefresh: true });
+      dirtyReviewAnchorPathsRef.current.delete(normalizedPath);
       return;
     }
 
-    setReviewThreads(relocatedThreads.threads);
-    await persistReviewThreads(relocatedThreads.threads, { skipRefresh: true });
+    if (dirtyReviewAnchorPathsRef.current.has(normalizedPath)) {
+      await persistReviewThreads(currentThreads, { skipRefresh: true });
+      dirtyReviewAnchorPathsRef.current.delete(normalizedPath);
+    }
   }
 
   async function updateProjectZoteroSettings(input: TexforgeZoteroConfig) {
@@ -2156,7 +2178,8 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
     });
     setGitDiff({ diff: null, error: null, isLoading: false });
     setPendingCitationInsert(null);
-    setReviewThreads([]);
+    dirtyReviewAnchorPathsRef.current.clear();
+    commitReviewThreadsState([]);
     setGitPendingAction(null);
     setHighlightedReviewThreadId(null);
     setLog("Compiler log will appear here.");
@@ -3037,6 +3060,38 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
     );
   }
 
+  async function mergeGitReference(reference: string) {
+    const normalizedReference = reference.trim();
+
+    if (!normalizedReference) {
+      setLog("A branch or ref is required.");
+      return false;
+    }
+
+    if (
+      dirtyOpenFiles.length > 0 &&
+      !(await requestConfirmation({
+        confirmLabel: "Merge",
+        message: "Dirty open tabs will be saved before merging.",
+        title: `Merge ${normalizedReference}?`,
+      }))
+    ) {
+      return false;
+    }
+
+    const savedAllDirtyFiles = await saveDirtyOpenFiles();
+
+    if (!savedAllDirtyFiles) {
+      return false;
+    }
+
+    return runGitMutation(
+      { action: "merge", reference: normalizedReference },
+      "Merge completed.",
+      { rehydrateActiveFile: true }
+    );
+  }
+
   async function fetchGitRepository() {
     if (
       git.remotes.length > 0 &&
@@ -3625,21 +3680,32 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
     });
 
     setReviewThreads((currentThreads) => {
+      const currentThreadState =
+        currentThreads === reviewThreadsRef.current
+          ? currentThreads
+          : reviewThreadsRef.current;
       const relocatedThreads =
         changes && changes.length > 0
           ? transformReviewThreadsForContentChanges(
-              currentThreads,
+              currentThreadState,
               activeFile,
               value,
               changes
             )
           : relocateReviewThreadsForPathContent(
-              currentThreads,
+              currentThreadState,
               activeFile,
               value
             );
 
-      return relocatedThreads.changed ? relocatedThreads.threads : currentThreads;
+      if (!relocatedThreads.changed) {
+        reviewThreadsRef.current = currentThreadState;
+        return currentThreadState;
+      }
+
+      reviewThreadsRef.current = relocatedThreads.threads;
+      dirtyReviewAnchorPathsRef.current.add(activeFile);
+      return relocatedThreads.threads;
     });
   }
 
@@ -3877,6 +3943,7 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
       createWorkspaceProject,
       discoverZoteroLibraries,
       initializeGitRepository,
+      mergeGitReference,
       importWorkspaceEntries,
       importWorkspaceProject,
       archiveWorkspaceProject,

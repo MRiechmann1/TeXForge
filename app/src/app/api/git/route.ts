@@ -16,6 +16,7 @@ import {
   discardGitPaths,
   fetchGitRepository,
   initializeGitRepository,
+  mergeGitReference,
   pullGitRepository,
   pushGitRepository,
   readGitFileDiff,
@@ -40,6 +41,7 @@ const GIT_ACTIONS = [
   "discard",
   "fetch",
   "init",
+  "merge",
   "pull",
   "push",
   "set-identity",
@@ -147,6 +149,13 @@ export async function POST(req: NextRequest) {
         workspaceRoot,
       });
       message = "Checkout completed.";
+    } else if (action === "merge") {
+      git = await mergeGitReference({
+        mountedWorkspaceRoot,
+        reference: requireString(body, "reference"),
+        workspaceRoot,
+      });
+      message = "Merge completed.";
     } else if (action === "fetch") {
       git = await fetchGitRepository({
         mountedWorkspaceRoot,

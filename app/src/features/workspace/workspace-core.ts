@@ -271,6 +271,7 @@ export type WorkspaceContextValue = {
     initializeGitRepository: (options?: {
       includeLatexGitIgnore?: boolean;
     }) => Promise<boolean>;
+    mergeGitReference: (reference: string) => Promise<boolean>;
     insertCitationKey: (citationKey: string) => boolean;
     openCommandPalette: (mode?: CommandPaletteMode) => void;
     openProjectSwitcher: () => void;

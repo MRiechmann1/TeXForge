@@ -420,6 +420,25 @@ export async function checkoutGitReference(options: {
   return detectGitRepository(options);
 }
 
+export async function mergeGitReference(options: {
+  mountedWorkspaceRoot: string;
+  reference: string;
+  workspaceRoot: string;
+}) {
+  const reference = options.reference.trim();
+
+  if (!reference) {
+    throw new RouteError("A branch or ref is required.", {
+      code: "INVALID_GIT_REFERENCE",
+      status: 400,
+    });
+  }
+
+  await ensureGitRepositoryAvailable(options);
+  await runGitCommandOrThrow(["merge", reference], options.workspaceRoot);
+  return detectGitRepository(options);
+}
+
 export async function readGitFileDiff(options: {
   mountedWorkspaceRoot: string;
   path: string;
