@@ -17,6 +17,25 @@ const SETTINGS_SECTIONS: Array<{ id: SettingsSection; label: string }> = [
   { id: "review", label: "Review" },
 ];
 
+function getSectionDescription(section: SettingsSection) {
+  switch (section) {
+    case "project":
+      return "Project config, entry file, and workspace-level metadata.";
+    case "editor":
+      return "Writing assistance and editing behavior that shape daily work.";
+    case "preview":
+      return "Compile defaults, PDF target selection, and preview behavior.";
+    case "bibliography":
+      return "Citation indexing, Zotero integration, and bibliography visibility.";
+    case "git":
+      return "Repository identity, remotes, and version-control setup.";
+    case "review":
+      return "Thread storage, review counts, and note workflow status.";
+    default:
+      return "TeXForge settings.";
+  }
+}
+
 function formatBoolean(value: boolean) {
   return value ? "On" : "Off";
 }
@@ -47,12 +66,12 @@ function SettingsRow({
   value: ReactNode;
 }) {
   return (
-    <div className="flex min-h-11 items-center justify-between gap-4 border-b border-white/[0.05] py-2 last:border-b-0">
+    <div className="flex min-h-12 items-center justify-between gap-4 border-b border-[var(--tf-border)] py-2.5 last:border-b-0">
       <div className="min-w-0">
-        <div className="text-[11px] uppercase tracking-[0.14em] text-[var(--tf-text-muted)]">
+        <div className="text-[10px] uppercase tracking-[0.16em] text-[var(--tf-text-muted)]">
           {label}
         </div>
-        <div className="mt-0.5 truncate text-sm text-[var(--tf-text)]">{value}</div>
+        <div className="mt-0.5 text-sm text-[var(--tf-text)]">{value}</div>
       </div>
       {action ? <div className="shrink-0">{action}</div> : null}
     </div>
@@ -146,6 +165,10 @@ export default function SettingsPanel() {
   if (!settingsOpen) {
     return null;
   }
+
+  const activeSection =
+    SETTINGS_SECTIONS.find((section) => section.id === settingsSection) ??
+    SETTINGS_SECTIONS[0];
 
   async function promptForGitIdentity() {
     const userName = await requestTextInput({
@@ -527,20 +550,41 @@ export default function SettingsPanel() {
   };
 
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/55 px-4 py-5 backdrop-blur-sm">
-      <div className="flex h-full max-h-[760px] w-full max-w-4xl overflow-hidden rounded-[18px] border border-[var(--tf-border)] bg-[var(--tf-surface)] shadow-2xl">
-        <div className="w-48 shrink-0 border-r border-white/[0.06] bg-black/10 p-3">
-          <div className="mb-3 flex items-center justify-between gap-2">
-            <div>
-              <div className="text-sm font-semibold text-[var(--tf-text)]">
-                Settings
+    <div className="fixed inset-0 z-30 flex items-start justify-center bg-[rgba(11,15,20,0.62)] px-4 pt-14 backdrop-blur-sm">
+      <section className="flex h-[min(860px,92vh)] w-full max-w-5xl flex-col overflow-hidden rounded-[24px] border border-[var(--tf-border-strong)] bg-[var(--tf-panel)] shadow-[0_36px_96px_rgba(0,0,0,0.42)]">
+        <div className="border-b border-[var(--tf-border)] px-5 py-4">
+          <div className="flex flex-col gap-3 lg:flex-row lg:items-start lg:justify-between">
+            <div className="min-w-0">
+              <div className="text-[10px] uppercase tracking-[0.26em] text-[var(--tf-text-muted)]">
+                Workspace Settings
               </div>
-              <div className="mt-0.5 text-[10px] uppercase tracking-[0.14em] text-[var(--tf-text-muted)]">
+              <h2 className="mt-1 font-serif text-[1.8rem] leading-none text-[var(--tf-text)]">
                 TeXForge
+              </h2>
+              <div className="mt-1 text-sm text-[var(--tf-text-soft)]">
+                Centralize setup, preferences, and secondary workflow controls in one place.
               </div>
             </div>
+
+            <div className="flex shrink-0 flex-wrap items-center gap-2">
+              <span className="rounded-full border border-[var(--tf-border)] bg-[var(--tf-surface)] px-2 py-0.5 text-[10px] uppercase tracking-[0.16em] text-[var(--tf-text-muted)]">
+                {SETTINGS_SECTIONS.length} sections
+              </span>
+              <span className="rounded-full border border-[var(--tf-border)] bg-[var(--tf-surface)] px-2 py-0.5 text-[10px] uppercase tracking-[0.16em] text-[var(--tf-text-muted)]">
+                {workspacePath || "workspace root"}
+              </span>
+              <button
+                type="button"
+                onClick={closeSettings}
+                className="inline-flex h-8 w-8 items-center justify-center rounded-full border border-[var(--tf-border)] bg-white/[0.03] text-[var(--tf-text)] transition hover:border-[var(--tf-border-strong)] hover:bg-white/[0.06]"
+                title="Close settings"
+              >
+                <X className="h-4 w-4" />
+              </button>
+            </div>
           </div>
-          <div className="space-y-1">
+
+          <div className="mt-4 flex flex-wrap items-center gap-2 text-[10px] uppercase tracking-[0.16em] text-[var(--tf-text-muted)]">
             {SETTINGS_SECTIONS.map((section) => {
               const active = section.id === settingsSection;
 
@@ -549,10 +593,10 @@ export default function SettingsPanel() {
                   key={section.id}
                   type="button"
                   onClick={() => setSettingsSection(section.id)}
-                  className={`w-full rounded-lg px-2 py-1.5 text-left text-xs font-medium transition ${
+                  className={`rounded-full border px-2.5 py-1 transition ${
                     active
-                      ? "bg-[rgba(231,145,58,0.14)] text-[var(--tf-text)]"
-                      : "text-[var(--tf-text-muted)] hover:bg-white/[0.05] hover:text-[var(--tf-text)]"
+                      ? "border-[rgba(231,145,58,0.28)] bg-[rgba(231,145,58,0.12)] text-[#f3bf80]"
+                      : "border-[var(--tf-border)] bg-[var(--tf-surface)] text-[var(--tf-text-muted)] hover:border-[var(--tf-border-strong)] hover:text-[var(--tf-text)]"
                   }`}
                 >
                   {section.label}
@@ -562,31 +606,66 @@ export default function SettingsPanel() {
           </div>
         </div>
 
-        <div className="flex min-w-0 flex-1 flex-col">
-          <div className="flex items-center justify-between gap-3 border-b border-white/[0.06] px-4 py-3">
-            <div className="min-w-0">
-              <div className="text-[10px] uppercase tracking-[0.16em] text-[var(--tf-text-muted)]">
-                Settings
+        <div className="min-h-0 flex-1 overflow-auto px-5 py-4">
+          <div className="grid gap-4 lg:grid-cols-[240px_minmax(0,1fr)]">
+            <aside className="rounded-[20px] border border-[var(--tf-border)] bg-[var(--tf-surface)] p-4">
+              <div className="text-[10px] uppercase tracking-[0.2em] text-[var(--tf-text-muted)]">
+                Active section
               </div>
-              <div className="mt-0.5 truncate text-lg font-semibold text-[var(--tf-text)]">
-                {SETTINGS_SECTIONS.find((section) => section.id === settingsSection)?.label}
-              </div>
-            </div>
-            <button
-              type="button"
-              onClick={closeSettings}
-              className="rounded-lg border border-[var(--tf-border)] p-1.5 text-[var(--tf-text-muted)] transition hover:border-[var(--tf-border-strong)] hover:bg-white/[0.06] hover:text-[var(--tf-text)]"
-              title="Close settings"
-            >
-              <X className="h-4 w-4" />
-            </button>
-          </div>
+              <h3 className="mt-1 font-serif text-[1.25rem] text-[var(--tf-text)]">
+                {activeSection.label}
+              </h3>
+              <p className="mt-2 text-sm leading-6 text-[var(--tf-text-soft)]">
+                {getSectionDescription(activeSection.id)}
+              </p>
 
-          <div className="min-h-0 flex-1 overflow-auto px-4 py-2">
-            {renderSection()}
+              <div className="mt-4 space-y-2">
+                {SETTINGS_SECTIONS.map((section) => {
+                  const active = section.id === settingsSection;
+
+                  return (
+                    <button
+                      key={section.id}
+                      type="button"
+                      onClick={() => setSettingsSection(section.id)}
+                      className={`w-full rounded-[14px] border px-3 py-2 text-left transition ${
+                        active
+                          ? "border-[rgba(231,145,58,0.28)] bg-[rgba(231,145,58,0.08)]"
+                          : "border-[var(--tf-border)] bg-white/[0.02] hover:border-[var(--tf-border-strong)] hover:bg-white/[0.04]"
+                      }`}
+                    >
+                      <div className="text-[10px] uppercase tracking-[0.16em] text-[var(--tf-text-muted)]">
+                        Settings
+                      </div>
+                      <div className="mt-1 text-sm font-medium text-[var(--tf-text)]">
+                        {section.label}
+                      </div>
+                    </button>
+                  );
+                })}
+              </div>
+            </aside>
+
+            <section className="rounded-[20px] border border-[var(--tf-border)] bg-[var(--tf-surface)] p-4">
+              <div className="flex flex-col gap-2 border-b border-[var(--tf-border)] pb-3">
+                <div className="text-[10px] uppercase tracking-[0.2em] text-[var(--tf-text-muted)]">
+                  Settings
+                </div>
+                <h3 className="font-serif text-[1.35rem] text-[var(--tf-text)]">
+                  {activeSection.label}
+                </h3>
+                <p className="text-sm text-[var(--tf-text-soft)]">
+                  {getSectionDescription(activeSection.id)}
+                </p>
+              </div>
+
+              <div className="mt-3">
+                {renderSection()}
+              </div>
+            </section>
           </div>
         </div>
-      </div>
+      </section>
     </div>
   );
 }
