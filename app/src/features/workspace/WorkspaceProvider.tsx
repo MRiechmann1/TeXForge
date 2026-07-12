@@ -179,13 +179,51 @@ function normalizeReviewRange(
   };
 }
 
+function normalizeReviewRangeForContent(
+  content: string,
+  range: ReviewThreadRange | null | undefined
+): ReviewThreadRange | null {
+  let normalizedRange = normalizeReviewRange(range);
+
+  if (!normalizedRange) {
+    return null;
+  }
+
+  const lines = splitReviewAnchorLines(content);
+
+  while (normalizedRange.endLine > normalizedRange.startLine) {
+    const trailingFragment = (lines[normalizedRange.endLine - 1] ?? "").slice(
+      0,
+      Math.max(0, normalizedRange.endColumn - 1)
+    );
+
+    if (normalizeReviewAnchorText(trailingFragment).length > 0) {
+      break;
+    }
+
+    const adjustedEndLine = normalizedRange.endLine - 1;
+
+    if (adjustedEndLine < normalizedRange.startLine) {
+      break;
+    }
+
+    normalizedRange = {
+      ...normalizedRange,
+      endColumn: (lines[adjustedEndLine - 1] ?? "").length + 1,
+      endLine: adjustedEndLine,
+    };
+  }
+
+  return normalizedRange;
+}
+
 function createReviewThreadAnchor(
   content: string,
   line: number | null | undefined,
   range?: ReviewThreadRange | null
 ): ReviewThreadAnchor | null {
   const lines = splitReviewAnchorLines(content);
-  const normalizedRange = normalizeReviewRange(range);
+  const normalizedRange = normalizeReviewRangeForContent(content, range);
   const fallbackLine =
     typeof line === "number" && Number.isFinite(line)
       ? Math.max(1, Math.trunc(line))
@@ -276,6 +314,123 @@ function scoreReviewAnchorCandidate(
   }
 
   return score;
+}
+
+function buildNormalizedReviewTextIndex(content: string) {
+  const rawContent = content.replace(/\r\n/g, "\n");
+  let normalizedText = "";
+  const rawStartOffsets: number[] = [];
+  const rawEndOffsets: number[] = [];
+  let rawIndex = 0;
+
+  while (rawIndex < rawContent.length) {
+    const currentCharacter = rawContent[rawIndex];
+
+    if (/\s/.test(currentCharacter)) {
+      const whitespaceStart = rawIndex;
+
+      while (rawIndex < rawContent.length && /\s/.test(rawContent[rawIndex])) {
+        rawIndex += 1;
+      }
+
+      if (
+        normalizedText.length > 0 &&
+        rawIndex < rawContent.length &&
+        !/\s/.test(rawContent[rawIndex])
+      ) {
+        normalizedText += " ";
+        rawStartOffsets.push(whitespaceStart);
+        rawEndOffsets.push(rawIndex);
+      }
+
+      continue;
+    }
+
+    normalizedText += currentCharacter.toLowerCase();
+    rawStartOffsets.push(rawIndex);
+    rawEndOffsets.push(rawIndex + 1);
+    rawIndex += 1;
+  }
+
+  return {
+    normalizedText: normalizedText.trim(),
+    rawContent,
+    rawEndOffsets,
+    rawStartOffsets,
+  };
+}
+
+function readReviewPositionFromOffset(content: string, rawOffset: number): ReviewPosition {
+  const clampedOffset = Math.max(0, Math.min(content.length, rawOffset));
+  let line = 1;
+  let column = 1;
+
+  for (let index = 0; index < clampedOffset; index += 1) {
+    if (content[index] === "\n") {
+      line += 1;
+      column = 1;
+      continue;
+    }
+
+    column += 1;
+  }
+
+  return { column, line };
+}
+
+function relocateReviewThreadRange(content: string, thread: ReviewThread) {
+  if (!thread.range || !thread.anchor?.excerpt) {
+    return null;
+  }
+
+  const normalizedExcerpt = normalizeReviewAnchorText(thread.anchor.excerpt);
+
+  if (!normalizedExcerpt) {
+    return null;
+  }
+
+  const { normalizedText, rawContent, rawEndOffsets, rawStartOffsets } =
+    buildNormalizedReviewTextIndex(content);
+  let searchFrom = 0;
+  let bestRange: ReviewThreadRange | null = null;
+  let bestDistance = Number.POSITIVE_INFINITY;
+
+  while (searchFrom <= normalizedText.length) {
+    const matchIndex = normalizedText.indexOf(normalizedExcerpt, searchFrom);
+
+    if (matchIndex < 0) {
+      break;
+    }
+
+    const rawStartOffset = rawStartOffsets[matchIndex];
+    const rawEndOffset = rawEndOffsets[matchIndex + normalizedExcerpt.length - 1];
+
+    if (
+      typeof rawStartOffset === "number" &&
+      typeof rawEndOffset === "number"
+    ) {
+      const start = readReviewPositionFromOffset(rawContent, rawStartOffset);
+      const end = readReviewPositionFromOffset(rawContent, rawEndOffset);
+      const candidateRange = normalizeReviewRangeForContent(content, {
+        endColumn: end.column,
+        endLine: end.line,
+        startColumn: start.column,
+        startLine: start.line,
+      });
+      const distance = Math.abs(
+        (candidateRange?.startLine ?? thread.line ?? 1) - (thread.line ?? 1)
+      );
+
+      if (candidateRange && distance < bestDistance) {
+        bestDistance = distance;
+        bestRange = candidateRange;
+      }
+    }
+
+    searchFrom = matchIndex + 1;
+  }
+
+  return bestRange;
 }
 
 function relocateReviewThreadLine(content: string, thread: ReviewThread) {
@@ -388,17 +543,19 @@ async function relocateReviewThreadsForContent(
             contentCache.set(cacheKey, value);
             return value;
           });
-      const relocatedLine = relocateReviewThreadLine(content, thread);
+      const relocatedRange = relocateReviewThreadRange(content, thread);
+      const relocatedLine = relocatedRange?.startLine ?? relocateReviewThreadLine(content, thread);
       const lineDelta =
         relocatedLine !== null && thread.line !== null
           ? relocatedLine - thread.line
           : 0;
       const nextRange = thread.range
-        ? {
+        ? relocatedRange ??
+          normalizeReviewRangeForContent(content, {
             ...thread.range,
             endLine: thread.range.endLine + lineDelta,
             startLine: thread.range.startLine + lineDelta,
-          }
+          })
         : null;
       const nextAnchor = createReviewThreadAnchor(content, relocatedLine, nextRange);
 
@@ -438,17 +595,19 @@ function relocateReviewThreadsForPathContent(
       return thread;
     }
 
-    const relocatedLine = relocateReviewThreadLine(content, thread);
+    const relocatedRange = relocateReviewThreadRange(content, thread);
+    const relocatedLine = relocatedRange?.startLine ?? relocateReviewThreadLine(content, thread);
     const lineDelta =
       relocatedLine !== null && thread.line !== null
         ? relocatedLine - thread.line
         : 0;
     const nextRange = thread.range
-      ? {
+      ? relocatedRange ??
+        normalizeReviewRangeForContent(content, {
           ...thread.range,
           endLine: thread.range.endLine + lineDelta,
           startLine: thread.range.startLine + lineDelta,
-        }
+        })
       : null;
     const nextAnchor = createReviewThreadAnchor(content, relocatedLine, nextRange);
 
@@ -556,7 +715,7 @@ function transformReviewRangeByChange(
   const insertion = isPureInsertion(change);
 
   if (insertion) {
-    if (compareReviewPositions(editStart, start) < 0) {
+    if (compareReviewPositions(editStart, start) <= 0) {
       const nextStart = transformReviewPositionAfterChange(start, change);
       const nextEnd = transformReviewPositionAfterChange(end, change);
       return {
@@ -567,7 +726,7 @@ function transformReviewRangeByChange(
       };
     }
 
-    if (compareReviewPositions(editStart, end) <= 0) {
+    if (compareReviewPositions(editStart, end) < 0) {
       const nextEnd = transformReviewPositionAfterChange(end, change);
       return {
         ...range,
@@ -633,8 +792,13 @@ function transformReviewThreadsForContentChanges(
       return thread;
     }
 
+    const relocatedRange = relocateReviewThreadRange(content, thread);
     const nextRange = thread.range
-      ? changes.reduce(transformReviewRangeByChange, thread.range)
+      ? relocatedRange ??
+        normalizeReviewRangeForContent(
+          content,
+          changes.reduce(transformReviewRangeByChange, thread.range)
+        )
       : null;
     const nextLine = nextRange
       ? nextRange.startLine
@@ -1325,6 +1489,37 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
     }
   }
 
+  const persistDirtyReviewAnchors = useEffectEvent(() => {
+    void (async () => {
+      if (dirtyReviewAnchorPathsRef.current.size === 0) {
+        return;
+      }
+
+      try {
+        await persistReviewThreads(reviewThreadsRef.current, { skipRefresh: true });
+        dirtyReviewAnchorPathsRef.current.clear();
+      } catch (error) {
+        setLog(
+          error instanceof Error
+            ? error.message
+            : "Unable to save review threads."
+        );
+      }
+    })();
+  });
+
+  useEffect(() => {
+    if (dirtyReviewAnchorPathsRef.current.size === 0) {
+      return;
+    }
+
+    const persistTimeout = window.setTimeout(() => {
+      persistDirtyReviewAnchors();
+    }, 900);
+
+    return () => window.clearTimeout(persistTimeout);
+  }, [reviewThreads]);
+
   async function refreshReviewThreads() {
     try {
       const response = await fetch(
@@ -1419,17 +1614,21 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
 
     const now = new Date().toISOString();
     const normalizedPath = input.path ? normalizeClientPath(input.path) : null;
+    const baseContent =
+      normalizedPath
+        ? fileSessions[normalizedPath]?.isLoaded
+          ? fileSessions[normalizedPath]?.content ?? ""
+          : await fetchFileContent(normalizedPath).catch(() => "")
+        : "";
     const normalizedLine =
       typeof input.line === "number" && Number.isFinite(input.line)
         ? Math.max(1, Math.trunc(input.line))
         : normalizeReviewRange(input.range)?.startLine ?? null;
-    const normalizedRange = normalizeReviewRange(input.range);
+    const normalizedRange = normalizeReviewRangeForContent(baseContent, input.range);
     const anchor =
       normalizedPath && normalizedLine !== null
         ? createReviewThreadAnchor(
-            fileSessions[normalizedPath]?.isLoaded
-              ? fileSessions[normalizedPath]?.content ?? ""
-              : await fetchFileContent(normalizedPath).catch(() => ""),
+            baseContent,
             normalizedLine,
             normalizedRange
           )
@@ -1541,14 +1740,20 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
         ? Math.max(1, Math.trunc(input.line))
         : normalizeReviewRange(input.range)?.startLine ??
           (targetThread.path ? targetThread.line : null);
+    const baseContent =
+      targetThread.path
+        ? fileSessions[targetThread.path]?.isLoaded
+          ? fileSessions[targetThread.path]?.content ?? ""
+          : await fetchFileContent(targetThread.path).catch(() => "")
+        : "";
     const normalizedRange =
-      normalizeReviewRange(input.range) ?? targetThread.range ?? null;
+      normalizeReviewRangeForContent(baseContent, input.range) ??
+      targetThread.range ??
+      null;
     const nextAnchor =
       targetThread.path && normalizedLine !== null
         ? createReviewThreadAnchor(
-            fileSessions[targetThread.path]?.isLoaded
-              ? fileSessions[targetThread.path]?.content ?? ""
-              : await fetchFileContent(targetThread.path).catch(() => ""),
+            baseContent,
             normalizedLine,
             normalizedRange
           )

@@ -246,7 +246,8 @@ function completionKindFor(
 }
 
 function getSelectionReviewRange(
-  selection: MonacoNamespace.Selection | MonacoNamespace.Range | null | undefined
+  selection: MonacoNamespace.Selection | MonacoNamespace.Range | null | undefined,
+  model?: MonacoNamespace.editor.ITextModel | null
 ): ReviewThreadRange | null {
   if (!selection) {
     return null;
@@ -263,6 +264,19 @@ function getSelectionReviewRange(
 
   if (startLine === endLine && startColumn === endColumn) {
     return null;
+  }
+
+  if (model && endLine > startLine && endColumn === 1) {
+    const adjustedEndLine = endLine - 1;
+
+    if (adjustedEndLine >= startLine) {
+      return {
+        endColumn: model.getLineMaxColumn(adjustedEndLine),
+        endLine: adjustedEndLine,
+        startColumn,
+        startLine,
+      };
+    }
   }
 
   return {
@@ -985,7 +999,10 @@ export default function Editor() {
             detail: {
               line: position.lineNumber,
               path: activeFileRef.current,
-              range: getSelectionReviewRange(editor.getSelection()),
+              range: getSelectionReviewRange(
+                editor.getSelection(),
+                editor.getModel()
+              ),
               title: "Source review note",
             },
           })
@@ -1292,7 +1309,7 @@ export default function Editor() {
         detail: {
           line: cursorPosition.line,
           path: activeFile,
-          range: getSelectionReviewRange(selection),
+          range: getSelectionReviewRange(selection, editorRef.current?.getModel()),
           title: "Source review note",
         },
       })

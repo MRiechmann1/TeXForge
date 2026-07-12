@@ -10,6 +10,7 @@ import {
 } from "react";
 import {
   AlertCircle,
+  Check,
   ChevronDown,
   ChevronRight,
   FileText,
@@ -55,6 +56,38 @@ const SIDEBAR_TABS: Array<{ id: SidebarTab; label: string }> = [
   { id: "git", label: "Git" },
   { id: "review", label: "Review" },
 ];
+
+function CommitSelectionCheckbox({
+  checked,
+  onChange,
+}: {
+  checked: boolean;
+  onChange: (checked: boolean) => void;
+}) {
+  return (
+    <span className="relative flex h-4 w-4 shrink-0 items-center justify-center">
+      <input
+        type="checkbox"
+        checked={checked}
+        onChange={(event) => onChange(event.target.checked)}
+        className="absolute inset-0 z-10 cursor-pointer opacity-0"
+      />
+      <span
+        className={`flex h-4 w-4 items-center justify-center rounded-[5px] border shadow-[inset_0_1px_0_rgba(255,255,255,0.04)] transition ${
+          checked
+            ? "border-[rgba(231,145,58,0.42)] bg-[linear-gradient(180deg,rgba(231,145,58,0.26),rgba(231,145,58,0.14))]"
+            : "border-[var(--tf-border)] bg-[rgba(8,12,18,0.88)]"
+        }`}
+      >
+        <Check
+          className={`h-3 w-3 transition ${
+            checked ? "text-[var(--tf-accent)] opacity-100" : "opacity-0"
+          }`}
+        />
+      </span>
+    </span>
+  );
+}
 
 type TreeNode = {
   children: TreeNode[];
@@ -1391,26 +1424,24 @@ export default function Sidebar() {
       left.path.localeCompare(right.path)
     );
   }, [git.stagedChanges, git.unstagedChanges]);
-  const includedCommitPaths = useMemo(
-    () =>
-      commitCandidateChanges
-        .map((change) => change.path)
-        .filter((path) => !excludedCommitPathMap[path]),
-    [commitCandidateChanges, excludedCommitPathMap]
-  );
-  useEffect(() => {
+  const visibleExcludedCommitPathMap = useMemo(() => {
     const candidatePathSet = new Set(
       commitCandidateChanges.map((change) => change.path)
     );
 
-    setExcludedCommitPathMap((currentValue) =>
-      Object.fromEntries(
-        Object.entries(currentValue).filter(([path]) =>
-          candidatePathSet.has(path)
-        )
+    return Object.fromEntries(
+      Object.entries(excludedCommitPathMap).filter(([path]) =>
+        candidatePathSet.has(path)
       )
     );
-  }, [commitCandidateChanges]);
+  }, [commitCandidateChanges, excludedCommitPathMap]);
+  const includedCommitPaths = useMemo(
+    () =>
+      commitCandidateChanges
+        .map((change) => change.path)
+        .filter((path) => !visibleExcludedCommitPathMap[path]),
+    [commitCandidateChanges, visibleExcludedCommitPathMap]
+  );
   const visibleExpandedDirectories = useMemo(() => {
     const nextValue = new Set(expandedDirectories);
     collectAncestorPaths(activeFile).forEach((entryPath) =>
@@ -2883,16 +2914,14 @@ export default function Sidebar() {
                                   : "border-[var(--tf-border)] bg-white/[0.02] text-[var(--tf-text-muted)]"
                               }`}
                             >
-                              <input
-                                type="checkbox"
+                              <CommitSelectionCheckbox
                                 checked={included}
-                                onChange={(event) =>
+                                onChange={(checked) =>
                                   setExcludedCommitPathMap((currentValue) => ({
                                     ...currentValue,
-                                    [change.path]: !event.target.checked,
+                                    [change.path]: !checked,
                                   }))
                                 }
-                                className="h-3.5 w-3.5"
                               />
                               <span className="min-w-0 flex-1 truncate">
                                 {formatGitChange(change)}
