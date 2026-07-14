@@ -4,22 +4,16 @@ import { useWorkspace } from "@/features/workspace/WorkspaceProvider";
 
 export default function Topbar() {
   const {
-    activeFile,
     compileTarget,
     compileState,
     documentLifecycle,
-    isDirty,
-    isSaving,
     project,
     workspacePath,
     actions: {
       cancelCompile,
       compileProject,
       openCommandPalette,
-      openProjectSwitcher,
       openSettings,
-      requestChoice,
-      saveActiveFile,
     },
   } = useWorkspace();
   const hasActiveProject = workspacePath.length > 0 || project.exists;
@@ -28,49 +22,6 @@ export default function Topbar() {
         compileTarget ? ` / ${compileTarget}` : ""
       }`
     : "No project open. Create, import, or clone a project to get started.";
-
-  async function openExportFlow() {
-    if (!hasActiveProject || !compileTarget) {
-      return;
-    }
-
-    const exportChoice = await requestChoice<"pdf" | "project-build" | "project-source">({
-      choices: [
-        {
-          label: "Download PDF",
-          value: "pdf",
-        },
-        {
-          label: "Project ZIP",
-          value: "project-source",
-        },
-        {
-          label: "ZIP + build",
-          value: "project-build",
-        },
-      ],
-      message:
-        "Download the current PDF or export the active project as a ZIP archive.",
-      title: "Export project",
-    });
-
-    if (!exportChoice || typeof window === "undefined") {
-      return;
-    }
-
-    const url =
-      exportChoice === "pdf"
-        ? `/api/export?mode=pdf&target=${encodeURIComponent(compileTarget)}`
-        : `/api/export?mode=project&includeBuildOutputs=${
-            exportChoice === "project-build" ? "true" : "false"
-          }`;
-    const link = document.createElement("a");
-    link.href = url;
-    link.rel = "noopener";
-    document.body.appendChild(link);
-    link.click();
-    link.remove();
-  }
 
   return (
     <div className="shrink-0 px-1 pb-1 pt-0.5 md:px-0">
@@ -98,15 +49,6 @@ export default function Topbar() {
         <div className="flex flex-wrap items-center gap-2 lg:justify-end">
           <button
             type="button"
-            onClick={() => void saveActiveFile()}
-            disabled={activeFile.length === 0}
-            className="rounded-lg border border-[var(--tf-border)] bg-white/[0.03] px-3 py-1 text-xs font-medium text-[var(--tf-text)] transition hover:border-[var(--tf-border-strong)] hover:bg-white/[0.06] disabled:cursor-default disabled:opacity-60"
-          >
-            {isSaving ? "Saving..." : isDirty ? "Save" : "Saved"}
-          </button>
-
-          <button
-            type="button"
             onClick={() =>
               void (compileState === "running" ? cancelCompile() : compileProject())
             }
@@ -118,23 +60,6 @@ export default function Topbar() {
             }`}
           >
             {compileState === "running" ? "Cancel" : "Compile PDF"}
-          </button>
-
-          <button
-            type="button"
-            onClick={openProjectSwitcher}
-            className="rounded-lg border border-[var(--tf-border)] bg-white/[0.03] px-3 py-1 text-xs font-medium text-[var(--tf-text)] transition hover:border-[var(--tf-border-strong)] hover:bg-white/[0.06]"
-          >
-            Projects
-          </button>
-
-          <button
-            type="button"
-            onClick={() => void openExportFlow()}
-            disabled={!hasActiveProject}
-            className="rounded-lg border border-[var(--tf-border)] bg-white/[0.03] px-3 py-1 text-xs font-medium text-[var(--tf-text)] transition hover:border-[var(--tf-border-strong)] hover:bg-white/[0.06] disabled:cursor-default disabled:opacity-60"
-          >
-            Export
           </button>
 
           <button

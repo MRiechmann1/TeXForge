@@ -5,11 +5,11 @@ import {
   indexBibliography,
   readBibliographyWatchState,
 } from "@/lib/server/bibliography";
-import { resolveActiveWorkspaceRoot } from "@/lib/server/workspace";
+import { resolvePreferredActiveWorkspaceRoot } from "@/lib/server/workspace";
 
 export async function GET(req: NextRequest) {
   try {
-    const { workspaceRoot } = resolveActiveWorkspaceRoot(req.cookies);
+    const { workspaceRoot } = await resolvePreferredActiveWorkspaceRoot(req.cookies);
 
     if (req.nextUrl.searchParams.get("mode") === "status") {
       const watch = await readBibliographyWatchState(workspaceRoot);

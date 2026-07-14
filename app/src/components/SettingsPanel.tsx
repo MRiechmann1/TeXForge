@@ -369,19 +369,21 @@ export default function SettingsPanel() {
           />
           <SettingsRow
             action={
-              project.compileTargets.length > 1 ? (
-                <select
-                  value={compileTarget}
-                  onChange={(event) => setCompileTarget(event.target.value)}
-                  className="rounded-lg border border-[var(--tf-border)] bg-[rgba(9,12,18,0.88)] px-2 py-1 text-xs text-[var(--tf-text)] outline-none"
-                >
-                  {project.compileTargets.map((target) => (
-                    <option key={target} value={target}>
-                      {target}
-                    </option>
-                  ))}
-                </select>
-              ) : null
+              <select
+                value={compileTarget}
+                onChange={(event) => setCompileTarget(event.target.value)}
+                disabled={project.compileTargets.length === 0}
+                className="rounded-lg border border-[var(--tf-border)] bg-[rgba(9,12,18,0.88)] px-2 py-1 text-xs text-[var(--tf-text)] outline-none disabled:cursor-default disabled:opacity-45"
+              >
+                {project.compileTargets.length === 0 ? (
+                  <option value="">No compile targets available</option>
+                ) : null}
+                {project.compileTargets.map((target) => (
+                  <option key={target} value={target}>
+                    {target}
+                  </option>
+                ))}
+              </select>
             }
             label="Compile target"
             value={compileTarget || "None"}
@@ -570,7 +572,7 @@ export default function SettingsPanel() {
         />
         <SettingsRow
           label="Open"
-          value={`${reviewThreads.filter((thread) => thread.status !== "resolved").length} unresolved`}
+          value={`${reviewThreads.filter((thread) => thread.status !== "resolved").length} open`}
         />
         <SettingsRow
           label="Resolved"

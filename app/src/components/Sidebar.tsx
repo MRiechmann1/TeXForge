@@ -50,6 +50,7 @@ import type {
 
 type SidebarTab = "files" | "citations" | "git" | "review";
 type ReviewComposerMode = "general" | "source";
+type ReviewFilter = "all" | "open" | "resolved" | "working";
 type MergeHistoryState = {
   commits: GitCommit[];
   error: string | null;
@@ -66,6 +67,12 @@ const SIDEBAR_TABS: Array<{ id: SidebarTab; label: string }> = [
   { id: "citations", label: "Citations" },
   { id: "git", label: "Git" },
   { id: "review", label: "Review" },
+];
+const REVIEW_FILTERS: Array<{ id: ReviewFilter; label: string }> = [
+  { id: "all", label: "All" },
+  { id: "open", label: "Open" },
+  { id: "working", label: "In progress" },
+  { id: "resolved", label: "Resolved" },
 ];
 
 function CommitSelectionCheckbox({
@@ -235,6 +242,18 @@ function getReviewStatusActionLabel(status: ReviewThread["status"]) {
   }
 
   return "Reopen";
+}
+
+function getReviewStatusLabel(status: ReviewThread["status"]) {
+  if (status === "open") {
+    return "Open";
+  }
+
+  if (status === "working") {
+    return "In progress";
+  }
+
+  return "Resolved";
 }
 
 function getReviewStatusActionClassName(status: ReviewThread["status"]) {
@@ -562,9 +581,9 @@ function classifyGitWorkflowNotice(notice: {
 
   if (notice.code === "GIT_DIRTY_WORKTREE") {
     return {
-      cta: "Commit or discard local edits before pulling.",
+      cta: "Commit, stash, or discard local edits before pulling.",
       tone: "warning" as const,
-      title: "Local edits are blocking pull",
+      title: "Local changes are blocking pull",
     };
   }
 
@@ -576,7 +595,7 @@ function classifyGitWorkflowNotice(notice: {
     return {
       cta: "Fetch first if needed, then push local commits or merge the remote branch.",
       tone: "warning" as const,
-      title: "The branch has diverged from the remote",
+      title: "This branch has diverged from the remote",
     };
   }
 
@@ -584,7 +603,7 @@ function classifyGitWorkflowNotice(notice: {
     return {
       cta: "Open each conflicted file, keep the final text, then stage it to mark the conflict resolved.",
       tone: "danger" as const,
-      title: "This repository has unresolved conflict files",
+      title: "Merge conflicts still need resolution",
     };
   }
 
@@ -1078,7 +1097,6 @@ export default function Sidebar() {
       initializeGitRepository,
       insertCitationKey,
       mergeGitReference,
-      openSettings,
       openProjectSwitcher,
       deleteEntry,
       openFile,
@@ -1115,6 +1133,8 @@ export default function Sidebar() {
   const [reviewDraftBody, setReviewDraftBody] = useState("");
   const [reviewDraftPath, setReviewDraftPath] = useState("");
   const [reviewDraftRange, setReviewDraftRange] = useState("1");
+  const [reviewFilter, setReviewFilter] = useState<ReviewFilter>("all");
+  const [isReviewFilterOpen, setIsReviewFilterOpen] = useState(false);
   const [editingReviewThreadId, setEditingReviewThreadId] = useState<string | null>(null);
   const [replyDraftThreadId, setReplyDraftThreadId] = useState<string | null>(null);
   const [replyDraftBody, setReplyDraftBody] = useState("");
@@ -1415,21 +1435,25 @@ export default function Sidebar() {
   );
   const visibleReviewThreads = useMemo(
     () =>
-      [...reviewThreads].sort((left, right) => {
-        if (left.status === "resolved" && right.status !== "resolved") {
-          return 1;
-        }
+      [...reviewThreads]
+        .filter((thread) =>
+          reviewFilter === "all" ? true : thread.status === reviewFilter
+        )
+        .sort((left, right) => {
+          if (left.status === "resolved" && right.status !== "resolved") {
+            return 1;
+          }
 
-        if (left.status !== "resolved" && right.status === "resolved") {
-          return -1;
-        }
+          if (left.status !== "resolved" && right.status === "resolved") {
+            return -1;
+          }
 
-        return (
-          new Date(right.updatedAt).getTime() -
-          new Date(left.updatedAt).getTime()
-        );
-      }),
-    [reviewThreads]
+          return (
+            new Date(right.updatedAt).getTime() -
+            new Date(left.updatedAt).getTime()
+          );
+        }),
+    [reviewFilter, reviewThreads]
   );
   const gitWorkflowGuidance = useMemo(
     () => classifyGitWorkflowNotice(gitWorkflowNotice),
@@ -1437,7 +1461,7 @@ export default function Sidebar() {
   );
   const gitRemoteStatusLabel = useMemo(() => {
     if (git.remotes.length === 0) {
-      return "local only";
+      return "Local only";
     }
 
     if (git.ahead > 0 && git.behind > 0) {
@@ -1624,7 +1648,7 @@ export default function Sidebar() {
     setReplyDraftThreadId(null);
     setEditingReplyState(null);
     setReviewComposerMode("general");
-    setReviewDraftTitle("General review note");
+    setReviewDraftTitle("General note");
     setReviewDraftBody("");
     setReviewDraftPath("");
     setReviewDraftRange("1");
@@ -1647,7 +1671,7 @@ export default function Sidebar() {
     setReplyDraftThreadId(null);
     setEditingReplyState(null);
     setReviewComposerMode("source");
-    setReviewDraftTitle(input?.title ?? "Source review note");
+    setReviewDraftTitle(input?.title ?? "Source note");
     setReviewDraftBody("");
     setReviewDraftPath(defaultSourcePath);
     setReviewDraftRange(
@@ -2680,7 +2704,7 @@ export default function Sidebar() {
             {bibliographyStatusRows.length > 0 ||
             zotero.issues.length > 0 ||
             bibliography.issues.length > 0 ? (
-              <div className="rounded-[12px] border border-[var(--tf-border)] bg-white/[0.02] p-2">
+              <div className="border-t border-[var(--tf-border)] pt-2">
                 <div className="mb-1.5 text-[10px] uppercase tracking-[0.18em] text-[var(--tf-text-muted)]">
                   Warnings
                 </div>
@@ -2798,7 +2822,7 @@ export default function Sidebar() {
                     <div className="flex items-start justify-between gap-2">
                       <div className="min-w-0">
                         <div className="text-[10px] uppercase tracking-[0.16em] text-[var(--tf-text-muted)]">
-                          Git guidance
+                          Git notice
                         </div>
                         <div className="mt-1 text-[11px] font-medium leading-4.5 text-[var(--tf-text)]">
                           {gitWorkflowGuidance.title}
@@ -2891,7 +2915,7 @@ export default function Sidebar() {
                   </div>
                 ) : null}
 
-                <div className="mt-2 rounded-[14px] border border-[var(--tf-border)] bg-[rgba(255,255,255,0.02)] p-2">
+                <div className="mt-2 border-t border-[var(--tf-border)] pt-2">
                   <div className="flex items-center justify-between gap-2">
                     <div className="min-w-0">
                       <div className="text-[10px] uppercase tracking-[0.16em] text-[var(--tf-text-muted)]">
@@ -2939,18 +2963,9 @@ export default function Sidebar() {
                   </select>
                 </div>
 
-                <div className="mt-2 rounded-[14px] border border-[var(--tf-border)] bg-[rgba(255,255,255,0.02)] p-2">
-                  <div className="mb-2 flex items-center justify-between gap-2">
-                    <div className="text-[10px] uppercase tracking-[0.16em] text-[var(--tf-text-muted)]">
-                      Actions
-                    </div>
-                    <button
-                      type="button"
-                      onClick={() => openSettings("git")}
-                      className="rounded-full border border-[var(--tf-border)] bg-white/[0.03] px-2.5 py-0.5 text-[9px] font-medium uppercase tracking-[0.14em] text-[var(--tf-text)] transition hover:border-[var(--tf-border-strong)] hover:bg-white/[0.06]"
-                    >
-                      Settings
-                    </button>
+                <div className="mt-2 border-t border-[var(--tf-border)] pt-2">
+                  <div className="mb-2 text-[10px] uppercase tracking-[0.16em] text-[var(--tf-text-muted)]">
+                    Actions
                   </div>
 
                   <div className="grid grid-cols-2 gap-1.5">
@@ -2994,7 +3009,7 @@ export default function Sidebar() {
                 </div>
 
                 {isCommitDetailsOpen ? (
-                  <div className="mt-2 rounded-[12px] border border-[var(--tf-border)] bg-white/[0.02] p-2">
+                  <div className="mt-2 border-t border-[var(--tf-border)] pt-2">
                     <div className="mb-1.5 flex items-center justify-between gap-2">
                       <div className="text-[10px] uppercase tracking-[0.16em] text-[var(--tf-text-muted)]">
                         Commit files
@@ -3048,7 +3063,7 @@ export default function Sidebar() {
                   </div>
                 ) : null}
 
-                <div className="mt-3 rounded-[12px] border border-[var(--tf-border)] bg-white/[0.02] p-2">
+                <div className="mt-3 border-t border-[var(--tf-border)] pt-2">
                   <button
                     type="button"
                     onClick={() => setIsGitHistoryOpen((currentValue) => !currentValue)}
@@ -3114,34 +3129,23 @@ export default function Sidebar() {
                   </div>
                 ) : null}
 
-                <div className="rounded-[12px] border border-[var(--tf-border)] bg-white/[0.02] p-2">
-                  <div className="grid gap-1.5">
-                    <button
-                      type="button"
-                      onClick={promptForGitInit}
-                      className="rounded-[12px] border border-[rgba(231,145,58,0.24)] bg-[rgba(231,145,58,0.12)] px-2 py-1.5 text-[10px] font-medium uppercase tracking-[0.12em] text-[#f3bf80] transition hover:bg-[rgba(231,145,58,0.18)]"
-                    >
-                      Init repository
-                    </button>
-                    <button
-                      type="button"
-                      onClick={promptForCloneFromRemote}
-                      className="rounded-[12px] border border-[rgba(132,184,255,0.22)] bg-[rgba(132,184,255,0.08)] px-2 py-1.5 text-[10px] font-medium uppercase tracking-[0.12em] text-[#b7d6ff] transition hover:bg-[rgba(132,184,255,0.14)]"
-                    >
-                      Clone repository
-                    </button>
-                  </div>
-                </div>
-
-                <div className="flex flex-wrap gap-1.5">
+                <div className="grid gap-1.5 border-t border-[var(--tf-border)] pt-2">
                   <button
                     type="button"
-                    onClick={() => openSettings("git")}
-                    className="rounded-full border border-[var(--tf-border)] bg-white/[0.03] px-2.5 py-0.5 text-[9px] font-medium uppercase tracking-[0.14em] text-[var(--tf-text)] transition hover:border-[var(--tf-border-strong)] hover:bg-white/[0.06]"
+                    onClick={promptForGitInit}
+                    className="rounded-[12px] border border-[rgba(231,145,58,0.24)] bg-[rgba(231,145,58,0.12)] px-2 py-1.5 text-[10px] font-medium uppercase tracking-[0.12em] text-[#f3bf80] transition hover:bg-[rgba(231,145,58,0.18)]"
                   >
-                    Git settings
+                    Init repository
+                  </button>
+                  <button
+                    type="button"
+                    onClick={promptForCloneFromRemote}
+                    className="rounded-[12px] border border-[rgba(132,184,255,0.22)] bg-[rgba(132,184,255,0.08)] px-2 py-1.5 text-[10px] font-medium uppercase tracking-[0.12em] text-[#b7d6ff] transition hover:bg-[rgba(132,184,255,0.14)]"
+                  >
+                    Clone repository
                   </button>
                 </div>
+
               </div>
             )}
           </div>
@@ -3168,12 +3172,6 @@ export default function Sidebar() {
                   <span className="rounded-full border border-[rgba(231,145,58,0.24)] bg-[rgba(231,145,58,0.1)] px-1.5 py-0.5 text-[#f3bf80]">
                     {unresolvedReviewThreads.length} open
                   </span>
-                  <span className="rounded-full border border-[var(--tf-border)] bg-white/[0.03] px-1.5 py-0.5">
-                    {reviewThreads.filter((thread) => thread.path !== null).length} source
-                  </span>
-                  <span className="rounded-full border border-[var(--tf-border)] bg-white/[0.03] px-1.5 py-0.5">
-                    {reviewThreads.filter((thread) => thread.path === null).length} general
-                  </span>
                 </div>
                 <button
                   type="button"
@@ -3199,21 +3197,57 @@ export default function Sidebar() {
                 onClick={() => startSourceReviewComposer()}
                 className="rounded-full border border-[rgba(132,184,255,0.22)] bg-[rgba(132,184,255,0.08)] px-2.5 py-0.5 text-[9px] font-medium uppercase tracking-[0.14em] text-[#b7d6ff] transition hover:bg-[rgba(132,184,255,0.14)]"
               >
-                New file note
-              </button>
-              <button
-                type="button"
-                onClick={() => openSettings("review")}
-                className="rounded-full border border-[var(--tf-border)] bg-white/[0.03] px-2.5 py-0.5 text-[9px] font-medium uppercase tracking-[0.14em] text-[var(--tf-text)] transition hover:border-[var(--tf-border-strong)] hover:bg-white/[0.06]"
-              >
-                Settings
+                New source note
               </button>
             </div>
 
+            <div className="mt-2 border-t border-[var(--tf-border)] pt-2">
+              <button
+                type="button"
+                onClick={() => setIsReviewFilterOpen((currentValue) => !currentValue)}
+                className="flex w-full items-center justify-between gap-3 text-left"
+              >
+                <div className="min-w-0 text-[10px] uppercase tracking-[0.16em] text-[var(--tf-text-muted)]">
+                  Filter
+                </div>
+                <div className="flex items-center gap-1 text-[10px] uppercase tracking-[0.14em] text-[var(--tf-text-muted)]">
+                  <span>{REVIEW_FILTERS.find((option) => option.id === reviewFilter)?.label ?? "All"}</span>
+                  {isReviewFilterOpen ? (
+                    <ChevronDown className="h-4 w-4" />
+                  ) : (
+                    <ChevronRight className="h-4 w-4" />
+                  )}
+                </div>
+              </button>
+
+              {isReviewFilterOpen ? (
+                <div className="mt-2 flex flex-wrap gap-1">
+                  {REVIEW_FILTERS.map((filterOption) => {
+                    const selected = reviewFilter === filterOption.id;
+
+                    return (
+                      <button
+                        key={filterOption.id}
+                        type="button"
+                        onClick={() => setReviewFilter(filterOption.id)}
+                        className={`rounded-full border px-2 py-0.5 text-[9px] font-medium uppercase tracking-[0.14em] transition ${
+                          selected
+                            ? "border-[rgba(231,145,58,0.24)] bg-[rgba(231,145,58,0.12)] text-[#f3bf80]"
+                            : "border-[var(--tf-border)] bg-white/[0.03] text-[var(--tf-text)] hover:border-[var(--tf-border-strong)] hover:bg-white/[0.06]"
+                        }`}
+                      >
+                        {filterOption.label}
+                      </button>
+                    );
+                  })}
+                </div>
+              ) : null}
+            </div>
+
             {reviewComposerMode ? (
-              <div className="mt-3 rounded-[12px] border border-[rgba(132,184,255,0.18)] bg-[rgba(132,184,255,0.06)] p-2.5">
+              <div className="mt-3 border-t border-[var(--tf-border)] pt-2.5">
                 <div className="text-[10px] uppercase tracking-[0.16em] text-[var(--tf-text-muted)]">
-                  {editingReviewThreadId ? "Edit note" : reviewComposerMode === "source" ? "New file note" : "New note"}
+                  {editingReviewThreadId ? "Edit note" : reviewComposerMode === "source" ? "New source note" : "New note"}
                 </div>
                 <div className="mt-2 space-y-2">
                   <input
@@ -3306,7 +3340,7 @@ export default function Sidebar() {
                                   : "border-[rgba(231,145,58,0.24)] bg-[rgba(231,145,58,0.1)] text-[#f3bf80]"
                             }`}
                           >
-                            {thread.status}
+                            {getReviewStatusLabel(thread.status)}
                           </span>
                           <span className="rounded-full border border-[var(--tf-border)] bg-white/[0.03] px-1.5 py-0.5">
                             {thread.path

@@ -14,11 +14,11 @@ import type {
   TexforgeZoteroConfig,
   ZoteroLibraryType,
 } from "@/lib/project/config";
-import { resolveActiveWorkspaceRoot } from "@/lib/server/workspace";
+import { resolvePreferredActiveWorkspaceRoot } from "@/lib/server/workspace";
 
 export async function GET(req: NextRequest) {
   try {
-    const { workspaceRoot } = resolveActiveWorkspaceRoot(req.cookies);
+    const { workspaceRoot } = await resolvePreferredActiveWorkspaceRoot(req.cookies);
     const project = await loadProjectConfig(workspaceRoot);
     const compileTargets = await discoverCompileTargets({
       preferredTarget: project.config.mainFile,
@@ -38,7 +38,7 @@ export async function POST(req: NextRequest) {
   try {
     const body = await parseJsonBody(req);
     const action = readLiteral(body, "action", ["update-zotero-settings"]);
-    const { workspaceRoot } = resolveActiveWorkspaceRoot(req.cookies);
+    const { workspaceRoot } = await resolvePreferredActiveWorkspaceRoot(req.cookies);
 
     if (action === "update-zotero-settings") {
       const settings = readZoteroSettings(body);

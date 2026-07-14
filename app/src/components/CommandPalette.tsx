@@ -518,15 +518,15 @@ function PaletteDialog({ mode }: { mode: CommandPaletteMode }) {
       }),
     ];
 
-    const buildCommands = [
+    const compileCommands = [
       createPaletteItem({
         action: () => void compileProject(),
         id: "command-compile",
         label: "Compile current target",
         meta: compileTarget,
         priority: 90,
-        searchText: "build latex latexmk pdf",
-        section: "Build",
+        searchText: "compile latex latexmk pdf",
+        section: "Compile",
         shortcut: "Ctrl/Cmd+Enter",
       }),
       createPaletteItem({
@@ -535,18 +535,18 @@ function PaletteDialog({ mode }: { mode: CommandPaletteMode }) {
         label: "Retry last compile",
         meta: "Run the selected compile target again",
         priority: 45,
-        searchText: "build rerun latex pdf",
-        section: "Build",
+        searchText: "compile rerun latex pdf",
+        section: "Compile",
         shortcut: "Retry",
       }),
       createPaletteItem({
         action: () => void cancelCompile(),
         id: "command-cancel-compile",
         label: "Cancel active compile",
-        meta: "Stop the currently running build",
+        meta: "Stop the currently running compile",
         priority: 40,
-        searchText: "build stop latexmk",
-        section: "Build",
+        searchText: "compile stop latexmk",
+        section: "Compile",
         shortcut: "Cancel",
       }),
       createPaletteItem({
@@ -557,8 +557,8 @@ function PaletteDialog({ mode }: { mode: CommandPaletteMode }) {
           : "Enable auto compile",
         meta: "Toggle debounced compile-on-edit behavior",
         priority: 38,
-        searchText: "build automatic debounce",
-        section: "Build",
+        searchText: "compile automatic debounce",
+        section: "Compile",
         shortcut: "Auto",
       }),
     ];
@@ -641,9 +641,9 @@ function PaletteDialog({ mode }: { mode: CommandPaletteMode }) {
         label: "Open compile target settings",
         meta: compileTarget || "Choose compile target and preview output",
         priority: 54,
-        searchText: "settings preview compile target build pdf latex output auto compile",
+        searchText: "settings preview compile target pdf latex output auto compile",
         section: "Settings",
-        shortcut: "Build",
+        shortcut: "Compile",
       }),
       createPaletteItem({
         action: () => openSettings("editor"),
@@ -711,7 +711,7 @@ function PaletteDialog({ mode }: { mode: CommandPaletteMode }) {
         label: "Refresh Git status",
         meta: git.isRepository
           ? `${git.stagedChanges.length} staged, ${git.unstagedChanges.length} unstaged`
-          : "Git repository not detected",
+          : "No Git repository",
         priority: 35,
         searchText: "git scm changes branch",
         section: "Git",
@@ -757,7 +757,7 @@ function PaletteDialog({ mode }: { mode: CommandPaletteMode }) {
         },
         id: "command-git-checkout",
         label: "Checkout branch or ref",
-        meta: git.currentBranch ?? "detached HEAD",
+        meta: git.currentBranch ?? "Detached HEAD",
         priority: 33,
         searchText: "git scm branch switch checkout",
         section: "Git",
@@ -832,7 +832,7 @@ function PaletteDialog({ mode }: { mode: CommandPaletteMode }) {
 
     return [
       createCommandGroup("editor", "Editor", editorCommands),
-      createCommandGroup("build", "Build", buildCommands),
+      createCommandGroup("compile", "Compile", compileCommands),
       createCommandGroup("workspace", "Workspace", workspaceCommands),
       createCommandGroup("settings", "Settings", settingsCommands),
       createCommandGroup("bibliography", "Bibliography", bibliographyCommands),

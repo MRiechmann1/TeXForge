@@ -11,7 +11,7 @@ import {
   resolvePreviewToSourceSync,
   resolveSourceToPreviewSync,
 } from "@/lib/server/synctex";
-import { resolveActiveWorkspaceRoot } from "@/lib/server/workspace";
+import { resolvePreferredActiveWorkspaceRoot } from "@/lib/server/workspace";
 
 function readRequiredNumber(body: Record<string, unknown>, key: string) {
   const value = body[key];
@@ -28,7 +28,7 @@ function readRequiredNumber(body: Record<string, unknown>, key: string) {
 
 export async function POST(req: NextRequest) {
   try {
-    const { workspaceRoot } = resolveActiveWorkspaceRoot(req.cookies);
+    const { workspaceRoot } = await resolvePreferredActiveWorkspaceRoot(req.cookies);
     const body = await parseJsonBody(req);
     const direction = readLiteral(body, "direction", ["forward", "backward"]);
     const pdfPath = requireString(body, "pdfPath");

@@ -24,7 +24,10 @@ import {
   stageGitPaths,
   unstageGitPaths,
 } from "@/lib/server/git";
-import { resolveActiveWorkspaceRoot, WORKSPACE_ROOT } from "@/lib/server/workspace";
+import {
+  resolvePreferredActiveWorkspaceRoot,
+  WORKSPACE_ROOT,
+} from "@/lib/server/workspace";
 import type {
   GitCommit,
   GitDiffScope,
@@ -59,7 +62,7 @@ const GIT_DIFF_SCOPES = ["staged", "unstaged"] as const;
 
 export async function GET(req: NextRequest) {
   try {
-    const { workspaceRoot } = resolveActiveWorkspaceRoot(req.cookies);
+    const { workspaceRoot } = await resolvePreferredActiveWorkspaceRoot(req.cookies);
     const mode = req.nextUrl.searchParams.get("mode") ?? "status";
     const mountedWorkspaceRoot = WORKSPACE_ROOT;
     const git = await detectGitRepository({
@@ -134,7 +137,7 @@ export async function GET(req: NextRequest) {
 
 export async function POST(req: NextRequest) {
   try {
-    const { workspaceRoot } = resolveActiveWorkspaceRoot(req.cookies);
+    const { workspaceRoot } = await resolvePreferredActiveWorkspaceRoot(req.cookies);
     const body = await parseJsonBody(req);
     const action = readLiteral(body, "action", GIT_ACTIONS);
     const mountedWorkspaceRoot = WORKSPACE_ROOT;

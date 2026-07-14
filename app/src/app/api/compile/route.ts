@@ -9,11 +9,11 @@ import {
   cancelWorkspaceCompilation,
   compileWorkspaceProject,
 } from "@/lib/server/compile";
-import { resolveActiveWorkspaceRoot } from "@/lib/server/workspace";
+import { resolvePreferredActiveWorkspaceRoot } from "@/lib/server/workspace";
 
 export async function POST(req: NextRequest) {
   try {
-    const { workspaceRoot } = resolveActiveWorkspaceRoot(req.cookies);
+    const { workspaceRoot } = await resolvePreferredActiveWorkspaceRoot(req.cookies);
     const body = await parseOptionalJsonBody(req);
     const target = readOptionalString(body, "target");
     const result = await compileWorkspaceProject({ target, workspaceRoot });
@@ -25,7 +25,7 @@ export async function POST(req: NextRequest) {
 
 export async function DELETE(req: NextRequest) {
   try {
-    const { workspaceRoot } = resolveActiveWorkspaceRoot(req.cookies);
+    const { workspaceRoot } = await resolvePreferredActiveWorkspaceRoot(req.cookies);
     const cancelled = cancelWorkspaceCompilation({ workspaceRoot });
 
     if (!cancelled) {

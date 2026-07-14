@@ -1003,7 +1003,7 @@ export default function Editor() {
                 editor.getSelection(),
                 editor.getModel()
               ),
-              title: "Source review note",
+              title: "Source note",
             },
           })
         );
@@ -1310,7 +1310,7 @@ export default function Editor() {
           line: cursorPosition.line,
           path: activeFile,
           range: getSelectionReviewRange(selection, editorRef.current?.getModel()),
-          title: "Source review note",
+          title: "Source note",
         },
       })
     );
@@ -1402,13 +1402,13 @@ export default function Editor() {
               disabled={!hasActiveFile || isLoading}
               className="rounded-lg border border-[var(--tf-border)] bg-white/[0.03] px-2 py-1 text-[10px] font-medium text-[var(--tf-text)] transition hover:border-[var(--tf-border-strong)] hover:bg-white/[0.06] disabled:cursor-default disabled:opacity-60"
             >
-              {isSaving ? "Saving..." : isDirty ? "Save" : "Synced"}
+              {isSaving ? "Saving..." : isDirty ? "Save" : "Saved"}
             </button>
           </div>
         </div>
 
         <div className="flex min-w-0 flex-wrap items-center gap-2 border-t border-white/[0.04] px-2 py-1 text-[10px] uppercase tracking-[0.12em] text-[var(--tf-text-muted)]">
-          <span>{isDirty ? "Modified" : "Saved"}</span>
+          <span>{isDirty ? "Unsaved" : "Saved"}</span>
           <span>{dirtyOpenFiles.length} unsaved</span>
           <span className={activeFileErrorCount > 0 ? "text-[#f1a29d]" : ""}>
             {activeFileErrorCount} error{activeFileErrorCount === 1 ? "" : "s"}
@@ -1416,7 +1416,7 @@ export default function Editor() {
           <span className={activeFileWarningCount > 0 ? "text-[#f3bf80]" : ""}>
             {activeFileWarningCount} warning{activeFileWarningCount === 1 ? "" : "s"}
           </span>
-          <span className="truncate">Saved {lastSavedLabel}</span>
+          <span className="truncate">Last saved {lastSavedLabel}</span>
         </div>
       </div>
 

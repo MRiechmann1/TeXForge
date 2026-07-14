@@ -19,7 +19,7 @@ export default function Console() {
       <div className="flex items-center justify-between border-b border-white/[0.06] px-3 py-1.5">
         <div className="flex min-w-0 items-center gap-2">
           <div className="text-[10px] uppercase tracking-[0.18em] text-[var(--tf-text-muted)]">
-            Build console
+            Compile console
           </div>
           {diagnostics.length > 0 ? (
             <div className="truncate text-[11px] text-[var(--tf-text-soft)]">

@@ -7,12 +7,12 @@ import { loadProjectConfig } from "@/lib/server/project-config";
 import {
   assertWorkspaceEntry,
   normalizeWorkspacePath,
-  resolveActiveWorkspaceRoot,
+  resolvePreferredActiveWorkspaceRoot,
 } from "@/lib/server/workspace";
 
 export async function GET(req: NextRequest) {
   try {
-    const { workspaceRoot } = resolveActiveWorkspaceRoot(req.cookies);
+    const { workspaceRoot } = await resolvePreferredActiveWorkspaceRoot(req.cookies);
     const project = await loadProjectConfig(workspaceRoot);
     const requestedTarget = req.nextUrl.searchParams.get("target");
     const requestedPdfPath = req.nextUrl.searchParams.get("path");

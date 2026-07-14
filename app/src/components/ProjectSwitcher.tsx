@@ -505,7 +505,7 @@ export default function ProjectSwitcher() {
 
                   <div className="mt-3 flex items-center gap-2 text-[10px] uppercase tracking-[0.14em] text-[var(--tf-text-muted)]">
                     <GitBranch className="h-3.5 w-3.5" />
-                    {project.hasGitRepository ? "Tracked project" : "Untracked project"}
+                    {project.hasGitRepository ? "Git repository" : "No Git repository"}
                   </div>
                 </article>
               );

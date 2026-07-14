@@ -20,9 +20,10 @@ import {
   importWorkspaceProject,
   listWorkspaceProjects,
   normalizeWorkspacePath,
-  resolvePreferredActiveWorkspacePath,
   renameWorkspaceProject,
   resolveActiveWorkspaceRoot,
+  resolvePreferredActiveWorkspaceRoot,
+  resolvePreferredActiveWorkspacePath,
   resolveWorkspacePath,
   touchWorkspaceLastOpened,
 } from "@/lib/server/workspace";
@@ -61,23 +62,33 @@ function isUploadedFile(value: FormDataEntryValue): value is File {
 
 export async function GET(req: NextRequest) {
   try {
-    const { workspacePath } = resolveActiveWorkspaceRoot(req.cookies);
-    const discoveredProjects = await listWorkspaceProjects(workspacePath);
-    const activeWorkspacePath = resolvePreferredActiveWorkspacePath(
-      workspacePath,
-      discoveredProjects
-    );
+    const requestedWorkspacePath = resolveActiveWorkspaceRoot(req.cookies).workspacePath;
+    const {
+      workspacePath: activeWorkspacePath,
+    } = await resolvePreferredActiveWorkspaceRoot(req.cookies);
 
     await touchWorkspaceLastOpened(activeWorkspacePath);
     const projects = await listWorkspaceProjects(activeWorkspacePath);
-
-    return NextResponse.json<WorkspaceResponse>({
+    const response = NextResponse.json<WorkspaceResponse>({
       catalog: createWorkspaceCatalog({
         activeWorkspacePath,
         projects,
       }),
       ok: true,
     });
+
+    if (requestedWorkspacePath !== activeWorkspacePath) {
+      response.cookies.set({
+        httpOnly: false,
+        maxAge: 60 * 60 * 24 * 365,
+        name: ACTIVE_WORKSPACE_COOKIE,
+        path: "/",
+        sameSite: "lax",
+        value: activeWorkspacePath,
+      });
+    }
+
+    return response;
   } catch (error) {
     return handleRouteError(error, "Unable to read available workspaces.");
   }

@@ -6,7 +6,7 @@ import { handleRouteError, parseOptionalJsonBody, readLiteral } from "@/lib/serv
 import { loadProjectConfig } from "@/lib/server/project-config";
 import {
   listWorkspaceEntries,
-  resolveActiveWorkspaceRoot,
+  resolvePreferredActiveWorkspaceRoot,
   resolveWorkspacePath,
 } from "@/lib/server/workspace";
 import { fetchZoteroItems } from "@/lib/server/zotero";
@@ -23,7 +23,7 @@ export async function POST(req: NextRequest) {
       "workspace-index",
       "zotero-search",
     ]);
-    const { workspaceRoot } = resolveActiveWorkspaceRoot(req.cookies);
+    const { workspaceRoot } = await resolvePreferredActiveWorkspaceRoot(req.cookies);
 
     if (action === "workspace-index") {
       const labels = await scanWorkspaceLabels(workspaceRoot);

@@ -202,6 +202,7 @@ describe("workspace route integration", () => {
     expect(response.status).toBe(200);
     expect(body.ok).toBe(true);
     expect(body.catalog.activeWorkspace.path).toBe("beta");
+    expect(response.cookies.get("texforge-workspace")?.value).toBe("beta");
   });
 
   test("falls back to the project picker state when no valid project can be reopened", async () => {

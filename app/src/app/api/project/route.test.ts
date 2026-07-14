@@ -148,4 +148,47 @@ describe("project route integration", () => {
       '"sources": [\n      "references.bib"\n    ]'
     );
   });
+
+  test("falls back to the most recently opened valid project when the cookie target is missing", async () => {
+    const workspaceRoot = await createWorkspace({
+      ".texforge/workspaces.json": JSON.stringify({
+        lastOpenedAtByPath: {
+          alpha: "2026-06-30T10:00:00.000Z",
+          beta: "2026-07-01T10:00:00.000Z",
+        },
+        schemaVersion: 1,
+      }),
+      "alpha/main.tex":
+        "\\documentclass{article}\n\\begin{document}\nAlpha\n\\end{document}\n",
+      "beta/main.tex":
+        "\\documentclass{article}\n\\begin{document}\nBeta\n\\end{document}\n",
+      "beta/texforge.json": JSON.stringify({
+        schemaVersion: 1,
+        projectName: "Beta",
+        mainFile: "main.tex",
+        bibliography: { sources: [] },
+        build: {
+          latexmkArgs: ["-pdf", "-interaction=nonstopmode", "-halt-on-error"],
+          pdfFile: "main.pdf",
+          timeoutMs: 30000,
+        },
+      }),
+    });
+
+    setWorkspaceRoot(workspaceRoot);
+    const route = await importRouteModule<ProjectRouteModule>(
+      new URL("./route.ts", import.meta.url)
+    );
+    const response = await route.GET(
+      getRequest("/api/project", { Cookie: "texforge-workspace=missing/project" })
+    );
+    const body = (await response.json()) as {
+      config: { projectName: string };
+      ok: true;
+    };
+
+    expect(response.status).toBe(200);
+    expect(body.ok).toBe(true);
+    expect(body.config.projectName).toBe("Beta");
+  });
 });

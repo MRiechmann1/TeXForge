@@ -8,7 +8,7 @@ import {
   fetchZoteroCollections,
   fetchZoteroItems,
 } from "@/lib/server/zotero";
-import { resolveActiveWorkspaceRoot } from "@/lib/server/workspace";
+import { resolvePreferredActiveWorkspaceRoot } from "@/lib/server/workspace";
 
 export async function POST(req: NextRequest) {
   try {
@@ -19,7 +19,7 @@ export async function POST(req: NextRequest) {
       "export-item",
       "preview-items",
     ]);
-    const { workspaceRoot } = resolveActiveWorkspaceRoot(req.cookies);
+    const { workspaceRoot } = await resolvePreferredActiveWorkspaceRoot(req.cookies);
     const project = await loadProjectConfig(workspaceRoot);
     const zoteroConfig = project.config.bibliography.zotero;
 

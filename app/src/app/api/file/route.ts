@@ -14,10 +14,10 @@ import {
 import { loadProjectConfig, saveProjectConfig } from "@/lib/server/project-config";
 import {
   assertRenameTarget,
-  resolveActiveWorkspaceRoot,
   assertWorkspaceEntry,
   DEFAULT_MAIN_TEX,
   listWorkspaceEntries,
+  resolvePreferredActiveWorkspaceRoot,
   resolveWorkspacePath,
   searchWorkspaceContent,
 } from "@/lib/server/workspace";
@@ -148,7 +148,7 @@ async function remapBibliographyReferences(
 
 export async function GET(req: NextRequest) {
   try {
-    const { workspaceRoot } = resolveActiveWorkspaceRoot(req.cookies);
+    const { workspaceRoot } = await resolvePreferredActiveWorkspaceRoot(req.cookies);
     const mode = req.nextUrl.searchParams.get("mode");
 
     if (mode === "list") {
@@ -247,7 +247,7 @@ function inferMimeTypeFromPath(filePath: string) {
 
 export async function POST(req: NextRequest) {
   try {
-    const { workspaceRoot } = resolveActiveWorkspaceRoot(req.cookies);
+    const { workspaceRoot } = await resolvePreferredActiveWorkspaceRoot(req.cookies);
     const contentType = req.headers.get("content-type") ?? "";
 
     if (contentType.includes("multipart/form-data")) {
@@ -378,7 +378,7 @@ export async function POST(req: NextRequest) {
 
 export async function PATCH(req: NextRequest) {
   try {
-    const { workspaceRoot } = resolveActiveWorkspaceRoot(req.cookies);
+    const { workspaceRoot } = await resolvePreferredActiveWorkspaceRoot(req.cookies);
     const body = await parseJsonBody(req);
     const currentPath = requireString(body, "path");
     const nextPath = requireString(body, "nextPath");
@@ -427,7 +427,7 @@ export async function PATCH(req: NextRequest) {
 
 export async function DELETE(req: NextRequest) {
   try {
-    const { workspaceRoot } = resolveActiveWorkspaceRoot(req.cookies);
+    const { workspaceRoot } = await resolvePreferredActiveWorkspaceRoot(req.cookies);
     const body = await parseJsonBody(req);
     const requestedPath = requireString(body, "path");
     const existingEntry = await assertWorkspaceEntry(requestedPath, undefined, {

@@ -149,6 +149,25 @@ export function resolveActiveWorkspaceRoot(cookies?: CookieReader) {
   };
 }
 
+export async function resolvePreferredActiveWorkspaceRoot(cookies?: CookieReader) {
+  const { workspacePath } = resolveActiveWorkspaceRoot(cookies);
+  const projects = await listWorkspaceProjects(workspacePath);
+  const activeWorkspacePath = resolvePreferredActiveWorkspacePath(
+    workspacePath,
+    projects
+  );
+  const { resolvedPath } = resolveWorkspacePath(activeWorkspacePath, {
+    allowEmpty: true,
+    workspaceRoot: WORKSPACE_ROOT,
+  });
+
+  return {
+    projects,
+    workspacePath: activeWorkspacePath,
+    workspaceRoot: resolvedPath,
+  };
+}
+
 export function readMountedProjectsRoot(): MountedProjectsRoot {
   return {
     name: path.basename(WORKSPACE_ROOT) || "workspace",
