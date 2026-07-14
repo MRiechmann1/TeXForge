@@ -19,21 +19,28 @@ import {
   mergeGitReference,
   pullGitRepository,
   pushGitRepository,
+  readGitHistory,
   readGitFileDiff,
   stageGitPaths,
   unstageGitPaths,
 } from "@/lib/server/git";
 import { resolveActiveWorkspaceRoot, WORKSPACE_ROOT } from "@/lib/server/workspace";
-import type { GitDiffScope, GitFileDiff, GitRepositoryState } from "@/lib/workspace/types";
+import type {
+  GitCommit,
+  GitDiffScope,
+  GitFileDiff,
+  GitRepositoryState,
+} from "@/lib/workspace/types";
 
 type GitRouteResponse = {
+  commits?: GitCommit[];
   diff?: GitFileDiff;
   git: GitRepositoryState;
   message?: string;
   ok: true;
 };
 
-const GIT_GET_MODES = ["diff", "status"] as const;
+const GIT_GET_MODES = ["diff", "history", "status"] as const;
 const GIT_ACTIONS = [
   "add-remote",
   "checkout",
@@ -87,6 +94,30 @@ export async function GET(req: NextRequest) {
 
       return NextResponse.json<GitRouteResponse>({
         diff,
+        git,
+        ok: true,
+      });
+    }
+
+    if (mode === "history") {
+      const reference = req.nextUrl.searchParams.get("reference");
+
+      if (!reference) {
+        throw new RouteError("reference is required.", {
+          code: "MISSING_REFERENCE",
+          status: 400,
+        });
+      }
+
+      const commits = await readGitHistory({
+        limit: 6,
+        mountedWorkspaceRoot,
+        reference,
+        workspaceRoot,
+      });
+
+      return NextResponse.json<GitRouteResponse>({
+        commits,
         git,
         ok: true,
       });

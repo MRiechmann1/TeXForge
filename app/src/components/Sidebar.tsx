@@ -40,6 +40,7 @@ import type {
   BibliographyEntry,
   BibliographyIssue,
   CompileDiagnostic,
+  GitCommit,
   GitDiffScope,
   GitFileChange,
   GitFileDiff,
@@ -49,6 +50,16 @@ import type {
 
 type SidebarTab = "files" | "citations" | "git" | "review";
 type ReviewComposerMode = "general" | "source";
+type MergeHistoryState = {
+  commits: GitCommit[];
+  error: string | null;
+  isLoading: boolean;
+};
+type CitationContextMenuState = {
+  entry: BibliographyEntry;
+  x: number;
+  y: number;
+};
 
 const SIDEBAR_TABS: Array<{ id: SidebarTab; label: string }> = [
   { id: "files", label: "Files" },
@@ -1078,6 +1089,7 @@ export default function Sidebar() {
       requestConfirmation,
       requestTextInput,
       refreshBibliographyIndex,
+      refreshFiles,
       refreshGitRepository,
       refreshGitDiff,
       refreshReviewThreads,
@@ -1111,8 +1123,17 @@ export default function Sidebar() {
     commentId: string;
     threadId: string;
   } | null>(null);
+  const [citationContextMenu, setCitationContextMenu] =
+    useState<CitationContextMenuState | null>(null);
   const [isGitHistoryOpen, setIsGitHistoryOpen] = useState(false);
   const [isCommitDetailsOpen, setIsCommitDetailsOpen] = useState(false);
+  const [isMergeDialogOpen, setIsMergeDialogOpen] = useState(false);
+  const [selectedMergeReference, setSelectedMergeReference] = useState("");
+  const [mergeHistoryState, setMergeHistoryState] = useState<MergeHistoryState>({
+    commits: [],
+    error: null,
+    isLoading: false,
+  });
   const [excludedCommitPathMap, setExcludedCommitPathMap] = useState<
     Record<string, boolean>
   >({});
@@ -1128,6 +1149,19 @@ export default function Sidebar() {
   const expandedDirectories = useMemo(
     () => new Set(expandedDirectoryMap[workspaceStorageKey] ?? []),
     [expandedDirectoryMap, workspaceStorageKey]
+  );
+  const mergeableBranches = useMemo(
+    () =>
+      git.branches
+        .filter((branch) => branch.name !== git.currentBranch)
+        .sort((left, right) => {
+          if (left.remote !== right.remote) {
+            return left.remote ? 1 : -1;
+          }
+
+          return left.name.localeCompare(right.name);
+        }),
+    [git.branches, git.currentBranch]
   );
 
   const hydrateExpandedDirectories = useEffectEvent(() => {
@@ -1179,6 +1213,50 @@ export default function Sidebar() {
       document.removeEventListener("mousedown", handlePointerDown);
     };
   }, [isImportMenuOpen]);
+
+  useEffect(() => {
+    if (!citationContextMenu) {
+      return;
+    }
+
+    const closeMenu = () => setCitationContextMenu(null);
+
+    document.addEventListener("click", closeMenu);
+    document.addEventListener("contextmenu", closeMenu);
+    window.addEventListener("blur", closeMenu);
+
+    return () => {
+      document.removeEventListener("click", closeMenu);
+      document.removeEventListener("contextmenu", closeMenu);
+      window.removeEventListener("blur", closeMenu);
+    };
+  }, [citationContextMenu]);
+
+  useEffect(() => {
+    if (!isMergeDialogOpen) {
+      return;
+    }
+
+    if (
+      selectedMergeReference &&
+      !mergeableBranches.some((branch) => branch.name === selectedMergeReference)
+    ) {
+      setSelectedMergeReference(mergeableBranches[0]?.name ?? "");
+      return;
+    }
+
+    if (!selectedMergeReference && mergeableBranches.length > 0) {
+      setSelectedMergeReference(mergeableBranches[0]?.name ?? "");
+    }
+  }, [isMergeDialogOpen, mergeableBranches, selectedMergeReference]);
+
+  useEffect(() => {
+    if (!isMergeDialogOpen || !selectedMergeReference) {
+      return;
+    }
+
+    void loadMergeReferenceHistory(selectedMergeReference);
+  }, [isMergeDialogOpen, selectedMergeReference]);
 
   useEffect(() => {
     if (!highlightedReviewThreadId) {
@@ -1449,6 +1527,8 @@ export default function Sidebar() {
     );
     return nextValue;
   }, [activeFile, expandedDirectories]);
+  const selectedMergeBranch =
+    mergeableBranches.find((branch) => branch.name === selectedMergeReference) ?? null;
 
   function updateExpandedDirectories(
     updater: (currentValue: Set<string>) => Set<string>
@@ -1963,20 +2043,77 @@ export default function Sidebar() {
   }
 
   async function promptForMerge() {
-    const localBranches = git.branches
-      .filter((branch) => !branch.remote && branch.name !== git.currentBranch)
-      .map((branch) => branch.name);
-    const reference = await requestTextInput({
-      confirmLabel: "Merge",
-      defaultValue: localBranches[0] ?? "",
-      title: "Merge branch or ref",
-    });
-
-    if (!reference) {
+    if (mergeableBranches.length === 0) {
       return;
     }
 
-    void mergeGitReference(reference).catch(() => {});
+    setSelectedMergeReference(mergeableBranches[0]?.name ?? "");
+    setMergeHistoryState({
+      commits: [],
+      error: null,
+      isLoading: false,
+    });
+    setIsMergeDialogOpen(true);
+  }
+
+  async function loadMergeReferenceHistory(reference: string) {
+    if (!reference) {
+      setMergeHistoryState({
+        commits: [],
+        error: null,
+        isLoading: false,
+      });
+      return;
+    }
+
+    setMergeHistoryState((currentValue) => ({
+      ...currentValue,
+      error: null,
+      isLoading: true,
+    }));
+
+    try {
+      const response = await fetch(
+        `/api/git?mode=history&reference=${encodeURIComponent(reference)}`
+      );
+      const data = (await response.json().catch(() => null)) as
+        | { commits?: GitCommit[]; message?: string }
+        | null;
+
+      if (!response.ok) {
+        throw new Error(data?.message || "Unable to load branch history.");
+      }
+
+      setMergeHistoryState({
+        commits: Array.isArray(data?.commits) ? data.commits : [],
+        error: null,
+        isLoading: false,
+      });
+    } catch (error) {
+      setMergeHistoryState({
+        commits: [],
+        error:
+          error instanceof Error ? error.message : "Unable to load branch history.",
+        isLoading: false,
+      });
+    }
+  }
+
+  async function refreshMergeDialog() {
+    await refreshGitRepository();
+    await loadMergeReferenceHistory(selectedMergeReference);
+  }
+
+  async function confirmMergeFromDialog() {
+    if (!selectedMergeReference) {
+      return;
+    }
+
+    const ok = await mergeGitReference(selectedMergeReference);
+
+    if (ok) {
+      setIsMergeDialogOpen(false);
+    }
   }
 
   async function copyToClipboard(value: string, successMessage: string) {
@@ -2279,9 +2416,8 @@ export default function Sidebar() {
           }}
           onDrop={(event) => void importDroppedFiles(event)}
         >
-          <div className="mb-1.5 flex items-center justify-between text-[10px] uppercase tracking-[0.18em] text-[var(--tf-text-muted)]">
+          <div className="mb-1.5 text-[10px] uppercase tracking-[0.18em] text-[var(--tf-text-muted)]">
             <span>Workspace tree</span>
-            <span>{sourceFiles.length} files</span>
           </div>
           <div className="mb-2 flex items-center justify-between gap-2">
             <div className="flex flex-wrap items-center gap-1 text-[10px] uppercase tracking-[0.16em] text-[var(--tf-text-muted)]">
@@ -2343,6 +2479,14 @@ export default function Sidebar() {
                   </div>
                 ) : null}
               </div>
+              <button
+                type="button"
+                onClick={() => void refreshFiles()}
+                className="flex h-7 w-7 shrink-0 items-center justify-center rounded-lg border border-[var(--tf-border)] bg-white/[0.03] text-[var(--tf-text)] transition hover:border-[var(--tf-border-strong)] hover:bg-white/[0.06]"
+                title="Refresh files"
+              >
+                <RefreshCw className="h-3.5 w-3.5" />
+              </button>
             </div>
           </div>
 
@@ -2383,72 +2527,52 @@ export default function Sidebar() {
         </section>
 
         <section className={activeTab === "citations" ? "shrink-0" : "hidden"}>
-          <div className="mb-1.5 flex items-center justify-between text-[10px] uppercase tracking-[0.18em] text-[var(--tf-text-muted)]">
+          <div className="mb-1.5 text-[10px] uppercase tracking-[0.18em] text-[var(--tf-text-muted)]">
             <span>Bibliography</span>
-            <span>
-              {bibliography.totalIssues > 0
-                ? `${bibliography.totalIssues} issue${
-                    bibliography.totalIssues === 1 ? "" : "s"
-                  }`
-                : `${bibliography.totalFiles} source${
-                    bibliography.totalFiles === 1 ? "" : "s"
-                  }`}
-            </span>
           </div>
 
-          <div className="space-y-1.5">
-            <div className="rounded-[12px] border border-[var(--tf-border)] bg-[rgba(255,255,255,0.025)] p-2">
-              <div className="mb-2 flex flex-wrap items-center justify-between gap-2 text-[10px] uppercase tracking-[0.14em] text-[var(--tf-text-muted)]">
-                <div className="flex flex-wrap gap-1.5">
-                  <span className="rounded-full border border-[rgba(104,184,132,0.22)] bg-[rgba(104,184,132,0.08)] px-2 py-0.5 text-[#b9e6c6]">
-                    {bibliography.totalEntries} keys
-                  </span>
-                  <span
-                    className={`rounded-full border px-2 py-0.5 ${
-                      bibliography.totalIssues > 0
-                        ? "border-[rgba(235,96,91,0.22)] bg-[rgba(235,96,91,0.08)] text-[#f1a29d]"
-                        : "border-[var(--tf-border)] bg-white/[0.03]"
-                    }`}
-                  >
-                    {bibliography.totalIssues} issues
-                  </span>
-                  <span className="rounded-full border border-[var(--tf-border)] bg-white/[0.03] px-2 py-0.5">
-                    {zotero.items.length} live
-                  </span>
-                </div>
-                <div className="flex gap-1.5">
-                  <button
-                    type="button"
-                    onClick={() => void refreshBibliographyIndex()}
-                    className="rounded-full border border-[var(--tf-border)] bg-white/[0.03] px-2.5 py-0.5 text-[9px] font-medium uppercase tracking-[0.14em] text-[var(--tf-text)] transition hover:border-[var(--tf-border-strong)] hover:bg-white/[0.06]"
-                  >
-                    Refresh
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => openSettings("bibliography")}
-                    className="rounded-full border border-[rgba(132,184,255,0.22)] bg-[rgba(132,184,255,0.08)] px-2.5 py-0.5 text-[9px] font-medium uppercase tracking-[0.14em] text-[#b7d6ff] transition hover:bg-[rgba(132,184,255,0.14)]"
-                  >
-                    Settings
-                  </button>
-                </div>
+          <div className="space-y-2">
+            <div className="flex items-center justify-between gap-2">
+              <div className="flex flex-wrap items-center gap-1.5 text-[10px] uppercase tracking-[0.14em] text-[var(--tf-text-muted)]">
+                <span className="rounded-full border border-[rgba(104,184,132,0.22)] bg-[rgba(104,184,132,0.08)] px-2 py-0.5 text-[#b9e6c6]">
+                  {bibliography.totalEntries} keys
+                </span>
+                <span
+                  className={`rounded-full border px-2 py-0.5 ${
+                    bibliography.totalIssues > 0
+                      ? "border-[rgba(235,96,91,0.22)] bg-[rgba(235,96,91,0.08)] text-[#f1a29d]"
+                      : "border-[var(--tf-border)] bg-white/[0.03]"
+                  }`}
+                >
+                  {bibliography.totalIssues} issues
+                </span>
+                <span className="rounded-full border border-[var(--tf-border)] bg-white/[0.03] px-2 py-0.5">
+                  {zotero.items.length} live
+                </span>
               </div>
-              <div>
-                <label className="relative block">
-                  <span className="sr-only">Search citations</span>
-                  <Search className="pointer-events-none absolute left-2 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-[var(--tf-text-muted)]" />
-                  <input
-                    type="text"
-                    value={citationQuery}
-                    onChange={(event) => setCitationQuery(event.target.value)}
-                    placeholder="Search citations, authors, tags, DOI..."
-                    className="w-full rounded-2xl border border-[var(--tf-border)] bg-[rgba(9,12,18,0.72)] py-1.5 pl-7 pr-3 text-[11px] text-[var(--tf-text)] outline-none transition hover:border-[var(--tf-border-strong)] focus:border-[var(--tf-border-strong)]"
-                  />
-                </label>
-              </div>
+              <button
+                type="button"
+                onClick={() => void refreshBibliographyIndex()}
+                className="flex h-7 w-7 shrink-0 items-center justify-center rounded-lg border border-[var(--tf-border)] bg-white/[0.03] text-[var(--tf-text)] transition hover:border-[var(--tf-border-strong)] hover:bg-white/[0.06]"
+                title="Refresh bibliography"
+              >
+                <RefreshCw className="h-3.5 w-3.5" />
+              </button>
             </div>
 
-            <div className="rounded-[12px] border border-[var(--tf-border)] bg-white/[0.02] p-2">
+            <label className="relative block">
+              <span className="sr-only">Search citations</span>
+              <Search className="pointer-events-none absolute left-2 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-[var(--tf-text-muted)]" />
+              <input
+                type="text"
+                value={citationQuery}
+                onChange={(event) => setCitationQuery(event.target.value)}
+                placeholder="Search citations, authors, tags, DOI..."
+                className="w-full rounded-2xl border border-[var(--tf-border)] bg-[rgba(9,12,18,0.72)] py-1.5 pl-7 pr-3 text-[11px] text-[var(--tf-text)] outline-none transition hover:border-[var(--tf-border-strong)] focus:border-[var(--tf-border-strong)]"
+              />
+            </label>
+
+            <div>
               {bibliography.entries.length > 0 ? (
                 <>
                   <div className="mb-1 flex items-center justify-between gap-2 px-1 text-[10px] uppercase tracking-[0.14em] text-[var(--tf-text-muted)]">
@@ -2468,6 +2592,14 @@ export default function Sidebar() {
                       {visibleCitationEntries.map((entry) => (
                         <div
                           key={`${entry.path}:${entry.citationKey}`}
+                          onContextMenu={(event) => {
+                            event.preventDefault();
+                            setCitationContextMenu({
+                              entry,
+                              x: event.clientX,
+                              y: event.clientY,
+                            });
+                          }}
                           className="rounded-[10px] border border-[rgba(104,184,132,0.16)] bg-[rgba(104,184,132,0.05)] px-2 py-1.5"
                         >
                           <div className="flex items-center justify-between gap-2">
@@ -2529,24 +2661,6 @@ export default function Sidebar() {
                               ))}
                             </div>
                           ) : null}
-                          <div className="mt-1 flex items-center justify-between gap-2">
-                            <button
-                              type="button"
-                              onClick={() => void copyCitationReference(entry)}
-                              className="text-[10px] text-[var(--tf-text-muted)] transition hover:text-[var(--tf-text)]"
-                            >
-                              Copy reference
-                            </button>
-                            {entry.attachments.length > 0 ? (
-                              <button
-                                type="button"
-                                onClick={() => void revealCitationAttachment(entry)}
-                                className="text-[10px] text-[var(--tf-text-muted)] transition hover:text-[var(--tf-text)]"
-                              >
-                                Attachment
-                              </button>
-                            ) : null}
-                          </div>
                         </div>
                       ))}
                     </div>
@@ -2620,18 +2734,11 @@ export default function Sidebar() {
         </section>
 
         <section className={activeTab === "git" ? "shrink-0" : "hidden"}>
-          <div className="mb-1.5 flex items-center justify-between text-[10px] uppercase tracking-[0.18em] text-[var(--tf-text-muted)]">
+          <div className="mb-1.5 text-[10px] uppercase tracking-[0.18em] text-[var(--tf-text-muted)]">
             <span>Git</span>
-            <span>
-              {!git.hasGit
-                ? "Unavailable"
-                : git.isRepository
-                  ? "Tracked"
-                  : "Not initialized"}
-            </span>
           </div>
 
-          <div className="rounded-[14px] border border-[var(--tf-border)] bg-[var(--tf-surface)] p-2.5 shadow-[inset_0_1px_0_rgba(255,255,255,0.03)]">
+          <div className="space-y-2.5">
             {git.isRepository ? (
               <>
                 <div className="flex items-center justify-between gap-2">
@@ -2806,7 +2913,7 @@ export default function Sidebar() {
                       <button
                         type="button"
                         onClick={promptForMerge}
-                        disabled={isGitBusy}
+                        disabled={isGitBusy || mergeableBranches.length === 0}
                         className="rounded-full border border-[rgba(132,184,255,0.22)] bg-[rgba(132,184,255,0.08)] px-2.5 py-0.5 text-[9px] font-medium uppercase tracking-[0.14em] text-[#b7d6ff] transition hover:bg-[rgba(132,184,255,0.14)] disabled:cursor-default disabled:opacity-45"
                       >
                         Merge
@@ -3041,12 +3148,11 @@ export default function Sidebar() {
         </section>
 
         <section className={activeTab === "review" ? "shrink-0" : "hidden"}>
-          <div className="mb-1.5 flex items-center justify-between text-[10px] uppercase tracking-[0.18em] text-[var(--tf-text-muted)]">
+          <div className="mb-1.5 text-[10px] uppercase tracking-[0.18em] text-[var(--tf-text-muted)]">
             <span>Review</span>
-            <span>{unresolvedReviewThreads.length} open</span>
           </div>
 
-          <div className="rounded-[14px] border border-[var(--tf-border)] bg-[var(--tf-surface)] p-2.5 shadow-[inset_0_1px_0_rgba(255,255,255,0.03)]">
+          <div className="space-y-2.5">
             {conflictChanges.length > 0 ? (
               <div className="rounded-[12px] border border-[rgba(235,96,91,0.22)] bg-[rgba(235,96,91,0.08)] px-2 py-1.5 text-[10px] leading-4 text-[var(--tf-text-soft)]">
                 Git conflict files are still unresolved. Finish those before treating review feedback as settled, since the final source text may still change.
@@ -3054,19 +3160,29 @@ export default function Sidebar() {
             ) : null}
 
             <div className={conflictChanges.length > 0 ? "mt-2" : ""}>
-              <div className="flex flex-wrap gap-1 text-[10px] uppercase tracking-[0.16em] text-[var(--tf-text-muted)]">
-                <span className="rounded-full border border-[var(--tf-border)] bg-white/[0.03] px-1.5 py-0.5">
-                  {reviewThreads.length} thread{reviewThreads.length === 1 ? "" : "s"}
-                </span>
-                <span className="rounded-full border border-[rgba(231,145,58,0.24)] bg-[rgba(231,145,58,0.1)] px-1.5 py-0.5 text-[#f3bf80]">
-                  {unresolvedReviewThreads.length} open
-                </span>
-                <span className="rounded-full border border-[var(--tf-border)] bg-white/[0.03] px-1.5 py-0.5">
-                  {reviewThreads.filter((thread) => thread.path !== null).length} source
-                </span>
-                <span className="rounded-full border border-[var(--tf-border)] bg-white/[0.03] px-1.5 py-0.5">
-                  {reviewThreads.filter((thread) => thread.path === null).length} general
-                </span>
+              <div className="flex items-center justify-between gap-2">
+                <div className="flex flex-wrap gap-1 text-[10px] uppercase tracking-[0.16em] text-[var(--tf-text-muted)]">
+                  <span className="rounded-full border border-[var(--tf-border)] bg-white/[0.03] px-1.5 py-0.5">
+                    {reviewThreads.length} thread{reviewThreads.length === 1 ? "" : "s"}
+                  </span>
+                  <span className="rounded-full border border-[rgba(231,145,58,0.24)] bg-[rgba(231,145,58,0.1)] px-1.5 py-0.5 text-[#f3bf80]">
+                    {unresolvedReviewThreads.length} open
+                  </span>
+                  <span className="rounded-full border border-[var(--tf-border)] bg-white/[0.03] px-1.5 py-0.5">
+                    {reviewThreads.filter((thread) => thread.path !== null).length} source
+                  </span>
+                  <span className="rounded-full border border-[var(--tf-border)] bg-white/[0.03] px-1.5 py-0.5">
+                    {reviewThreads.filter((thread) => thread.path === null).length} general
+                  </span>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => void refreshReviewThreads()}
+                  className="flex h-7 w-7 shrink-0 items-center justify-center rounded-lg border border-[var(--tf-border)] bg-white/[0.03] text-[var(--tf-text)] transition hover:border-[var(--tf-border-strong)] hover:bg-white/[0.06]"
+                  title="Refresh review threads"
+                >
+                  <RefreshCw className="h-3.5 w-3.5" />
+                </button>
               </div>
             </div>
 
@@ -3084,13 +3200,6 @@ export default function Sidebar() {
                 className="rounded-full border border-[rgba(132,184,255,0.22)] bg-[rgba(132,184,255,0.08)] px-2.5 py-0.5 text-[9px] font-medium uppercase tracking-[0.14em] text-[#b7d6ff] transition hover:bg-[rgba(132,184,255,0.14)]"
               >
                 New file note
-              </button>
-              <button
-                type="button"
-                onClick={() => void refreshReviewThreads()}
-                className="rounded-full border border-[var(--tf-border)] bg-white/[0.03] px-2.5 py-0.5 text-[9px] font-medium uppercase tracking-[0.14em] text-[var(--tf-text)] transition hover:border-[var(--tf-border-strong)] hover:bg-white/[0.06]"
-              >
-                Refresh
               </button>
               <button
                 type="button"
@@ -3400,6 +3509,172 @@ export default function Sidebar() {
         onClose={closeGitDiff}
         onRefresh={() => void refreshGitDiff()}
       />
+      {isMergeDialogOpen ? (
+        <div className="fixed inset-0 z-40 flex items-center justify-center bg-black/55 px-3 py-4 backdrop-blur-sm">
+          <div className="w-full max-w-lg overflow-hidden rounded-[18px] border border-[var(--tf-border-strong)] bg-[var(--tf-panel)] shadow-[0_30px_90px_rgba(0,0,0,0.45)]">
+            <div className="flex items-start justify-between gap-3 border-b border-[var(--tf-border)] px-4 py-3.5">
+              <div className="min-w-0">
+                <div className="text-[10px] uppercase tracking-[0.18em] text-[var(--tf-text-muted)]">
+                  Merge branch
+                </div>
+                <h2 className="mt-1 text-[15px] font-semibold text-[var(--tf-text)]">
+                  Merge into {git.currentBranch ?? "current branch"}
+                </h2>
+                <p className="mt-1 text-[11px] leading-4.5 text-[var(--tf-text-soft)]">
+                  Pick a branch, refresh the branch list if needed, and review its latest commits before merging.
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setIsMergeDialogOpen(false)}
+                className="rounded-full border border-[var(--tf-border)] p-1 text-[var(--tf-text-muted)] transition hover:border-[var(--tf-border-strong)] hover:bg-white/[0.06] hover:text-[var(--tf-text)]"
+              >
+                <X className="h-4 w-4" />
+              </button>
+            </div>
+
+            <div className="space-y-3 px-4 py-3.5">
+              <div className="flex items-center gap-2">
+                <select
+                  value={selectedMergeReference}
+                  onChange={(event) => setSelectedMergeReference(event.target.value)}
+                  className="min-w-0 flex-1 rounded-[12px] border border-[var(--tf-border)] bg-[rgba(9,12,18,0.72)] px-3 py-2 text-[12px] text-[var(--tf-text)] outline-none transition hover:border-[var(--tf-border-strong)]"
+                >
+                  {mergeableBranches.map((branch) => (
+                    <option key={branch.name} value={branch.name}>
+                      {branch.name}
+                      {branch.remote ? "  [remote]" : ""}
+                    </option>
+                  ))}
+                </select>
+                <button
+                  type="button"
+                  onClick={() => void refreshMergeDialog()}
+                  disabled={mergeHistoryState.isLoading || isGitBusy}
+                  className="inline-flex items-center gap-1 rounded-[12px] border border-[var(--tf-border)] bg-white/[0.03] px-3 py-2 text-[10px] font-medium uppercase tracking-[0.14em] text-[var(--tf-text)] transition hover:border-[var(--tf-border-strong)] hover:bg-white/[0.06] disabled:cursor-default disabled:opacity-45"
+                >
+                  <RefreshCw className={`h-3.5 w-3.5 ${mergeHistoryState.isLoading ? "animate-spin" : ""}`} />
+                  Refresh
+                </button>
+              </div>
+
+              {selectedMergeBranch ? (
+                <div className="rounded-[12px] border border-[var(--tf-border)] bg-white/[0.02] px-3 py-2">
+                  <div className="flex flex-wrap gap-1.5 text-[10px] uppercase tracking-[0.14em] text-[var(--tf-text-muted)]">
+                    <span className="rounded-full border border-[var(--tf-border)] bg-white/[0.03] px-2 py-0.5">
+                      {selectedMergeBranch.remote ? "Remote branch" : "Local branch"}
+                    </span>
+                    {selectedMergeBranch.upstream ? (
+                      <span className="rounded-full border border-[rgba(132,184,255,0.18)] bg-[rgba(132,184,255,0.08)] px-2 py-0.5 text-[#b7d6ff]">
+                        Upstream {selectedMergeBranch.upstream}
+                      </span>
+                    ) : null}
+                  </div>
+                </div>
+              ) : null}
+
+              <div className="rounded-[14px] border border-[var(--tf-border)] bg-[var(--tf-surface)] p-3">
+                <div className="flex items-center justify-between gap-2">
+                  <div className="text-[10px] uppercase tracking-[0.16em] text-[var(--tf-text-muted)]">
+                    Recent commits
+                  </div>
+                  <div className="text-[10px] text-[var(--tf-text-muted)]">
+                    {selectedMergeReference || "No branch selected"}
+                  </div>
+                </div>
+
+                {mergeHistoryState.error ? (
+                  <div className="mt-2 rounded-[12px] border border-[rgba(235,96,91,0.2)] bg-[rgba(235,96,91,0.08)] px-2.5 py-2 text-[11px] leading-4.5 text-[#ffd2ce]">
+                    {mergeHistoryState.error}
+                  </div>
+                ) : null}
+
+                <div className="mt-2 max-h-60 space-y-1.5 overflow-auto pr-1">
+                  {mergeHistoryState.isLoading ? (
+                    <div className="rounded-lg border border-dashed border-[var(--tf-border)] px-2.5 py-2 text-[11px] text-[var(--tf-text-soft)]">
+                      Loading branch history...
+                    </div>
+                  ) : mergeHistoryState.commits.length > 0 ? (
+                    mergeHistoryState.commits.map((commit) => (
+                      <div
+                        key={`${selectedMergeReference}:${commit.hash}`}
+                        className="rounded-[12px] border border-[var(--tf-border)] bg-white/[0.025] px-2.5 py-2"
+                        title={commit.hash}
+                      >
+                        <div className="flex items-center justify-between gap-2">
+                          <div className="min-w-0 truncate text-[11px] font-medium text-[var(--tf-text)]">
+                            {commit.subject}
+                          </div>
+                          <div className="shrink-0 font-mono text-[10px] text-[#f3bf80]">
+                            {commit.shortHash}
+                          </div>
+                        </div>
+                        <div className="mt-1 text-[10px] text-[var(--tf-text-soft)]">
+                          {commit.authorName} - {commit.relativeDate}
+                        </div>
+                      </div>
+                    ))
+                  ) : (
+                    <div className="rounded-lg border border-dashed border-[var(--tf-border)] px-2.5 py-2 text-[11px] text-[var(--tf-text-soft)]">
+                      No commit history found for this branch.
+                    </div>
+                  )}
+                </div>
+              </div>
+            </div>
+
+            <div className="flex justify-end gap-2 border-t border-[var(--tf-border)] px-4 py-3">
+              <button
+                type="button"
+                onClick={() => setIsMergeDialogOpen(false)}
+                className="rounded-[12px] border border-[var(--tf-border)] bg-white/[0.03] px-3 py-1.5 text-[11px] font-medium text-[var(--tf-text)] transition hover:border-[var(--tf-border-strong)] hover:bg-white/[0.06]"
+              >
+                Cancel
+              </button>
+              <button
+                type="button"
+                onClick={() => void confirmMergeFromDialog()}
+                disabled={!selectedMergeReference || isGitBusy}
+                className="rounded-[12px] border border-[rgba(132,184,255,0.22)] bg-[rgba(132,184,255,0.12)] px-3 py-1.5 text-[11px] font-semibold text-[#b7d6ff] transition hover:bg-[rgba(132,184,255,0.18)] disabled:cursor-default disabled:opacity-45"
+              >
+                Merge branch
+              </button>
+            </div>
+          </div>
+        </div>
+      ) : null}
+      {citationContextMenu ? (
+        <div
+          className="fixed z-40 min-w-44 rounded-[14px] border border-[var(--tf-border)] bg-[rgba(17,21,28,0.98)] p-1.5 shadow-[0_20px_45px_rgba(0,0,0,0.35)] backdrop-blur"
+          style={{
+            left: Math.min(citationContextMenu.x, window.innerWidth - 196),
+            top: Math.min(citationContextMenu.y, window.innerHeight - 132),
+          }}
+        >
+          <button
+            type="button"
+            onClick={() => {
+              void copyCitationReference(citationContextMenu.entry);
+              setCitationContextMenu(null);
+            }}
+            className="flex w-full items-center justify-between rounded-[10px] px-2.5 py-2 text-left text-[11px] text-[var(--tf-text)] transition hover:bg-white/[0.05]"
+          >
+            <span>Copy reference</span>
+          </button>
+          {citationContextMenu.entry.attachments.length > 0 ? (
+            <button
+              type="button"
+              onClick={() => {
+                void revealCitationAttachment(citationContextMenu.entry);
+                setCitationContextMenu(null);
+              }}
+              className="flex w-full items-center justify-between rounded-[10px] px-2.5 py-2 text-left text-[11px] text-[var(--tf-text)] transition hover:bg-white/[0.05]"
+            >
+              <span>Open attachment</span>
+            </button>
+          ) : null}
+        </div>
+      ) : null}
     </aside>
   );
 }

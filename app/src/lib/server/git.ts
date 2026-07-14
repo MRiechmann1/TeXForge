@@ -712,13 +712,17 @@ async function listGitBranches(workspaceRoot: string): Promise<GitBranch[]> {
     .filter((branch) => branch.name.length > 0 && !branch.name.endsWith("/HEAD"));
 }
 
-async function listGitHistory(workspaceRoot: string): Promise<GitCommit[]> {
+async function listGitHistory(
+  workspaceRoot: string,
+  options?: { limit?: number; reference?: string }
+): Promise<GitCommit[]> {
   const result = await runGitCommand(
     [
       "log",
-      "--max-count=12",
+      `--max-count=${options?.limit ?? 12}`,
       "--date=relative",
       "--pretty=format:%H%x1f%h%x1f%an%x1f%ar%x1f%s",
+      ...(options?.reference ? [options.reference] : []),
     ],
     workspaceRoot
   );
@@ -859,6 +863,29 @@ function parseGitStatus(stdout: string): GitStatusSnapshot {
     stagedChanges,
     unstagedChanges,
   };
+}
+
+export async function readGitHistory(options: {
+  limit?: number;
+  mountedWorkspaceRoot: string;
+  reference: string;
+  workspaceRoot: string;
+}) {
+  await ensureGitRepositoryAvailable(options);
+
+  const reference = options.reference.trim();
+
+  if (!reference) {
+    throw new RouteError("A branch or ref is required.", {
+      code: "MISSING_GIT_REFERENCE",
+      status: 400,
+    });
+  }
+
+  return listGitHistory(options.workspaceRoot, {
+    limit: options.limit ?? 6,
+    reference,
+  });
 }
 
 function normalizeGitPaths(paths: string[]) {

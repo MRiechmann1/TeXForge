@@ -244,7 +244,9 @@ If you want the fastest path from "better-looking demo" to "credible alpha", bui
 3. Check for supporting in merge conflict handling
 4. Git merge
 5. Comment new line add two lines, removing one removes two
+6. improve merge ui
+7. filter/sort comments by resolved/open
 
 ## Errors
 
-1. Setting window -> appearance like new project window
+
