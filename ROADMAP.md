@@ -242,10 +242,8 @@ If you want the fastest path from "better-looking demo" to "credible alpha", bui
 1. Export as md
 2. load from git repo (online) -> test
 3. Check for supporting in merge conflict handling
-4. Git merge
-5. Comment new line add two lines, removing one removes two
-6. improve merge ui
-7. filter/sort comments by resolved/open
+4. Comment new line add two lines, removing one removes two
+5. Review comments: start work -> working
 
 ## Errors
 
