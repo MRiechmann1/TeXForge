@@ -3003,31 +3003,6 @@ export default function Sidebar() {
                   </div>
                 ) : null}
 
-                {git.remotes.length === 0 ? (
-                  <div className="mt-2 rounded-[12px] border border-[rgba(132,184,255,0.18)] bg-[rgba(132,184,255,0.08)] px-2.5 py-2">
-                    <div className="flex items-center justify-between gap-2">
-                      <div className="min-w-0">
-                        <div className="text-[10px] uppercase tracking-[0.16em] text-[var(--tf-text-muted)]">
-                          Remote host
-                        </div>
-                        <div className="mt-1 text-[11px] font-medium leading-4.5 text-[var(--tf-text)]">
-                          No remote connected yet.
-                        </div>
-                        <div className="mt-1 text-[10px] leading-4 text-[var(--tf-text-soft)]">
-                          Connect GitHub, GitLab, or another host to enable push, pull, and shared collaboration.
-                        </div>
-                      </div>
-                      <button
-                        type="button"
-                        onClick={() => openSettings("git")}
-                        className="shrink-0 rounded-full border border-[rgba(132,184,255,0.22)] bg-[rgba(132,184,255,0.1)] px-2.5 py-0.5 text-[9px] font-medium uppercase tracking-[0.14em] text-[#b7d6ff] transition hover:bg-[rgba(132,184,255,0.16)]"
-                      >
-                        Connect remote
-                      </button>
-                    </div>
-                  </div>
-                ) : null}
-
                 {gitWorkflowGuidance ? (
                   <div
                     className={`mt-2 rounded-[12px] border px-2.5 py-2 ${
@@ -3185,8 +3160,8 @@ export default function Sidebar() {
                     Actions
                   </div>
 
-                  <div className="grid grid-cols-2 gap-1.5">
-                    {git.remotes.length > 0 ? (
+                  {git.remotes.length > 0 ? (
+                    <div className="grid grid-cols-2 gap-1.5">
                       <button
                         type="button"
                         onClick={() => void pullGitRepositoryAndReloadReviews()}
@@ -3195,25 +3170,14 @@ export default function Sidebar() {
                       >
                         Pull
                       </button>
-                    ) : (
                       <button
                         type="button"
-                        onClick={() => openSettings("git")}
-                        disabled={isGitBusy}
-                        className="rounded-[12px] border border-[rgba(132,184,255,0.22)] bg-[rgba(132,184,255,0.08)] px-2 py-1.5 text-[10px] font-medium uppercase tracking-[0.12em] text-[#b7d6ff] transition hover:bg-[rgba(132,184,255,0.14)] disabled:cursor-default disabled:opacity-45"
+                        onClick={promptForCommit}
+                        disabled={isGitBusy || includedCommitPaths.length === 0}
+                        className="rounded-[12px] border border-[rgba(231,145,58,0.24)] bg-[rgba(231,145,58,0.12)] px-2 py-1.5 text-[10px] font-medium uppercase tracking-[0.12em] text-[#f3bf80] transition hover:bg-[rgba(231,145,58,0.18)] disabled:cursor-default disabled:opacity-45"
                       >
-                        Remote
+                        Commit
                       </button>
-                    )}
-                    <button
-                      type="button"
-                      onClick={promptForCommit}
-                      disabled={isGitBusy || includedCommitPaths.length === 0}
-                      className="rounded-[12px] border border-[rgba(231,145,58,0.24)] bg-[rgba(231,145,58,0.12)] px-2 py-1.5 text-[10px] font-medium uppercase tracking-[0.12em] text-[#f3bf80] transition hover:bg-[rgba(231,145,58,0.18)] disabled:cursor-default disabled:opacity-45"
-                    >
-                      Commit
-                    </button>
-                    {git.remotes.length > 0 ? (
                       <button
                         type="button"
                         onClick={() => void pushGitRepository()}
@@ -3222,25 +3186,43 @@ export default function Sidebar() {
                       >
                         Push
                       </button>
-                    ) : (
+                      <button
+                        type="button"
+                        onClick={() => setIsCommitDetailsOpen((currentValue) => !currentValue)}
+                        disabled={isGitBusy}
+                        className="rounded-[12px] border border-[var(--tf-border)] bg-white/[0.03] px-2 py-1.5 text-[10px] font-medium uppercase tracking-[0.12em] text-[var(--tf-text)] transition hover:border-[var(--tf-border-strong)] hover:bg-white/[0.06] disabled:cursor-default disabled:opacity-45"
+                      >
+                        Files
+                      </button>
+                    </div>
+                  ) : (
+                    <div className="grid gap-1.5">
                       <button
                         type="button"
                         onClick={() => openSettings("git")}
                         disabled={isGitBusy}
-                        className="rounded-[12px] border border-[rgba(104,184,132,0.22)] bg-[rgba(104,184,132,0.08)] px-2 py-1.5 text-[10px] font-medium uppercase tracking-[0.12em] text-[#b9e6c6] transition hover:bg-[rgba(104,184,132,0.14)] disabled:cursor-default disabled:opacity-45"
+                        className="rounded-[12px] border border-[rgba(132,184,255,0.22)] bg-[rgba(132,184,255,0.08)] px-2 py-1.5 text-[10px] font-medium uppercase tracking-[0.12em] text-[#b7d6ff] transition hover:bg-[rgba(132,184,255,0.14)] disabled:cursor-default disabled:opacity-45"
                       >
-                        Connect
+                        Remote
                       </button>
-                    )}
-                    <button
-                      type="button"
-                      onClick={() => setIsCommitDetailsOpen((currentValue) => !currentValue)}
-                      disabled={isGitBusy}
-                      className="rounded-[12px] border border-[var(--tf-border)] bg-white/[0.03] px-2 py-1.5 text-[10px] font-medium uppercase tracking-[0.12em] text-[var(--tf-text)] transition hover:border-[var(--tf-border-strong)] hover:bg-white/[0.06] disabled:cursor-default disabled:opacity-45"
-                    >
-                      Files
-                    </button>
-                  </div>
+                      <button
+                        type="button"
+                        onClick={promptForCommit}
+                        disabled={isGitBusy || includedCommitPaths.length === 0}
+                        className="rounded-[12px] border border-[rgba(231,145,58,0.24)] bg-[rgba(231,145,58,0.12)] px-2 py-1.5 text-[10px] font-medium uppercase tracking-[0.12em] text-[#f3bf80] transition hover:bg-[rgba(231,145,58,0.18)] disabled:cursor-default disabled:opacity-45"
+                      >
+                        Commit
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setIsCommitDetailsOpen((currentValue) => !currentValue)}
+                        disabled={isGitBusy}
+                        className="rounded-[12px] border border-[var(--tf-border)] bg-white/[0.03] px-2 py-1.5 text-[10px] font-medium uppercase tracking-[0.12em] text-[var(--tf-text)] transition hover:border-[var(--tf-border-strong)] hover:bg-white/[0.06] disabled:cursor-default disabled:opacity-45"
+                      >
+                        Files
+                      </button>
+                    </div>
+                  )}
 
                   <div className="mt-2 text-[10px] leading-4 text-[var(--tf-text-soft)]">
                     {includedCommitPaths.length} file{includedCommitPaths.length === 1 ? "" : "s"} selected for commit.
