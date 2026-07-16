@@ -6,6 +6,7 @@ import os from "os";
 import { promisify } from "util";
 
 import { RouteError } from "@/lib/server/api";
+import { redactGitRemoteSecrets } from "@/features/workspace/git-remote-auth";
 import {
   DEFAULT_TEXFORGE_CONFIG,
   TEXFORGE_CONFIG_PATH,
@@ -82,6 +83,44 @@ type WorkspaceRegistry = {
   lastOpenedAtByPath: Record<string, string>;
   schemaVersion: 1;
 };
+
+function formatGitCloneFailure(error: unknown) {
+  const stderr =
+    typeof error === "object" &&
+    error !== null &&
+    "stderr" in error &&
+    typeof (error as { stderr?: unknown }).stderr === "string"
+      ? (error as { stderr: string }).stderr.trim()
+      : "";
+  const stdout =
+    typeof error === "object" &&
+    error !== null &&
+    "stdout" in error &&
+    typeof (error as { stdout?: unknown }).stdout === "string"
+      ? (error as { stdout: string }).stdout.trim()
+      : "";
+  const message =
+    typeof error === "object" &&
+    error !== null &&
+    "message" in error &&
+    typeof (error as { message?: unknown }).message === "string"
+      ? (error as { message: string }).message.trim()
+      : "";
+
+  if (stderr) {
+    return redactGitRemoteSecrets(stderr);
+  }
+
+  if (stdout) {
+    return redactGitRemoteSecrets(stdout);
+  }
+
+  if (message) {
+    return redactGitRemoteSecrets(message);
+  }
+
+  return "Unable to clone the remote repository into this workspace.";
+}
 
 export function normalizeWorkspacePath(
   inputPath: string | null | undefined,
@@ -401,10 +440,10 @@ export async function cloneWorkspaceProjectFromRemote(options: {
       projectName: options.projectName,
       projectPath: normalizedProjectPath,
     });
-  } catch {
+  } catch (error) {
     await rm(resolvedPath, { force: true, recursive: true });
 
-    throw new RouteError("Unable to clone the remote repository into this workspace.", {
+    throw new RouteError(formatGitCloneFailure(error), {
       code: "GIT_CLONE_FAILED",
       status: 409,
     });
@@ -657,6 +696,45 @@ export async function listWorkspaceEntries(
   return nestedEntries
     .flat()
     .sort((left, right) => left.path.localeCompare(right.path));
+}
+
+export async function listWorkspaceDirectories(directoryPath = "") {
+  const { normalizedPath } = resolveWorkspacePath(directoryPath, {
+    allowEmpty: true,
+    workspaceRoot: WORKSPACE_ROOT,
+  });
+  const directory = await assertWorkspaceEntry(normalizedPath, "directory", {
+    allowEmpty: true,
+    workspaceRoot: WORKSPACE_ROOT,
+  });
+  const entries = await readdir(directory.resolvedPath, { withFileTypes: true });
+
+  const directories = entries
+    .filter((entry) => {
+      if (!entry.isDirectory()) {
+        return false;
+      }
+
+      return (
+        entry.name !== INTERNAL_WORKSPACE_DIRECTORY &&
+        entry.name !== WORKSPACE_ARCHIVE_DIRECTORY &&
+        entry.name !== ".git"
+      );
+    })
+    .map((entry) => {
+      const nextPath = normalizedPath ? `${normalizedPath}/${entry.name}` : entry.name;
+
+      return {
+        name: entry.name,
+        path: nextPath,
+      };
+    })
+    .sort((left, right) => left.path.localeCompare(right.path));
+
+  return {
+    directories,
+    path: normalizedPath,
+  };
 }
 
 export function assertRenameTarget(currentPath: string, nextPath: string) {

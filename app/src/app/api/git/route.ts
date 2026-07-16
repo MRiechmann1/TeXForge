@@ -4,14 +4,17 @@ import {
   handleRouteError,
   parseJsonBody,
   readLiteral,
+  readOptionalString,
   requireString,
   RouteError,
 } from "@/lib/server/api";
 import {
   checkoutGitReference,
+  checkoutTrackingGitBranch,
   configureGitIdentity,
   connectGitRemote,
   commitGitChanges,
+  createGitBranch,
   detectGitRepository,
   discardGitPaths,
   fetchGitRepository,
@@ -47,7 +50,9 @@ const GIT_GET_MODES = ["diff", "history", "status"] as const;
 const GIT_ACTIONS = [
   "add-remote",
   "checkout",
+  "checkout-tracking-branch",
   "commit",
+  "create-branch",
   "discard",
   "fetch",
   "init",
@@ -183,6 +188,22 @@ export async function POST(req: NextRequest) {
         workspaceRoot,
       });
       message = "Checkout completed.";
+    } else if (action === "create-branch") {
+      git = await createGitBranch({
+        mountedWorkspaceRoot,
+        name: requireString(body, "name"),
+        startPoint: readOptionalString(body, "startPoint"),
+        workspaceRoot,
+      });
+      message = "Branch created and checked out.";
+    } else if (action === "checkout-tracking-branch") {
+      git = await checkoutTrackingGitBranch({
+        localName: readOptionalString(body, "localName"),
+        mountedWorkspaceRoot,
+        remoteReference: requireString(body, "remoteReference"),
+        workspaceRoot,
+      });
+      message = "Tracking branch created and checked out.";
     } else if (action === "merge") {
       git = await mergeGitReference({
         mountedWorkspaceRoot,

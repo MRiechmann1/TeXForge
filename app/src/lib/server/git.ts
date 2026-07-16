@@ -3,6 +3,7 @@ import { spawn } from "child_process";
 import { readFile, rm, stat, writeFile } from "fs/promises";
 
 import { RouteError } from "@/lib/server/api";
+import { redactGitRemoteSecrets } from "@/features/workspace/git-remote-auth";
 import { normalizeWorkspacePath, resolveWorkspacePath } from "@/lib/server/workspace";
 import type {
   GitBranch,
@@ -417,6 +418,54 @@ export async function checkoutGitReference(options: {
 
   await ensureGitRepositoryAvailable(options);
   await runGitCommandOrThrow(["checkout", reference], options.workspaceRoot);
+  return detectGitRepository(options);
+}
+
+export async function createGitBranch(options: {
+  mountedWorkspaceRoot: string;
+  name: string;
+  startPoint?: string;
+  workspaceRoot: string;
+}) {
+  const name = options.name.trim();
+  const startPoint = options.startPoint?.trim();
+
+  if (!name) {
+    throw new RouteError("A local branch name is required.", {
+      code: "MISSING_GIT_BRANCH_NAME",
+      status: 400,
+    });
+  }
+
+  await ensureGitRepositoryAvailable(options);
+  await runGitCommandOrThrow(
+    ["checkout", "-b", name, ...(startPoint ? [startPoint] : [])],
+    options.workspaceRoot
+  );
+  return detectGitRepository(options);
+}
+
+export async function checkoutTrackingGitBranch(options: {
+  mountedWorkspaceRoot: string;
+  localName?: string;
+  remoteReference: string;
+  workspaceRoot: string;
+}) {
+  const remoteReference = normalizeRemoteBranchReference(options.remoteReference);
+  const localName = options.localName?.trim() || deriveLocalBranchName(remoteReference);
+
+  if (!localName) {
+    throw new RouteError("A local branch name is required.", {
+      code: "MISSING_GIT_BRANCH_NAME",
+      status: 400,
+    });
+  }
+
+  await ensureGitRepositoryAvailable(options);
+  await runGitCommandOrThrow(
+    ["checkout", "--track", "-b", localName, remoteReference],
+    options.workspaceRoot
+  );
   return detectGitRepository(options);
 }
 
@@ -904,7 +953,7 @@ function normalizeGitPaths(paths: string[]) {
 }
 
 function readGitErrorMessage(stderr: string) {
-  const message = stderr.trim();
+  const message = redactGitRemoteSecrets(stderr.trim());
   return message.length > 0 ? message : "The Git command failed.";
 }
 
@@ -938,6 +987,25 @@ function mapGitStatusCode(
 
 function normalizeGitPath(value: string) {
   return value.trim().replaceAll("\\", "/");
+}
+
+function normalizeRemoteBranchReference(reference: string) {
+  const normalized = normalizeGitPath(reference);
+
+  if (!normalized) {
+    throw new RouteError("A remote branch is required.", {
+      code: "MISSING_GIT_REFERENCE",
+      status: 400,
+    });
+  }
+
+  return normalized.startsWith("remotes/") ? normalized.slice("remotes/".length) : normalized;
+}
+
+function deriveLocalBranchName(remoteReference: string) {
+  const normalized = normalizeRemoteBranchReference(remoteReference);
+  const segments = normalized.split("/");
+  return segments.length > 1 ? segments.slice(1).join("/") : normalized;
 }
 
 async function createUntrackedFileDiff(filePath: string, workspaceRoot: string) {

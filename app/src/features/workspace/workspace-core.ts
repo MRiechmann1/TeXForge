@@ -1,6 +1,7 @@
 "use client";
 
 import { createContext, useContext } from "react";
+import type { GitRemoteAuthMode } from "@/features/workspace/git-remote-auth";
 
 import type {
   TexforgeConfig,
@@ -248,7 +249,14 @@ export type WorkspaceContextValue = {
       confirmationPath: string
     ) => Promise<boolean>;
     checkoutGitReference: (reference: string) => Promise<boolean>;
+    checkoutTrackingGitBranch: (input: {
+      localName?: string;
+      remoteReference: string;
+    }) => Promise<boolean>;
     cloneWorkspaceProjectFromRemote: (input: {
+      authMode?: GitRemoteAuthMode;
+      authToken?: string;
+      authUserName?: string;
       branch?: string;
       path: string;
       projectName?: string;
@@ -256,6 +264,9 @@ export type WorkspaceContextValue = {
     }) => Promise<boolean>;
     browseZoteroCollections: () => Promise<ZoteroRemoteCollection[]>;
     connectGitRemote: (input: {
+      authMode?: GitRemoteAuthMode;
+      authToken?: string;
+      authUserName?: string;
       name?: string;
       replaceExisting?: boolean;
       url: string;
@@ -267,6 +278,10 @@ export type WorkspaceContextValue = {
     }) => Promise<boolean>;
     discardGitPaths: (paths: string[]) => Promise<boolean>;
     deleteEntry: (entryPath: string) => Promise<boolean>;
+    createGitBranch: (input: {
+      name: string;
+      startPoint?: string;
+    }) => Promise<boolean>;
     fetchGitRepository: () => Promise<boolean>;
     initializeGitRepository: (options?: {
       includeLatexGitIgnore?: boolean;
@@ -363,6 +378,10 @@ export type WorkspaceContextValue = {
       range?: ReviewThreadRange | null;
       threadId: string;
       title: string;
+    }) => Promise<boolean>;
+    updateProjectSettings: (input: {
+      mainFile?: string;
+      projectName?: string;
     }) => Promise<boolean>;
     updateProjectZoteroSettings: (
       input: TexforgeZoteroConfig

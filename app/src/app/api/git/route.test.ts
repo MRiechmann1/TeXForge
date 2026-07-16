@@ -819,4 +819,133 @@ describe("git route integration", () => {
       expect.arrayContaining([expect.objectContaining({ subject: "Local update" })])
     );
   }, 12000);
+
+  test("creates local branches and tracking branches from remotes", async () => {
+    const remoteRoot = await createWorkspace({});
+    const workspaceRoot = await createWorkspace({
+      "main.tex": "First draft\n",
+    });
+
+    execFileSync("git", ["init", "--bare"], {
+      cwd: remoteRoot,
+      stdio: "ignore",
+      windowsHide: true,
+    });
+    execFileSync("git", ["init"], {
+      cwd: workspaceRoot,
+      stdio: "ignore",
+      windowsHide: true,
+    });
+    execFileSync("git", ["checkout", "-b", "main"], {
+      cwd: workspaceRoot,
+      stdio: "ignore",
+      windowsHide: true,
+    });
+    execFileSync("git", ["config", "user.name", "TeXForge Test"], {
+      cwd: workspaceRoot,
+      stdio: "ignore",
+      windowsHide: true,
+    });
+    execFileSync("git", ["config", "user.email", "test@example.com"], {
+      cwd: workspaceRoot,
+      stdio: "ignore",
+      windowsHide: true,
+    });
+    execFileSync("git", ["add", "main.tex"], {
+      cwd: workspaceRoot,
+      stdio: "ignore",
+      windowsHide: true,
+    });
+    execFileSync("git", ["commit", "-m", "Initial commit"], {
+      cwd: workspaceRoot,
+      stdio: "ignore",
+      windowsHide: true,
+    });
+    execFileSync("git", ["remote", "add", "origin", remoteRoot], {
+      cwd: workspaceRoot,
+      stdio: "ignore",
+      windowsHide: true,
+    });
+    execFileSync("git", ["push", "-u", "origin", "main"], {
+      cwd: workspaceRoot,
+      stdio: "ignore",
+      windowsHide: true,
+    });
+    execFileSync("git", ["checkout", "-b", "review"], {
+      cwd: workspaceRoot,
+      stdio: "ignore",
+      windowsHide: true,
+    });
+    execFileSync("git", ["push", "-u", "origin", "review"], {
+      cwd: workspaceRoot,
+      stdio: "ignore",
+      windowsHide: true,
+    });
+    execFileSync("git", ["checkout", "main"], {
+      cwd: workspaceRoot,
+      stdio: "ignore",
+      windowsHide: true,
+    });
+    execFileSync("git", ["branch", "-D", "review"], {
+      cwd: workspaceRoot,
+      stdio: "ignore",
+      windowsHide: true,
+    });
+    execFileSync("git", ["symbolic-ref", "HEAD", "refs/heads/main"], {
+      cwd: remoteRoot,
+      stdio: "ignore",
+      windowsHide: true,
+    });
+
+    setWorkspaceRoot(workspaceRoot);
+    const route = await importRouteModule<GitRouteModule>(
+      new URL("./route.ts", import.meta.url)
+    );
+
+    const createResponse = await route.POST(
+      jsonRequest("POST", "/api/git", {
+        action: "create-branch",
+        name: "draft/local-flow",
+        startPoint: "main",
+      })
+    );
+    const createBody = (await createResponse.json()) as {
+      git: { branches: Array<{ name: string }>; currentBranch: string | null };
+      ok: boolean;
+    };
+
+    expect(createResponse.status).toBe(200);
+    expect(createBody.ok).toBe(true);
+    expect(createBody.git.currentBranch).toBe("draft/local-flow");
+    expect(createBody.git.branches).toEqual(
+      expect.arrayContaining([expect.objectContaining({ name: "draft/local-flow" })])
+    );
+
+    const trackResponse = await route.POST(
+      jsonRequest("POST", "/api/git", {
+        action: "checkout-tracking-branch",
+        localName: "review",
+        remoteReference: "remotes/origin/review",
+      })
+    );
+    const trackBody = (await trackResponse.json()) as {
+      git: {
+        branches: Array<{ name: string; upstream: string | null }>;
+        currentBranch: string | null;
+      };
+      ok: boolean;
+    };
+
+    expect(trackResponse.status).toBe(200);
+    expect(trackBody.ok).toBe(true);
+    expect(trackBody.git.currentBranch).toBe("review");
+    expect(trackBody.git.branches).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({
+          name: "review",
+          upstream: "origin/review",
+        }),
+      ])
+    );
+  }, 12000);
 });

@@ -56,6 +56,7 @@ type MergeHistoryState = {
   error: string | null;
   isLoading: boolean;
 };
+type BranchHistoryState = MergeHistoryState;
 type CitationContextMenuState = {
   entry: BibliographyEntry;
   x: number;
@@ -568,6 +569,12 @@ function formatGitChange(change: GitFileChange) {
   return change.previousPath
     ? `${label}: ${change.previousPath} -> ${change.path}`
     : `${label}: ${change.path}`;
+}
+
+function deriveLocalBranchNameFromRemote(reference: string) {
+  const normalized = reference.replace(/^remotes\//, "").trim();
+  const segments = normalized.split("/").filter(Boolean);
+  return segments.length > 1 ? segments.slice(1).join("/") : normalized;
 }
 
 function classifyGitWorkflowNotice(notice: {
@@ -1084,20 +1091,23 @@ export default function Sidebar() {
     actions: {
       addReviewThreadReply,
       checkoutGitReference,
-      cloneWorkspaceProjectFromRemote,
+      checkoutTrackingGitBranch,
       clearHighlightedReviewThread,
       closeGitDiff,
       clearGitWorkflowNotice,
       commitGitChanges,
       configureGitIdentity,
       createDirectory,
+      createGitBranch,
       createFile,
+      discardGitPaths,
       deleteReviewThread,
       importWorkspaceEntries,
       initializeGitRepository,
       insertCitationKey,
       mergeGitReference,
       openProjectSwitcher,
+      openSettings,
       deleteEntry,
       openFile,
       openFileAtPosition,
@@ -1147,7 +1157,28 @@ export default function Sidebar() {
     useState<CitationContextMenuState | null>(null);
   const [isGitHistoryOpen, setIsGitHistoryOpen] = useState(false);
   const [isCommitDetailsOpen, setIsCommitDetailsOpen] = useState(false);
+  const [isGitInitDialogOpen, setIsGitInitDialogOpen] = useState(false);
+  const [gitInitUserName, setGitInitUserName] = useState("");
+  const [gitInitUserEmail, setGitInitUserEmail] = useState("");
+  const [gitInitIdentityScope, setGitInitIdentityScope] = useState<"global" | "local">(
+    "local"
+  );
+  const [gitInitIncludeIgnore, setGitInitIncludeIgnore] = useState(true);
+  const [gitInitError, setGitInitError] = useState<string | null>(null);
+  const [isSubmittingGitInit, setIsSubmittingGitInit] = useState(false);
+  const [isBranchDialogOpen, setIsBranchDialogOpen] = useState(false);
   const [isMergeDialogOpen, setIsMergeDialogOpen] = useState(false);
+  const [selectedCheckoutReference, setSelectedCheckoutReference] = useState("");
+  const [selectedRemoteBranchReference, setSelectedRemoteBranchReference] = useState("");
+  const [selectedBranchStartPoint, setSelectedBranchStartPoint] = useState("");
+  const [branchHistoryReference, setBranchHistoryReference] = useState("");
+  const [trackingLocalBranchName, setTrackingLocalBranchName] = useState("");
+  const [newBranchName, setNewBranchName] = useState("");
+  const [branchHistoryState, setBranchHistoryState] = useState<BranchHistoryState>({
+    commits: [],
+    error: null,
+    isLoading: false,
+  });
   const [selectedMergeReference, setSelectedMergeReference] = useState("");
   const [mergeHistoryState, setMergeHistoryState] = useState<MergeHistoryState>({
     commits: [],
@@ -1182,6 +1213,26 @@ export default function Sidebar() {
           return left.name.localeCompare(right.name);
         }),
     [git.branches, git.currentBranch]
+  );
+  const localBranches = useMemo(
+    () =>
+      git.branches
+        .filter((branch) => !branch.remote)
+        .sort((left, right) => {
+          if (left.current !== right.current) {
+            return left.current ? -1 : 1;
+          }
+
+          return left.name.localeCompare(right.name);
+        }),
+    [git.branches]
+  );
+  const remoteBranches = useMemo(
+    () =>
+      git.branches
+        .filter((branch) => branch.remote)
+        .sort((left, right) => left.name.localeCompare(right.name)),
+    [git.branches]
   );
 
   const hydrateExpandedDirectories = useEffectEvent(() => {
@@ -1251,6 +1302,71 @@ export default function Sidebar() {
       window.removeEventListener("blur", closeMenu);
     };
   }, [citationContextMenu]);
+
+  useEffect(() => {
+    if (!isBranchDialogOpen) {
+      return;
+    }
+
+    if (
+      selectedCheckoutReference &&
+      !localBranches.some((branch) => branch.name === selectedCheckoutReference)
+    ) {
+      setSelectedCheckoutReference(localBranches[0]?.name ?? "");
+    }
+
+    if (!selectedCheckoutReference && localBranches.length > 0) {
+      setSelectedCheckoutReference(git.currentBranch ?? localBranches[0]?.name ?? "");
+    }
+
+    if (
+      selectedRemoteBranchReference &&
+      !remoteBranches.some((branch) => branch.name === selectedRemoteBranchReference)
+    ) {
+      setSelectedRemoteBranchReference(remoteBranches[0]?.name ?? "");
+    }
+
+    if (!selectedRemoteBranchReference && remoteBranches.length > 0) {
+      setSelectedRemoteBranchReference(remoteBranches[0]?.name ?? "");
+    }
+
+    if (
+      selectedBranchStartPoint &&
+      !git.branches.some((branch) => branch.name === selectedBranchStartPoint)
+    ) {
+      setSelectedBranchStartPoint(git.currentBranch ?? localBranches[0]?.name ?? "");
+    }
+
+    if (!selectedBranchStartPoint) {
+      setSelectedBranchStartPoint(git.currentBranch ?? localBranches[0]?.name ?? "");
+    }
+  }, [
+    git.branches,
+    git.currentBranch,
+    isBranchDialogOpen,
+    localBranches,
+    remoteBranches,
+    selectedBranchStartPoint,
+    selectedCheckoutReference,
+    selectedRemoteBranchReference,
+  ]);
+
+  useEffect(() => {
+    if (!isBranchDialogOpen) {
+      return;
+    }
+
+    if (!branchHistoryReference) {
+      setBranchHistoryState({
+        commits: [],
+        error: null,
+        isLoading: false,
+      });
+      return;
+    }
+
+    void loadBranchReferenceHistory(branchHistoryReference);
+  }, [branchHistoryReference, isBranchDialogOpen]);
 
   useEffect(() => {
     if (!isMergeDialogOpen) {
@@ -1553,6 +1669,8 @@ export default function Sidebar() {
   }, [activeFile, expandedDirectories]);
   const selectedMergeBranch =
     mergeableBranches.find((branch) => branch.name === selectedMergeReference) ?? null;
+  const selectedBranchHistoryBranch =
+    git.branches.find((branch) => branch.name === branchHistoryReference) ?? null;
 
   function updateExpandedDirectories(
     updater: (currentValue: Set<string>) => Set<string>
@@ -1982,88 +2100,72 @@ export default function Sidebar() {
     });
   }
 
-  async function promptForCloneFromRemote() {
-    const remoteUrl = await requestTextInput({
-      confirmLabel: "Next",
-      defaultValue: "",
-      title: "Clone remote repository",
-    });
-
-    if (!remoteUrl) {
-      return;
-    }
-
-    const projectPath = await requestTextInput({
-      confirmLabel: "Next",
-      defaultValue: "projects/cloned-project",
-      title: "Destination project path",
-    });
-
-    if (!projectPath) {
-      return;
-    }
-
-    const projectName = await requestTextInput({
-      confirmLabel: "Next",
-      defaultValue: "",
-      title: "Project name override",
-    });
-
-    if (projectName === null) {
-      return;
-    }
-
-    const branch = await requestTextInput({
-      confirmLabel: "Clone",
-      defaultValue: "",
-      title: "Optional branch or tag",
-    });
-
-    if (branch === null) {
-      return;
-    }
-
-    void cloneWorkspaceProjectFromRemote({
-      branch: branch.trim() || undefined,
-      path: projectPath,
-      projectName: projectName.trim() || undefined,
-      remoteUrl,
-    }).catch(() => {});
+  function promptForGitInit() {
+    setGitInitUserName(git.userName ?? "");
+    setGitInitUserEmail(git.userEmail ?? "");
+    setGitInitIdentityScope("local");
+    setGitInitIncludeIgnore(true);
+    setGitInitError(null);
+    setIsGitInitDialogOpen(true);
   }
 
-  async function promptForGitInit() {
-    if (!git.identityConfigured) {
-      const configured = await promptForGitIdentity();
+  async function submitGitInitDialog() {
+    const userName = gitInitUserName.trim();
+    const userEmail = gitInitUserEmail.trim();
+    const shouldConfigureIdentity = userName.length > 0 || userEmail.length > 0;
+
+    if (shouldConfigureIdentity && (!userName || !userEmail)) {
+      setGitInitError("Git identity needs both user.name and user.email.");
+      return;
+    }
+
+    setGitInitError(null);
+    setIsSubmittingGitInit(true);
+    const initialized = await initializeGitRepository({
+      includeLatexGitIgnore: gitInitIncludeIgnore,
+    });
+
+    if (!initialized) {
+      setIsSubmittingGitInit(false);
+      return;
+    }
+
+    if (shouldConfigureIdentity) {
+      const configured = await configureGitIdentity({
+        scope: gitInitIdentityScope,
+        userEmail,
+        userName,
+      });
 
       if (!configured) {
+        setIsSubmittingGitInit(false);
         return;
       }
     }
 
-    const includeLatexGitIgnore = await requestConfirmation({
-      confirmLabel: "Use .gitignore",
-      message:
-        "Add a LaTeX-focused `.gitignore` with common build artifacts. Choose Cancel to initialize without it.",
-      title: "Initialize Git with a LaTeX .gitignore?",
-    });
-
-    void initializeGitRepository({
-      includeLatexGitIgnore,
-    }).catch(() => {});
+    setIsSubmittingGitInit(false);
+    setIsGitInitDialogOpen(false);
   }
 
-  async function promptForCheckout() {
-    const reference = await requestTextInput({
-      confirmLabel: "Checkout",
-      defaultValue: git.currentBranch ?? "",
-      title: "Checkout branch or ref",
+  async function promptForBranches() {
+    const initialLocalReference = git.currentBranch ?? localBranches[0]?.name ?? "";
+    const initialRemoteReference = remoteBranches[0]?.name ?? "";
+    const initialStartPoint = initialLocalReference || initialRemoteReference;
+
+    setSelectedCheckoutReference(initialLocalReference);
+    setSelectedRemoteBranchReference(initialRemoteReference);
+    setTrackingLocalBranchName(
+      initialRemoteReference ? deriveLocalBranchNameFromRemote(initialRemoteReference) : ""
+    );
+    setSelectedBranchStartPoint(initialStartPoint);
+    setNewBranchName("");
+    setBranchHistoryReference(initialLocalReference || initialRemoteReference);
+    setBranchHistoryState({
+      commits: [],
+      error: null,
+      isLoading: false,
     });
-
-    if (!reference || reference === git.currentBranch) {
-      return;
-    }
-
-    void checkoutGitReference(reference).catch(() => {});
+    setIsBranchDialogOpen(true);
   }
 
   async function promptForMerge() {
@@ -2078,6 +2180,49 @@ export default function Sidebar() {
       isLoading: false,
     });
     setIsMergeDialogOpen(true);
+  }
+
+  async function loadBranchReferenceHistory(reference: string) {
+    if (!reference) {
+      setBranchHistoryState({
+        commits: [],
+        error: null,
+        isLoading: false,
+      });
+      return;
+    }
+
+    setBranchHistoryState((currentValue) => ({
+      ...currentValue,
+      error: null,
+      isLoading: true,
+    }));
+
+    try {
+      const response = await fetch(
+        `/api/git?mode=history&reference=${encodeURIComponent(reference)}`
+      );
+      const data = (await response.json().catch(() => null)) as
+        | { commits?: GitCommit[]; message?: string }
+        | null;
+
+      if (!response.ok) {
+        throw new Error(data?.message || "Unable to load branch history.");
+      }
+
+      setBranchHistoryState({
+        commits: Array.isArray(data?.commits) ? data.commits : [],
+        error: null,
+        isLoading: false,
+      });
+    } catch (error) {
+      setBranchHistoryState({
+        commits: [],
+        error:
+          error instanceof Error ? error.message : "Unable to load branch history.",
+        isLoading: false,
+      });
+    }
   }
 
   async function loadMergeReferenceHistory(reference: string) {
@@ -2126,6 +2271,53 @@ export default function Sidebar() {
   async function refreshMergeDialog() {
     await refreshGitRepository();
     await loadMergeReferenceHistory(selectedMergeReference);
+  }
+
+  async function refreshBranchDialog() {
+    await refreshGitRepository();
+    await loadBranchReferenceHistory(branchHistoryReference);
+  }
+
+  async function confirmBranchCheckout() {
+    if (!selectedCheckoutReference || selectedCheckoutReference === git.currentBranch) {
+      return;
+    }
+
+    const ok = await checkoutGitReference(selectedCheckoutReference);
+
+    if (ok) {
+      setIsBranchDialogOpen(false);
+    }
+  }
+
+  async function confirmTrackRemoteBranch() {
+    if (!selectedRemoteBranchReference) {
+      return;
+    }
+
+    const ok = await checkoutTrackingGitBranch({
+      localName: trackingLocalBranchName.trim() || undefined,
+      remoteReference: selectedRemoteBranchReference,
+    });
+
+    if (ok) {
+      setIsBranchDialogOpen(false);
+    }
+  }
+
+  async function confirmCreateBranch() {
+    if (!newBranchName.trim()) {
+      return;
+    }
+
+    const ok = await createGitBranch({
+      name: newBranchName,
+      startPoint: selectedBranchStartPoint || undefined,
+    });
+
+    if (ok) {
+      setIsBranchDialogOpen(false);
+    }
   }
 
   async function confirmMergeFromDialog() {
@@ -2811,6 +3003,31 @@ export default function Sidebar() {
                   </div>
                 ) : null}
 
+                {git.remotes.length === 0 ? (
+                  <div className="mt-2 rounded-[12px] border border-[rgba(132,184,255,0.18)] bg-[rgba(132,184,255,0.08)] px-2.5 py-2">
+                    <div className="flex items-center justify-between gap-2">
+                      <div className="min-w-0">
+                        <div className="text-[10px] uppercase tracking-[0.16em] text-[var(--tf-text-muted)]">
+                          Remote host
+                        </div>
+                        <div className="mt-1 text-[11px] font-medium leading-4.5 text-[var(--tf-text)]">
+                          No remote connected yet.
+                        </div>
+                        <div className="mt-1 text-[10px] leading-4 text-[var(--tf-text-soft)]">
+                          Connect GitHub, GitLab, or another host to enable push, pull, and shared collaboration.
+                        </div>
+                      </div>
+                      <button
+                        type="button"
+                        onClick={() => openSettings("git")}
+                        className="shrink-0 rounded-full border border-[rgba(132,184,255,0.22)] bg-[rgba(132,184,255,0.1)] px-2.5 py-0.5 text-[9px] font-medium uppercase tracking-[0.14em] text-[#b7d6ff] transition hover:bg-[rgba(132,184,255,0.16)]"
+                      >
+                        Connect remote
+                      </button>
+                    </div>
+                  </div>
+                ) : null}
+
                 {gitWorkflowGuidance ? (
                   <div
                     className={`mt-2 rounded-[12px] border px-2.5 py-2 ${
@@ -2928,11 +3145,11 @@ export default function Sidebar() {
                     <div className="flex shrink-0 gap-1.5">
                       <button
                         type="button"
-                        onClick={promptForCheckout}
+                        onClick={promptForBranches}
                         disabled={isGitBusy}
                         className="rounded-full border border-[var(--tf-border)] bg-white/[0.03] px-2.5 py-0.5 text-[9px] font-medium uppercase tracking-[0.14em] text-[var(--tf-text)] transition hover:border-[var(--tf-border-strong)] hover:bg-white/[0.06] disabled:cursor-default disabled:opacity-45"
                       >
-                        Checkout
+                        Branches
                       </button>
                       <button
                         type="button"
@@ -2969,14 +3186,25 @@ export default function Sidebar() {
                   </div>
 
                   <div className="grid grid-cols-2 gap-1.5">
-                    <button
-                      type="button"
-                      onClick={() => void pullGitRepositoryAndReloadReviews()}
-                      disabled={git.remotes.length === 0 || isGitBusy}
-                      className="rounded-[12px] border border-[rgba(132,184,255,0.22)] bg-[rgba(132,184,255,0.08)] px-2 py-1.5 text-[10px] font-medium uppercase tracking-[0.12em] text-[#b7d6ff] transition hover:bg-[rgba(132,184,255,0.14)] disabled:cursor-default disabled:opacity-45"
-                    >
-                      Pull
-                    </button>
+                    {git.remotes.length > 0 ? (
+                      <button
+                        type="button"
+                        onClick={() => void pullGitRepositoryAndReloadReviews()}
+                        disabled={isGitBusy}
+                        className="rounded-[12px] border border-[rgba(132,184,255,0.22)] bg-[rgba(132,184,255,0.08)] px-2 py-1.5 text-[10px] font-medium uppercase tracking-[0.12em] text-[#b7d6ff] transition hover:bg-[rgba(132,184,255,0.14)] disabled:cursor-default disabled:opacity-45"
+                      >
+                        Pull
+                      </button>
+                    ) : (
+                      <button
+                        type="button"
+                        onClick={() => openSettings("git")}
+                        disabled={isGitBusy}
+                        className="rounded-[12px] border border-[rgba(132,184,255,0.22)] bg-[rgba(132,184,255,0.08)] px-2 py-1.5 text-[10px] font-medium uppercase tracking-[0.12em] text-[#b7d6ff] transition hover:bg-[rgba(132,184,255,0.14)] disabled:cursor-default disabled:opacity-45"
+                      >
+                        Remote
+                      </button>
+                    )}
                     <button
                       type="button"
                       onClick={promptForCommit}
@@ -2985,14 +3213,25 @@ export default function Sidebar() {
                     >
                       Commit
                     </button>
-                    <button
-                      type="button"
-                      onClick={() => void pushGitRepository()}
-                      disabled={git.remotes.length === 0 || isGitBusy}
-                      className="rounded-[12px] border border-[rgba(104,184,132,0.22)] bg-[rgba(104,184,132,0.08)] px-2 py-1.5 text-[10px] font-medium uppercase tracking-[0.12em] text-[#b9e6c6] transition hover:bg-[rgba(104,184,132,0.14)] disabled:cursor-default disabled:opacity-45"
-                    >
-                      Push
-                    </button>
+                    {git.remotes.length > 0 ? (
+                      <button
+                        type="button"
+                        onClick={() => void pushGitRepository()}
+                        disabled={isGitBusy}
+                        className="rounded-[12px] border border-[rgba(104,184,132,0.22)] bg-[rgba(104,184,132,0.08)] px-2 py-1.5 text-[10px] font-medium uppercase tracking-[0.12em] text-[#b9e6c6] transition hover:bg-[rgba(104,184,132,0.14)] disabled:cursor-default disabled:opacity-45"
+                      >
+                        Push
+                      </button>
+                    ) : (
+                      <button
+                        type="button"
+                        onClick={() => openSettings("git")}
+                        disabled={isGitBusy}
+                        className="rounded-[12px] border border-[rgba(104,184,132,0.22)] bg-[rgba(104,184,132,0.08)] px-2 py-1.5 text-[10px] font-medium uppercase tracking-[0.12em] text-[#b9e6c6] transition hover:bg-[rgba(104,184,132,0.14)] disabled:cursor-default disabled:opacity-45"
+                      >
+                        Connect
+                      </button>
+                    )}
                     <button
                       type="button"
                       onClick={() => setIsCommitDetailsOpen((currentValue) => !currentValue)}
@@ -3026,6 +3265,10 @@ export default function Sidebar() {
                           const staged = git.stagedChanges.some(
                             (candidate) => candidate.path === change.path
                           );
+                          const unstaged = git.unstagedChanges.some(
+                            (candidate) => candidate.path === change.path
+                          );
+                          const diffScope: GitDiffScope = unstaged ? "unstaged" : "staged";
 
                           return (
                             <label
@@ -3048,8 +3291,30 @@ export default function Sidebar() {
                               <span className="min-w-0 flex-1 truncate">
                                 {formatGitChange(change)}
                               </span>
+                              <button
+                                type="button"
+                                onClick={(event) => {
+                                  event.preventDefault();
+                                  event.stopPropagation();
+                                  openDiff(change, diffScope);
+                                }}
+                                className="shrink-0 rounded-full border border-white/[0.1] px-2 py-0.5 text-[9px] uppercase tracking-[0.12em] text-[var(--tf-text)] transition hover:bg-white/[0.08]"
+                              >
+                                Diff
+                              </button>
+                              <button
+                                type="button"
+                                onClick={(event) => {
+                                  event.preventDefault();
+                                  event.stopPropagation();
+                                  void discardGitPaths([change.path]).catch(() => {});
+                                }}
+                                className="shrink-0 rounded-full border border-[rgba(235,96,91,0.2)] px-2 py-0.5 text-[9px] uppercase tracking-[0.12em] text-[#ffd2ce] transition hover:bg-[rgba(235,96,91,0.12)]"
+                              >
+                                Discard
+                              </button>
                               <span className="shrink-0 text-[9px] uppercase tracking-[0.12em] text-[var(--tf-text-muted)]">
-                                {staged ? "staged" : "will stage"}
+                                {staged ? (unstaged ? "staged + dirty" : "staged") : "will stage"}
                               </span>
                             </label>
                           );
@@ -3139,7 +3404,7 @@ export default function Sidebar() {
                   </button>
                   <button
                     type="button"
-                    onClick={promptForCloneFromRemote}
+                    onClick={openProjectSwitcher}
                     className="rounded-[12px] border border-[rgba(132,184,255,0.22)] bg-[rgba(132,184,255,0.08)] px-2 py-1.5 text-[10px] font-medium uppercase tracking-[0.12em] text-[#b7d6ff] transition hover:bg-[rgba(132,184,255,0.14)]"
                   >
                     Clone repository
@@ -3543,6 +3808,318 @@ export default function Sidebar() {
         onClose={closeGitDiff}
         onRefresh={() => void refreshGitDiff()}
       />
+      {isGitInitDialogOpen ? (
+        <div className="fixed inset-0 z-40 flex items-center justify-center bg-black/55 px-3 py-4 backdrop-blur-sm">
+          <div className="w-full max-w-lg overflow-hidden rounded-[18px] border border-[var(--tf-border-strong)] bg-[var(--tf-panel)] shadow-[0_30px_90px_rgba(0,0,0,0.45)]">
+            <div className="flex items-start justify-between gap-3 border-b border-[var(--tf-border)] px-4 py-3.5">
+              <div className="min-w-0">
+                <div className="text-[10px] uppercase tracking-[0.18em] text-[var(--tf-text-muted)]">
+                  Git setup
+                </div>
+                <h2 className="mt-1 text-[15px] font-semibold text-[var(--tf-text)]">
+                  Initialize repository
+                </h2>
+                <p className="mt-1 text-[11px] leading-4.5 text-[var(--tf-text-soft)]">
+                  Create the repository first, then optionally store a Git identity locally for this repo or globally for future projects.
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setIsGitInitDialogOpen(false)}
+                className="rounded-full border border-[var(--tf-border)] p-1 text-[var(--tf-text-muted)] transition hover:border-[var(--tf-border-strong)] hover:bg-white/[0.06] hover:text-[var(--tf-text)]"
+              >
+                <X className="h-4 w-4" />
+              </button>
+            </div>
+
+            <div className="space-y-3 px-4 py-3.5">
+              <label className="flex items-center gap-2 rounded-[12px] border border-[var(--tf-border)] bg-[var(--tf-surface)] px-3 py-2 text-[12px] text-[var(--tf-text)]">
+                <input
+                  type="checkbox"
+                  checked={gitInitIncludeIgnore}
+                  onChange={(event) => setGitInitIncludeIgnore(event.target.checked)}
+                  className="h-4 w-4 accent-[var(--tf-accent)]"
+                />
+                Add a LaTeX-focused <code>.gitignore</code>
+              </label>
+
+              <div className="rounded-[14px] border border-[var(--tf-border)] bg-[var(--tf-surface)] p-3">
+                <div className="text-[10px] uppercase tracking-[0.16em] text-[var(--tf-text-muted)]">
+                  Optional identity
+                </div>
+                <div className="mt-2 grid gap-2">
+                  <input
+                    value={gitInitUserName}
+                    onChange={(event) => setGitInitUserName(event.target.value)}
+                    placeholder="Git user.name"
+                    className="rounded-[12px] border border-[var(--tf-border)] bg-[rgba(9,12,18,0.72)] px-3 py-2 text-[12px] text-[var(--tf-text)] outline-none transition hover:border-[var(--tf-border-strong)] placeholder:text-[var(--tf-text-muted)]"
+                  />
+                  <input
+                    value={gitInitUserEmail}
+                    onChange={(event) => setGitInitUserEmail(event.target.value)}
+                    placeholder="Git user.email"
+                    className="rounded-[12px] border border-[var(--tf-border)] bg-[rgba(9,12,18,0.72)] px-3 py-2 text-[12px] text-[var(--tf-text)] outline-none transition hover:border-[var(--tf-border-strong)] placeholder:text-[var(--tf-text-muted)]"
+                  />
+                  <select
+                    value={gitInitIdentityScope}
+                    onChange={(event) =>
+                      setGitInitIdentityScope(event.target.value as "global" | "local")
+                    }
+                    className="rounded-[12px] border border-[var(--tf-border)] bg-[rgba(9,12,18,0.72)] px-3 py-2 text-[12px] text-[var(--tf-text)] outline-none transition hover:border-[var(--tf-border-strong)]"
+                  >
+                    <option value="local">Save for this repository</option>
+                    <option value="global">Save globally</option>
+                  </select>
+                </div>
+              </div>
+
+              {gitInitError ? (
+                <div className="rounded-[12px] border border-[rgba(235,96,91,0.2)] bg-[rgba(235,96,91,0.08)] px-3 py-2 text-[11px] text-[#ffd2ce]">
+                  {gitInitError}
+                </div>
+              ) : null}
+            </div>
+
+            <div className="flex justify-end gap-2 border-t border-[var(--tf-border)] px-4 py-3">
+              <button
+                type="button"
+                onClick={() => setIsGitInitDialogOpen(false)}
+                className="rounded-[12px] border border-[var(--tf-border)] bg-white/[0.03] px-3 py-1.5 text-[11px] font-medium text-[var(--tf-text)] transition hover:border-[var(--tf-border-strong)] hover:bg-white/[0.06]"
+              >
+                Cancel
+              </button>
+              <button
+                type="button"
+                onClick={() => void submitGitInitDialog()}
+                disabled={isSubmittingGitInit}
+                className="rounded-[12px] border border-[rgba(231,145,58,0.24)] bg-[rgba(231,145,58,0.12)] px-3 py-1.5 text-[11px] font-semibold text-[#f3bf80] transition hover:bg-[rgba(231,145,58,0.18)] disabled:cursor-default disabled:opacity-45"
+              >
+                {isSubmittingGitInit ? "Initializing..." : "Initialize Git"}
+              </button>
+            </div>
+          </div>
+        </div>
+      ) : null}
+      {isBranchDialogOpen ? (
+        <div className="fixed inset-0 z-40 flex items-center justify-center bg-black/55 px-3 py-4 backdrop-blur-sm">
+          <div className="w-full max-w-3xl overflow-hidden rounded-[18px] border border-[var(--tf-border-strong)] bg-[var(--tf-panel)] shadow-[0_30px_90px_rgba(0,0,0,0.45)]">
+            <div className="flex items-start justify-between gap-3 border-b border-[var(--tf-border)] px-4 py-3.5">
+              <div className="min-w-0">
+                <div className="text-[10px] uppercase tracking-[0.18em] text-[var(--tf-text-muted)]">
+                  Branches
+                </div>
+                <h2 className="mt-1 text-[15px] font-semibold text-[var(--tf-text)]">
+                  Switch or create branches
+                </h2>
+                <p className="mt-1 text-[11px] leading-4.5 text-[var(--tf-text-soft)]">
+                  Check out local branches, create a tracking branch from a remote, or start a new local branch from an existing ref.
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setIsBranchDialogOpen(false)}
+                className="rounded-full border border-[var(--tf-border)] p-1 text-[var(--tf-text-muted)] transition hover:border-[var(--tf-border-strong)] hover:bg-white/[0.06] hover:text-[var(--tf-text)]"
+              >
+                <X className="h-4 w-4" />
+              </button>
+            </div>
+
+            <div className="grid gap-3 px-4 py-3.5 lg:grid-cols-[minmax(0,1fr)_320px]">
+              <div className="space-y-3">
+                <div className="rounded-[14px] border border-[var(--tf-border)] bg-[var(--tf-surface)] p-3">
+                  <div className="text-[10px] uppercase tracking-[0.16em] text-[var(--tf-text-muted)]">
+                    Local branches
+                  </div>
+                  <div className="mt-2 flex items-center gap-2">
+                    <select
+                      value={selectedCheckoutReference}
+                      onChange={(event) => {
+                        setSelectedCheckoutReference(event.target.value);
+                        setBranchHistoryReference(event.target.value);
+                      }}
+                      className="min-w-0 flex-1 rounded-[12px] border border-[var(--tf-border)] bg-[rgba(9,12,18,0.72)] px-3 py-2 text-[12px] text-[var(--tf-text)] outline-none transition hover:border-[var(--tf-border-strong)]"
+                    >
+                      {localBranches.map((branch) => (
+                        <option key={branch.name} value={branch.name}>
+                          {branch.name}
+                          {branch.current ? "  [current]" : ""}
+                        </option>
+                      ))}
+                    </select>
+                    <button
+                      type="button"
+                      onClick={() => void confirmBranchCheckout()}
+                      disabled={
+                        !selectedCheckoutReference ||
+                        selectedCheckoutReference === git.currentBranch ||
+                        isGitBusy
+                      }
+                      className="rounded-[12px] border border-[var(--tf-border)] bg-white/[0.03] px-3 py-2 text-[10px] font-medium uppercase tracking-[0.14em] text-[var(--tf-text)] transition hover:border-[var(--tf-border-strong)] hover:bg-white/[0.06] disabled:cursor-default disabled:opacity-45"
+                    >
+                      Checkout
+                    </button>
+                  </div>
+                </div>
+
+                <div className="rounded-[14px] border border-[var(--tf-border)] bg-[var(--tf-surface)] p-3">
+                  <div className="text-[10px] uppercase tracking-[0.16em] text-[var(--tf-text-muted)]">
+                    Track remote branch
+                  </div>
+                  <div className="mt-2 grid gap-2">
+                    <select
+                      value={selectedRemoteBranchReference}
+                      onChange={(event) => {
+                        const nextValue = event.target.value;
+                        setSelectedRemoteBranchReference(nextValue);
+                        setTrackingLocalBranchName(deriveLocalBranchNameFromRemote(nextValue));
+                        setBranchHistoryReference(nextValue);
+                      }}
+                      className="rounded-[12px] border border-[var(--tf-border)] bg-[rgba(9,12,18,0.72)] px-3 py-2 text-[12px] text-[var(--tf-text)] outline-none transition hover:border-[var(--tf-border-strong)]"
+                    >
+                      {remoteBranches.map((branch) => (
+                        <option key={branch.name} value={branch.name}>
+                          {branch.name.replace(/^remotes\//, "")}
+                        </option>
+                      ))}
+                    </select>
+                    <input
+                      value={trackingLocalBranchName}
+                      onChange={(event) => setTrackingLocalBranchName(event.target.value)}
+                      placeholder="New local branch name"
+                      className="rounded-[12px] border border-[var(--tf-border)] bg-[rgba(9,12,18,0.72)] px-3 py-2 text-[12px] text-[var(--tf-text)] outline-none transition hover:border-[var(--tf-border-strong)] placeholder:text-[var(--tf-text-muted)]"
+                    />
+                    <button
+                      type="button"
+                      onClick={() => void confirmTrackRemoteBranch()}
+                      disabled={!selectedRemoteBranchReference || isGitBusy}
+                      className="rounded-[12px] border border-[rgba(132,184,255,0.22)] bg-[rgba(132,184,255,0.12)] px-3 py-2 text-[10px] font-semibold uppercase tracking-[0.14em] text-[#b7d6ff] transition hover:bg-[rgba(132,184,255,0.18)] disabled:cursor-default disabled:opacity-45"
+                    >
+                      Create and track
+                    </button>
+                  </div>
+                </div>
+
+                <div className="rounded-[14px] border border-[var(--tf-border)] bg-[var(--tf-surface)] p-3">
+                  <div className="text-[10px] uppercase tracking-[0.16em] text-[var(--tf-text-muted)]">
+                    New local branch
+                  </div>
+                  <div className="mt-2 grid gap-2">
+                    <input
+                      value={newBranchName}
+                      onChange={(event) => setNewBranchName(event.target.value)}
+                      placeholder="feature/new-section"
+                      className="rounded-[12px] border border-[var(--tf-border)] bg-[rgba(9,12,18,0.72)] px-3 py-2 text-[12px] text-[var(--tf-text)] outline-none transition hover:border-[var(--tf-border-strong)] placeholder:text-[var(--tf-text-muted)]"
+                    />
+                    <select
+                      value={selectedBranchStartPoint}
+                      onChange={(event) => {
+                        setSelectedBranchStartPoint(event.target.value);
+                        setBranchHistoryReference(event.target.value);
+                      }}
+                      className="rounded-[12px] border border-[var(--tf-border)] bg-[rgba(9,12,18,0.72)] px-3 py-2 text-[12px] text-[var(--tf-text)] outline-none transition hover:border-[var(--tf-border-strong)]"
+                    >
+                      {[...localBranches, ...remoteBranches].map((branch) => (
+                        <option key={branch.name} value={branch.name}>
+                          {branch.remote ? `${branch.name.replace(/^remotes\//, "")}  [remote]` : branch.name}
+                        </option>
+                      ))}
+                    </select>
+                    <button
+                      type="button"
+                      onClick={() => void confirmCreateBranch()}
+                      disabled={!newBranchName.trim() || isGitBusy}
+                      className="rounded-[12px] border border-[rgba(231,145,58,0.24)] bg-[rgba(231,145,58,0.12)] px-3 py-2 text-[10px] font-semibold uppercase tracking-[0.14em] text-[#f3bf80] transition hover:bg-[rgba(231,145,58,0.18)] disabled:cursor-default disabled:opacity-45"
+                    >
+                      Create branch
+                    </button>
+                  </div>
+                </div>
+              </div>
+
+              <div className="rounded-[14px] border border-[var(--tf-border)] bg-[var(--tf-surface)] p-3">
+                <div className="flex items-center justify-between gap-2">
+                  <div className="text-[10px] uppercase tracking-[0.16em] text-[var(--tf-text-muted)]">
+                    Recent commits
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => void refreshBranchDialog()}
+                    disabled={branchHistoryState.isLoading || isGitBusy}
+                    className="inline-flex items-center gap-1 rounded-[12px] border border-[var(--tf-border)] bg-white/[0.03] px-2.5 py-1.5 text-[10px] font-medium uppercase tracking-[0.14em] text-[var(--tf-text)] transition hover:border-[var(--tf-border-strong)] hover:bg-white/[0.06] disabled:cursor-default disabled:opacity-45"
+                  >
+                    <RefreshCw className={`h-3.5 w-3.5 ${branchHistoryState.isLoading ? "animate-spin" : ""}`} />
+                    Refresh
+                  </button>
+                </div>
+
+                <div className="mt-2 flex flex-wrap gap-1.5 text-[10px] uppercase tracking-[0.14em] text-[var(--tf-text-muted)]">
+                  <span className="rounded-full border border-[var(--tf-border)] bg-white/[0.03] px-2 py-0.5">
+                    {branchHistoryReference || "No branch selected"}
+                  </span>
+                  {selectedBranchHistoryBranch ? (
+                    <span className="rounded-full border border-[var(--tf-border)] bg-white/[0.03] px-2 py-0.5">
+                      {selectedBranchHistoryBranch.remote ? "Remote branch" : "Local branch"}
+                    </span>
+                  ) : null}
+                  {selectedBranchHistoryBranch?.upstream ? (
+                    <span className="rounded-full border border-[rgba(132,184,255,0.18)] bg-[rgba(132,184,255,0.08)] px-2 py-0.5 text-[#b7d6ff]">
+                      Upstream {selectedBranchHistoryBranch.upstream}
+                    </span>
+                  ) : null}
+                </div>
+
+                {branchHistoryState.error ? (
+                  <div className="mt-2 rounded-[12px] border border-[rgba(235,96,91,0.2)] bg-[rgba(235,96,91,0.08)] px-2.5 py-2 text-[11px] leading-4.5 text-[#ffd2ce]">
+                    {branchHistoryState.error}
+                  </div>
+                ) : null}
+
+                <div className="mt-2 max-h-[26rem] space-y-1.5 overflow-auto pr-1">
+                  {branchHistoryState.isLoading ? (
+                    <div className="rounded-lg border border-dashed border-[var(--tf-border)] px-2.5 py-2 text-[11px] text-[var(--tf-text-soft)]">
+                      Loading branch history...
+                    </div>
+                  ) : branchHistoryState.commits.length > 0 ? (
+                    branchHistoryState.commits.map((commit) => (
+                      <div
+                        key={`${branchHistoryReference}:${commit.hash}`}
+                        className="rounded-[12px] border border-[var(--tf-border)] bg-white/[0.025] px-2.5 py-2"
+                        title={commit.hash}
+                      >
+                        <div className="flex items-center justify-between gap-2">
+                          <div className="min-w-0 truncate text-[11px] font-medium text-[var(--tf-text)]">
+                            {commit.subject}
+                          </div>
+                          <div className="shrink-0 font-mono text-[10px] text-[#f3bf80]">
+                            {commit.shortHash}
+                          </div>
+                        </div>
+                        <div className="mt-1 text-[10px] text-[var(--tf-text-soft)]">
+                          {commit.authorName} - {commit.relativeDate}
+                        </div>
+                      </div>
+                    ))
+                  ) : (
+                    <div className="rounded-lg border border-dashed border-[var(--tf-border)] px-2.5 py-2 text-[11px] text-[var(--tf-text-soft)]">
+                      No commit history found for this branch.
+                    </div>
+                  )}
+                </div>
+              </div>
+            </div>
+
+            <div className="flex justify-end gap-2 border-t border-[var(--tf-border)] px-4 py-3">
+              <button
+                type="button"
+                onClick={() => setIsBranchDialogOpen(false)}
+                className="rounded-[12px] border border-[var(--tf-border)] bg-white/[0.03] px-3 py-1.5 text-[11px] font-medium text-[var(--tf-text)] transition hover:border-[var(--tf-border-strong)] hover:bg-white/[0.06]"
+              >
+                Close
+              </button>
+            </div>
+          </div>
+        </div>
+      ) : null}
       {isMergeDialogOpen ? (
         <div className="fixed inset-0 z-40 flex items-center justify-center bg-black/55 px-3 py-4 backdrop-blur-sm">
           <div className="w-full max-w-lg overflow-hidden rounded-[18px] border border-[var(--tf-border-strong)] bg-[var(--tf-panel)] shadow-[0_30px_90px_rgba(0,0,0,0.45)]">

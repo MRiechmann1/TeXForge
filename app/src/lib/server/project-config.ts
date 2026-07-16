@@ -145,6 +145,35 @@ export async function updateProjectZoteroSettings(
   return saveProjectConfig(nextConfig, workspaceRoot);
 }
 
+export async function updateProjectCoreSettings(
+  settings: {
+    mainFile?: string;
+    projectName?: string;
+  },
+  workspaceRoot = WORKSPACE_ROOT
+) {
+  const project = await loadProjectConfig(workspaceRoot);
+  const nextMainFile = settings.mainFile?.trim() || project.config.mainFile;
+  const nextProjectName = settings.projectName?.trim() || project.config.projectName;
+  const previousDerivedPdfPath = derivePdfPath(project.config.mainFile);
+  const shouldUpdateDerivedPdfPath =
+    project.config.build.pdfFile === previousDerivedPdfPath;
+
+  const nextConfig: TexforgeConfig = {
+    ...project.config,
+    build: {
+      ...project.config.build,
+      pdfFile: shouldUpdateDerivedPdfPath
+        ? derivePdfPath(nextMainFile)
+        : project.config.build.pdfFile,
+    },
+    mainFile: nextMainFile,
+    projectName: nextProjectName,
+  };
+
+  return saveProjectConfig(nextConfig, workspaceRoot);
+}
+
 function parseProjectConfig(rawConfig: string): TexforgeConfig {
   let parsed: unknown;
 

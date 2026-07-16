@@ -18,6 +18,7 @@ import {
   createWorkspaceCatalog,
   deleteWorkspaceProject,
   importWorkspaceProject,
+  listWorkspaceDirectories,
   listWorkspaceProjects,
   normalizeWorkspacePath,
   renameWorkspaceProject,
@@ -62,6 +63,18 @@ function isUploadedFile(value: FormDataEntryValue): value is File {
 
 export async function GET(req: NextRequest) {
   try {
+    const mode = req.nextUrl.searchParams.get("mode");
+
+    if (mode === "browse") {
+      const requestedPath = req.nextUrl.searchParams.get("path") ?? "";
+      const browser = await listWorkspaceDirectories(requestedPath);
+      return NextResponse.json({
+        directories: browser.directories,
+        ok: true,
+        path: browser.path,
+      });
+    }
+
     const requestedWorkspacePath = resolveActiveWorkspaceRoot(req.cookies).workspacePath;
     const {
       workspacePath: activeWorkspacePath,

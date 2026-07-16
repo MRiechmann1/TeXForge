@@ -269,6 +269,35 @@ describe("workspace route integration", () => {
     expect(body.catalog.projects).toEqual([]);
   });
 
+  test("browses mounted workspace directories for project picking", async () => {
+    const workspaceRoot = await createWorkspace({
+      ".git/HEAD": "ref: refs/heads/main\n",
+      "imports/paper/main.tex": "\\documentclass{article}",
+      "imports/slides/talk.tex": "\\documentclass{beamer}",
+      "projects/demo/main.tex": "\\documentclass{article}",
+    });
+
+    setWorkspaceRoot(workspaceRoot);
+    const route = await importRouteModule<WorkspaceRouteModule>(
+      new URL("./route.ts", import.meta.url)
+    );
+
+    const response = await route.GET(getRequest("/api/workspace?mode=browse&path=imports"));
+    const body = (await response.json()) as {
+      directories: Array<{ name: string; path: string }>;
+      ok: boolean;
+      path: string;
+    };
+
+    expect(response.status).toBe(200);
+    expect(body.ok).toBe(true);
+    expect(body.path).toBe("imports");
+    expect(body.directories).toEqual([
+      { name: "paper", path: "imports/paper" },
+      { name: "slides", path: "imports/slides" },
+    ]);
+  });
+
   test("creates a new project from a starter template and switches to it", async () => {
     const workspaceRoot = await createWorkspace({
       "alpha/main.tex": "Alpha workspace",

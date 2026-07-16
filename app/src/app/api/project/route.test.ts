@@ -97,6 +97,56 @@ describe("project route integration", () => {
     );
   });
 
+  test("updates project name and main file while keeping derived pdf paths aligned", async () => {
+    const workspaceRoot = await createWorkspace({
+      "chapters/thesis.tex":
+        "\\documentclass{report}\n\\begin{document}\nHello\n\\end{document}\n",
+      "main.tex": "\\documentclass{article}\n\\begin{document}\nHi\n\\end{document}\n",
+      "texforge.json": JSON.stringify({
+        schemaVersion: 1,
+        projectName: "Original Name",
+        mainFile: "main.tex",
+        bibliography: { sources: [] },
+        build: {
+          latexmkArgs: ["-pdf", "-interaction=nonstopmode", "-halt-on-error"],
+          pdfFile: "main.pdf",
+          timeoutMs: 30000,
+        },
+      }),
+    });
+
+    setWorkspaceRoot(workspaceRoot);
+    const route = await importRouteModule<ProjectRouteModule>(
+      new URL("./route.ts", import.meta.url)
+    );
+    const response = await route.POST(
+      jsonRequest("POST", "/api/project", {
+        action: "update-project-settings",
+        mainFile: "chapters/thesis.tex",
+        projectName: "Refined Name",
+      })
+    );
+    const body = (await response.json()) as {
+      config: {
+        build: { pdfFile: string };
+        mainFile: string;
+        projectName: string;
+      };
+      message: string;
+      ok: boolean;
+    };
+
+    expect(response.status).toBe(200);
+    expect(body.ok).toBe(true);
+    expect(body.message).toBe("Updated project settings.");
+    expect(body.config.projectName).toBe("Refined Name");
+    expect(body.config.mainFile).toBe("chapters/thesis.tex");
+    expect(body.config.build.pdfFile).toBe("chapters/thesis.pdf");
+    await expect(readWorkspaceFile(workspaceRoot, "texforge.json")).resolves.toContain(
+      '"projectName": "Refined Name"'
+    );
+  });
+
   test("reconciles deleted local bibliography sources on refresh", async () => {
     const workspaceRoot = await createWorkspace({
       "main.tex": "\\documentclass{article}\n\\begin{document}\nHi\n\\end{document}\n",

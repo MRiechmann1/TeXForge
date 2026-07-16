@@ -8,6 +8,7 @@ import {
 import { discoverCompileTargets } from "@/lib/server/compile-targets";
 import {
   loadProjectConfig,
+  updateProjectCoreSettings,
   updateProjectZoteroSettings,
 } from "@/lib/server/project-config";
 import type {
@@ -37,12 +38,23 @@ export async function GET(req: NextRequest) {
 export async function POST(req: NextRequest) {
   try {
     const body = await parseJsonBody(req);
-    const action = readLiteral(body, "action", ["update-zotero-settings"]);
+    const action = readLiteral(body, "action", [
+      "update-project-settings",
+      "update-zotero-settings",
+    ]);
     const { workspaceRoot } = await resolvePreferredActiveWorkspaceRoot(req.cookies);
 
     if (action === "update-zotero-settings") {
       const settings = readZoteroSettings(body);
       await updateProjectZoteroSettings(settings, workspaceRoot);
+    } else if (action === "update-project-settings") {
+      await updateProjectCoreSettings(
+        {
+          mainFile: readNullableTrimmedString(body.mainFile) ?? undefined,
+          projectName: readNullableTrimmedString(body.projectName) ?? undefined,
+        },
+        workspaceRoot
+      );
     }
 
     const project = await loadProjectConfig(workspaceRoot);
@@ -54,7 +66,10 @@ export async function POST(req: NextRequest) {
     return NextResponse.json({
       ...project,
       compileTargets,
-      message: "Updated Zotero settings.",
+      message:
+        action === "update-project-settings"
+          ? "Updated project settings."
+          : "Updated Zotero settings.",
       ok: true,
     });
   } catch (error) {

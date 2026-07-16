@@ -1,5 +1,6 @@
 "use client";
 
+import { useState } from "react";
 import type { ReactNode } from "react";
 import { X } from "lucide-react";
 
@@ -7,6 +8,11 @@ import {
   type SettingsSection,
   useWorkspace,
 } from "@/features/workspace/workspace-core";
+import {
+  buildGitRemoteUrl,
+  defaultGitRemoteAuthUserName,
+  type GitRemoteAuthMode,
+} from "@/features/workspace/git-remote-auth";
 import { PERSISTENCE_RULES } from "@/features/workspace/workspace-persistence";
 
 const SETTINGS_SECTIONS: Array<{ id: SettingsSection; label: string }> = [
@@ -163,6 +169,26 @@ export default function SettingsPanel() {
     },
   } = useWorkspace();
 
+  const [isGitInitDialogOpen, setIsGitInitDialogOpen] = useState(false);
+  const [gitInitUserName, setGitInitUserName] = useState("");
+  const [gitInitUserEmail, setGitInitUserEmail] = useState("");
+  const [gitInitIdentityScope, setGitInitIdentityScope] = useState<"global" | "local">(
+    "local"
+  );
+  const [gitInitIncludeIgnore, setGitInitIncludeIgnore] = useState(true);
+  const [gitInitError, setGitInitError] = useState<string | null>(null);
+  const [isSubmittingGitInit, setIsSubmittingGitInit] = useState(false);
+  const [isGitRemoteDialogOpen, setIsGitRemoteDialogOpen] = useState(false);
+  const [gitRemoteName, setGitRemoteName] = useState("origin");
+  const [gitRemoteUrl, setGitRemoteUrl] = useState("");
+  const [gitRemoteAuthMode, setGitRemoteAuthMode] = useState<GitRemoteAuthMode>("direct");
+  const [gitRemoteAuthUserName, setGitRemoteAuthUserName] = useState("x-access-token");
+  const [gitRemoteAuthToken, setGitRemoteAuthToken] = useState("");
+  const [isGitRemoteAdvancedOpen, setIsGitRemoteAdvancedOpen] = useState(false);
+  const [gitRemoteReplaceExisting, setGitRemoteReplaceExisting] = useState(true);
+  const [gitRemoteError, setGitRemoteError] = useState<string | null>(null);
+  const [isSubmittingGitRemote, setIsSubmittingGitRemote] = useState(false);
+
   if (!settingsOpen) {
     return null;
   }
@@ -209,30 +235,107 @@ export default function SettingsPanel() {
     return configureGitIdentity({ scope, userEmail, userName });
   }
 
-  async function promptForGitInit() {
-    if (!git.identityConfigured) {
-      const configured = await promptForGitIdentity();
+  function promptForGitInit() {
+    setGitInitUserName(git.userName ?? "");
+    setGitInitUserEmail(git.userEmail ?? "");
+    setGitInitIdentityScope("local");
+    setGitInitIncludeIgnore(true);
+    setGitInitError(null);
+    setIsGitInitDialogOpen(true);
+  }
+
+  async function submitGitInitDialog() {
+    const userName = gitInitUserName.trim();
+    const userEmail = gitInitUserEmail.trim();
+    const shouldConfigureIdentity = userName.length > 0 || userEmail.length > 0;
+
+    if (shouldConfigureIdentity && (!userName || !userEmail)) {
+      setGitInitError("Git identity needs both user.name and user.email.");
+      return;
+    }
+
+    setGitInitError(null);
+    setIsSubmittingGitInit(true);
+    const initialized = await initializeGitRepository({
+      includeLatexGitIgnore: gitInitIncludeIgnore,
+    });
+
+    if (!initialized) {
+      setIsSubmittingGitInit(false);
+      return;
+    }
+
+    if (shouldConfigureIdentity) {
+      const configured = await configureGitIdentity({
+        scope: gitInitIdentityScope,
+        userEmail,
+        userName,
+      });
 
       if (!configured) {
+        setIsSubmittingGitInit(false);
         return;
       }
     }
 
-    void initializeGitRepository({ includeLatexGitIgnore: true });
+    setIsSubmittingGitInit(false);
+    setIsGitInitDialogOpen(false);
   }
 
-  async function promptForRemote() {
-    const url = await requestTextInput({
-      confirmLabel: "Save",
-      placeholder: "https://github.com/user/repo.git",
-      title: "Remote URL",
-    });
+  function openGitRemoteDialog() {
+    setGitRemoteName(git.remotes[0] ?? "origin");
+    setGitRemoteUrl("");
+    setGitRemoteAuthMode("direct");
+    setGitRemoteAuthUserName("x-access-token");
+    setGitRemoteAuthToken("");
+    setIsGitRemoteAdvancedOpen(false);
+    setGitRemoteReplaceExisting(git.remotes.length > 0);
+    setGitRemoteError(null);
+    setIsGitRemoteDialogOpen(true);
+  }
+
+  async function submitGitRemoteDialog() {
+    const name = gitRemoteName.trim() || "origin";
+    const url = gitRemoteUrl.trim();
 
     if (!url) {
+      setGitRemoteError("A remote repository URL is required.");
       return;
     }
 
-    void connectGitRemote({ replaceExisting: git.remotes.includes("origin"), url });
+    try {
+      buildGitRemoteUrl({
+        authMode: gitRemoteAuthMode,
+        authToken: gitRemoteAuthMode === "token" ? gitRemoteAuthToken : undefined,
+        authUserName:
+          gitRemoteAuthMode === "token" ? gitRemoteAuthUserName : undefined,
+        remoteUrl: url,
+      });
+    } catch (error) {
+      setGitRemoteError(
+        error instanceof Error ? error.message : "Unable to prepare the remote URL."
+      );
+      return;
+    }
+
+    setGitRemoteError(null);
+    setIsSubmittingGitRemote(true);
+    const connected = await connectGitRemote({
+      authMode: gitRemoteAuthMode,
+      authToken: gitRemoteAuthMode === "token" ? gitRemoteAuthToken : undefined,
+      authUserName:
+        gitRemoteAuthMode === "token" ? gitRemoteAuthUserName : undefined,
+      name,
+      replaceExisting: gitRemoteReplaceExisting,
+      url,
+    });
+    setIsSubmittingGitRemote(false);
+
+    if (!connected) {
+      return;
+    }
+
+    setIsGitRemoteDialogOpen(false);
   }
 
   async function promptForZoteroSettings() {
@@ -531,7 +634,7 @@ export default function SettingsPanel() {
           <SettingsRow
             action={
               git.isRepository ? (
-                <SettingsButton onClick={() => void promptForRemote()}>
+                <SettingsButton onClick={openGitRemoteDialog}>
                   Remote
                 </SettingsButton>
               ) : null
@@ -711,6 +814,274 @@ export default function SettingsPanel() {
           </div>
         </div>
       </section>
+      {isGitInitDialogOpen ? (
+        <section className="absolute inset-x-4 top-16 z-40 mx-auto w-full max-w-lg overflow-hidden rounded-[24px] border border-[var(--tf-border-strong)] bg-[var(--tf-panel)] shadow-[0_36px_96px_rgba(0,0,0,0.42)]">
+          <div className="border-b border-[var(--tf-border)] px-5 py-4">
+            <div className="flex items-start justify-between gap-3">
+              <div className="min-w-0">
+                <div className="text-[10px] uppercase tracking-[0.26em] text-[var(--tf-text-muted)]">
+                  Git Setup
+                </div>
+                <h2 className="mt-1 font-serif text-[1.6rem] leading-none text-[var(--tf-text)]">
+                  Initialize repository
+                </h2>
+                <div className="mt-1 text-sm text-[var(--tf-text-soft)]">
+                  Create the repository first, then optionally save a Git identity locally for this repo or globally for future projects.
+                </div>
+              </div>
+
+              <button
+                type="button"
+                onClick={() => setIsGitInitDialogOpen(false)}
+                className="inline-flex h-8 w-8 items-center justify-center rounded-full border border-[var(--tf-border)] bg-white/[0.03] text-[var(--tf-text)] transition hover:border-[var(--tf-border-strong)] hover:bg-white/[0.06]"
+                title="Close git setup"
+              >
+                <X className="h-4 w-4" />
+              </button>
+            </div>
+          </div>
+
+          <div className="space-y-3 px-5 py-4">
+            <label className="flex items-center gap-2 rounded-[12px] border border-[var(--tf-border)] bg-[var(--tf-surface)] px-3 py-2 text-[12px] text-[var(--tf-text)]">
+              <input
+                type="checkbox"
+                checked={gitInitIncludeIgnore}
+                onChange={(event) => setGitInitIncludeIgnore(event.target.checked)}
+                className="h-4 w-4 accent-[var(--tf-accent)]"
+              />
+              Add a LaTeX-focused <code>.gitignore</code>
+            </label>
+
+            <div className="rounded-[14px] border border-[var(--tf-border)] bg-[var(--tf-surface)] p-3">
+              <div className="text-[10px] uppercase tracking-[0.16em] text-[var(--tf-text-muted)]">
+                Optional identity
+              </div>
+              <div className="mt-2 grid gap-2">
+                <input
+                  value={gitInitUserName}
+                  onChange={(event) => setGitInitUserName(event.target.value)}
+                  placeholder="Git user.name"
+                  className="rounded-[12px] border border-[var(--tf-border)] bg-[rgba(9,12,18,0.72)] px-3 py-2 text-[12px] text-[var(--tf-text)] outline-none transition hover:border-[var(--tf-border-strong)] placeholder:text-[var(--tf-text-muted)]"
+                />
+                <input
+                  value={gitInitUserEmail}
+                  onChange={(event) => setGitInitUserEmail(event.target.value)}
+                  placeholder="Git user.email"
+                  className="rounded-[12px] border border-[var(--tf-border)] bg-[rgba(9,12,18,0.72)] px-3 py-2 text-[12px] text-[var(--tf-text)] outline-none transition hover:border-[var(--tf-border-strong)] placeholder:text-[var(--tf-text-muted)]"
+                />
+                <select
+                  value={gitInitIdentityScope}
+                  onChange={(event) =>
+                    setGitInitIdentityScope(event.target.value as "global" | "local")
+                  }
+                  className="rounded-[12px] border border-[var(--tf-border)] bg-[rgba(9,12,18,0.72)] px-3 py-2 text-[12px] text-[var(--tf-text)] outline-none transition hover:border-[var(--tf-border-strong)]"
+                >
+                  <option value="local">Save for this repository</option>
+                  <option value="global">Save globally</option>
+                </select>
+              </div>
+            </div>
+
+            {gitInitError ? (
+              <div className="rounded-[12px] border border-[rgba(235,96,91,0.2)] bg-[rgba(235,96,91,0.08)] px-3 py-2 text-[11px] text-[#ffd2ce]">
+                {gitInitError}
+              </div>
+            ) : null}
+          </div>
+
+          <div className="flex justify-end gap-2 border-t border-[var(--tf-border)] px-5 py-3">
+            <button
+              type="button"
+              onClick={() => setIsGitInitDialogOpen(false)}
+              className="rounded-[12px] border border-[var(--tf-border)] bg-white/[0.03] px-3 py-1.5 text-[11px] font-medium text-[var(--tf-text)] transition hover:border-[var(--tf-border-strong)] hover:bg-white/[0.06]"
+            >
+              Cancel
+            </button>
+            <button
+              type="button"
+              onClick={() => void submitGitInitDialog()}
+              disabled={isSubmittingGitInit}
+              className="rounded-[12px] border border-[rgba(231,145,58,0.24)] bg-[rgba(231,145,58,0.12)] px-3 py-1.5 text-[11px] font-semibold text-[#f3bf80] transition hover:bg-[rgba(231,145,58,0.18)] disabled:cursor-default disabled:opacity-45"
+            >
+              {isSubmittingGitInit ? "Initializing..." : "Initialize Git"}
+            </button>
+          </div>
+        </section>
+      ) : null}
+      {isGitRemoteDialogOpen ? (
+        <section className="absolute inset-x-4 top-16 z-40 mx-auto w-full max-w-2xl overflow-hidden rounded-[24px] border border-[var(--tf-border-strong)] bg-[var(--tf-panel)] shadow-[0_36px_96px_rgba(0,0,0,0.42)]">
+          <div className="border-b border-[var(--tf-border)] px-5 py-4">
+            <div className="flex items-start justify-between gap-3">
+              <div className="min-w-0">
+                <div className="text-[10px] uppercase tracking-[0.26em] text-[var(--tf-text-muted)]">
+                  Git Remote
+                </div>
+                <h2 className="mt-1 font-serif text-[1.6rem] leading-none text-[var(--tf-text)]">
+                  Connect repository remote
+                </h2>
+                <div className="mt-1 text-sm text-[var(--tf-text-soft)]">
+                  Match the clone flow here too: choose the remote name, set how credentials are provided, and store the connection for this repository.
+                </div>
+              </div>
+
+              <button
+                type="button"
+                onClick={() => setIsGitRemoteDialogOpen(false)}
+                className="inline-flex h-8 w-8 items-center justify-center rounded-full border border-[var(--tf-border)] bg-white/[0.03] text-[var(--tf-text)] transition hover:border-[var(--tf-border-strong)] hover:bg-white/[0.06]"
+                title="Close remote setup"
+              >
+                <X className="h-4 w-4" />
+              </button>
+            </div>
+          </div>
+
+          <div className="grid gap-4 px-5 py-4 lg:grid-cols-[220px_minmax(0,1fr)]">
+            <aside className="space-y-3 rounded-[20px] border border-[var(--tf-border)] bg-[var(--tf-surface)] p-4">
+              <div>
+                <div className="text-[10px] uppercase tracking-[0.16em] text-[var(--tf-text-muted)]">
+                  Current remotes
+                </div>
+                <div className="mt-1 text-sm text-[var(--tf-text)]">
+                  {git.remotes.length > 0 ? git.remotes.join(", ") : "No remotes connected"}
+                </div>
+              </div>
+              <div>
+                <div className="text-[10px] uppercase tracking-[0.16em] text-[var(--tf-text-muted)]">
+                  Branch tracking
+                </div>
+                <div className="mt-1 text-xs leading-5 text-[var(--tf-text-soft)]">
+                  Tracking is branch-specific. After connecting the remote, use the Branches dialog to create a local tracking branch from a remote branch.
+                </div>
+              </div>
+              <label className="flex items-center gap-2 rounded-[12px] border border-[var(--tf-border)] bg-[var(--tf-surface)] px-3 py-2 text-[12px] text-[var(--tf-text)]">
+                <input
+                  type="checkbox"
+                  checked={gitRemoteReplaceExisting}
+                  onChange={(event) => setGitRemoteReplaceExisting(event.target.checked)}
+                  className="h-4 w-4 accent-[var(--tf-accent)]"
+                />
+                Replace existing remote with the same name
+              </label>
+            </aside>
+
+            <div className="grid gap-3">
+              <div className="grid gap-3 md:grid-cols-2">
+                <label className="grid gap-1 text-[10px] uppercase tracking-[0.14em] text-[var(--tf-text-muted)]">
+                  Remote name
+                  <input
+                    value={gitRemoteName}
+                    onChange={(event) => setGitRemoteName(event.target.value)}
+                    placeholder="origin"
+                    className="rounded-[12px] border border-[var(--tf-border)] bg-[rgba(9,12,18,0.72)] px-3 py-2 text-[12px] text-[var(--tf-text)] outline-none transition hover:border-[var(--tf-border-strong)] placeholder:text-[var(--tf-text-muted)]"
+                  />
+                </label>
+                <label className="grid gap-1 text-[10px] uppercase tracking-[0.14em] text-[var(--tf-text-muted)]">
+                  Access
+                  <select
+                    value={gitRemoteAuthMode}
+                    onChange={(event) => {
+                      const nextMode = event.target.value as GitRemoteAuthMode;
+                      setGitRemoteAuthMode(nextMode);
+                      if (nextMode === "token") {
+                        setGitRemoteAuthUserName(defaultGitRemoteAuthUserName(gitRemoteUrl));
+                      }
+                    }}
+                    className="rounded-[12px] border border-[var(--tf-border)] bg-[rgba(9,12,18,0.72)] px-3 py-2 text-[12px] text-[var(--tf-text)] outline-none transition hover:border-[var(--tf-border-strong)]"
+                  >
+                    <option value="direct">Use URL as-is</option>
+                    <option value="token">HTTPS token</option>
+                  </select>
+                </label>
+              </div>
+
+              <label className="grid gap-1 text-[10px] uppercase tracking-[0.14em] text-[var(--tf-text-muted)]">
+                Repository URL
+                <input
+                  value={gitRemoteUrl}
+                  onChange={(event) => {
+                    const nextUrl = event.target.value;
+                    setGitRemoteUrl(nextUrl);
+                    if (gitRemoteAuthMode === "token") {
+                      setGitRemoteAuthUserName(defaultGitRemoteAuthUserName(nextUrl));
+                    }
+                  }}
+                  placeholder="https://github.com/owner/repo.git"
+                  className="rounded-[12px] border border-[var(--tf-border)] bg-[rgba(9,12,18,0.72)] px-3 py-2 text-[12px] text-[var(--tf-text)] outline-none transition hover:border-[var(--tf-border-strong)] placeholder:text-[var(--tf-text-muted)]"
+                />
+              </label>
+
+              {gitRemoteAuthMode === "token" ? (
+                <div className="grid gap-3">
+                  <label className="grid gap-1 text-[10px] uppercase tracking-[0.14em] text-[var(--tf-text-muted)]">
+                    Token or password
+                    <input
+                      value={gitRemoteAuthToken}
+                      onChange={(event) => setGitRemoteAuthToken(event.target.value)}
+                      type="password"
+                      className="rounded-[12px] border border-[var(--tf-border)] bg-[rgba(9,12,18,0.72)] px-3 py-2 text-[12px] text-[var(--tf-text)] outline-none transition hover:border-[var(--tf-border-strong)]"
+                    />
+                  </label>
+                  <div className="rounded-[12px] border border-dashed border-[var(--tf-border)] bg-[rgba(9,12,18,0.3)] px-3 py-2">
+                    <button
+                      type="button"
+                      onClick={() => setIsGitRemoteAdvancedOpen((currentValue) => !currentValue)}
+                      className="text-[10px] uppercase tracking-[0.14em] text-[var(--tf-text-soft)] transition hover:text-[var(--tf-text)]"
+                    >
+                      {isGitRemoteAdvancedOpen ? "Hide advanced login details" : "Show advanced login details"}
+                    </button>
+                    <div className="mt-1 text-[11px] leading-5 text-[var(--tf-text-soft)]">
+                      Most providers work with the default HTTPS user. You usually only need to paste the token.
+                    </div>
+                  </div>
+                  {isGitRemoteAdvancedOpen ? (
+                    <label className="grid gap-1 text-[10px] uppercase tracking-[0.14em] text-[var(--tf-text-muted)]">
+                      HTTPS user (optional)
+                      <input
+                        value={gitRemoteAuthUserName}
+                        onChange={(event) => setGitRemoteAuthUserName(event.target.value)}
+                        placeholder={defaultGitRemoteAuthUserName(gitRemoteUrl)}
+                        className="rounded-[12px] border border-[var(--tf-border)] bg-[rgba(9,12,18,0.72)] px-3 py-2 text-[12px] text-[var(--tf-text)] outline-none transition hover:border-[var(--tf-border-strong)] placeholder:text-[var(--tf-text-muted)]"
+                      />
+                    </label>
+                  ) : null}
+                </div>
+              ) : (
+                <div className="rounded-[12px] border border-dashed border-[var(--tf-border)] bg-[rgba(9,12,18,0.38)] px-3 py-2 text-xs leading-5 text-[var(--tf-text-soft)]">
+                  Use this for public repositories, SSH remotes, or environments where Git credentials are already configured in the container.
+                </div>
+              )}
+
+              <div className="rounded-[12px] border border-[rgba(132,184,255,0.16)] bg-[rgba(255,255,255,0.03)] px-3 py-2 text-xs leading-5 text-[var(--tf-text-soft)]">
+                Remote setup is about the endpoint and authentication. Tracking branches are created later when you switch to or create a branch from a remote reference.
+              </div>
+
+              {gitRemoteError ? (
+                <div className="rounded-[12px] border border-[rgba(235,96,91,0.2)] bg-[rgba(235,96,91,0.08)] px-3 py-2 text-[11px] text-[#ffd2ce]">
+                  {gitRemoteError}
+                </div>
+              ) : null}
+            </div>
+          </div>
+
+          <div className="flex justify-end gap-2 border-t border-[var(--tf-border)] px-5 py-3">
+            <button
+              type="button"
+              onClick={() => setIsGitRemoteDialogOpen(false)}
+              className="rounded-[12px] border border-[var(--tf-border)] bg-white/[0.03] px-3 py-1.5 text-[11px] font-medium text-[var(--tf-text)] transition hover:border-[var(--tf-border-strong)] hover:bg-white/[0.06]"
+            >
+              Cancel
+            </button>
+            <button
+              type="button"
+              onClick={() => void submitGitRemoteDialog()}
+              disabled={isSubmittingGitRemote}
+              className="rounded-[12px] border border-[rgba(231,145,58,0.24)] bg-[rgba(231,145,58,0.12)] px-3 py-1.5 text-[11px] font-semibold text-[#f3bf80] transition hover:bg-[rgba(231,145,58,0.18)] disabled:cursor-default disabled:opacity-45"
+            >
+              {isSubmittingGitRemote ? "Connecting..." : "Connect remote"}
+            </button>
+          </div>
+        </section>
+      ) : null}
     </div>
   );
 }

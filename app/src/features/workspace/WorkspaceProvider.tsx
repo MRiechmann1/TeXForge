@@ -69,6 +69,11 @@ import {
   RECENT_WORKSPACES_STORAGE_KEY,
 } from "@/features/workspace/workspace-defaults";
 import {
+  buildGitRemoteUrl,
+  redactGitRemoteSecrets,
+  type GitRemoteAuthMode,
+} from "@/features/workspace/git-remote-auth";
+import {
   CITATION_PREVIEW_LIMIT_STORAGE_KEY,
   WORD_SUGGESTIONS_STORAGE_KEY,
   ZOTERO_PREVIEW_LIMIT_STORAGE_KEY,
@@ -201,7 +206,7 @@ function normalizeReviewRangeForContent(
       break;
     }
 
-    const adjustedEndLine = normalizedRange.endLine - 1;
+    const adjustedEndLine: number = normalizedRange.endLine - 1;
 
     if (adjustedEndLine < normalizedRange.startLine) {
       break;
@@ -1910,6 +1915,66 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
     }
   }
 
+  async function updateProjectSettings(input: {
+    mainFile?: string;
+    projectName?: string;
+  }) {
+    try {
+      const response = await fetch("/api/project", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          action: "update-project-settings",
+          mainFile: input.mainFile,
+          projectName: input.projectName,
+        }),
+      });
+      const data = await readJsonOrThrow<ProjectConfigResponse & { message?: string }>(
+        response
+      );
+      const discoveredCompileTargets = Array.isArray(data.compileTargets)
+        ? data.compileTargets.filter(
+            (target): target is string => typeof target === "string"
+          )
+        : [];
+      const nextProject = {
+        compileTargets:
+          discoveredCompileTargets.length > 0
+            ? discoveredCompileTargets
+            : data.exists
+              ? [data.config.mainFile]
+              : [],
+        config: data.config,
+        configPath: data.configPath,
+        exists: data.exists,
+      };
+      const nextCompileTarget =
+        nextProject.compileTargets.length > 0
+          ? pickCompileTarget(
+              nextProject.compileTargets,
+              compileTarget,
+              nextProject.config.mainFile
+            )
+          : "";
+
+      setProject(nextProject);
+      setCompileTargetState(nextCompileTarget);
+      setPreviewPdfFile(
+        nextCompileTarget
+          ? derivePdfPathForTarget(nextProject.config, nextCompileTarget)
+          : ""
+      );
+      await refreshWorkspaces();
+      setLog(data.message ?? "Updated project settings.");
+      return true;
+    } catch (error) {
+      setLog(
+        error instanceof Error ? error.message : "Unable to update project settings."
+      );
+      return false;
+    }
+  }
+
   async function discoverZoteroLibraries() {
     setZotero((currentValue) => ({
       ...currentValue,
@@ -2734,15 +2799,27 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
   }
 
   async function connectGitRemote(input: {
+    authMode?: GitRemoteAuthMode;
+    authToken?: string;
+    authUserName?: string;
     name?: string;
     replaceExisting?: boolean;
     url: string;
   }) {
     const remoteName = (input.name ?? "origin").trim() || "origin";
-    const remoteUrl = input.url.trim();
+    let remoteUrl: string;
 
-    if (!remoteUrl) {
-      setLog("A remote repository URL is required.");
+    try {
+      remoteUrl = buildGitRemoteUrl({
+        authMode: input.authMode ?? "direct",
+        authToken: input.authToken,
+        authUserName: input.authUserName,
+        remoteUrl: input.url,
+      });
+    } catch (error) {
+      setLog(
+        error instanceof Error ? error.message : "Unable to prepare the remote URL."
+      );
       return false;
     }
 
@@ -2763,6 +2840,18 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
       return false;
     }
 
+    if (
+      input.authMode === "token" &&
+      !(await requestConfirmation({
+        confirmLabel: "Store token",
+        message:
+          "This token will be written into the repository remote URL inside .git/config in this container.",
+        title: "Store HTTPS credentials in the remote URL?",
+      }))
+    ) {
+      return false;
+    }
+
     return runGitMutation(
       {
         action: "add-remote",
@@ -2776,6 +2865,9 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
   }
 
   async function cloneWorkspaceProjectFromRemote(input: {
+    authMode?: GitRemoteAuthMode;
+    authToken?: string;
+    authUserName?: string;
     branch?: string;
     path: string;
     projectName?: string;
@@ -2788,8 +2880,19 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
       return false;
     }
 
-    if (!input.remoteUrl.trim()) {
-      setLog("A remote repository URL is required.");
+    let remoteUrl: string;
+
+    try {
+      remoteUrl = buildGitRemoteUrl({
+        authMode: input.authMode ?? "direct",
+        authToken: input.authToken,
+        authUserName: input.authUserName,
+        remoteUrl: input.remoteUrl,
+      });
+    } catch (error) {
+      setLog(
+        error instanceof Error ? error.message : "Unable to prepare the remote URL."
+      );
       return false;
     }
 
@@ -2804,6 +2907,18 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
       return false;
     }
 
+    if (
+      input.authMode === "token" &&
+      !(await requestConfirmation({
+        confirmLabel: "Store token",
+        message:
+          "The clone will store this token inside the cloned repository remote URL in .git/config within the container.",
+        title: "Store HTTPS credentials in the cloned remote?",
+      }))
+    ) {
+      return false;
+    }
+
     try {
       const response = await fetch("/api/workspace", {
         method: "POST",
@@ -2813,7 +2928,7 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
           branch: input.branch,
           path: normalizedWorkspacePath,
           projectName: input.projectName,
-          remoteUrl: input.remoteUrl,
+          remoteUrl,
         }),
       });
       const data = await readJsonOrThrow<WorkspaceCatalogResponse>(response);
@@ -2828,11 +2943,18 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
       setLog(`Cloned project ${workspaceCatalog.activeWorkspace.path}.`);
       return true;
     } catch (error) {
-      setLog(
+      const message =
         error instanceof Error
-          ? error.message
-          : "Unable to clone the remote repository."
-      );
+          ? redactGitRemoteSecrets(error.message)
+          : "Unable to clone the remote repository.";
+      setLog(message);
+      await requestTextInput({
+        confirmLabel: "Close",
+        defaultValue: message,
+        message:
+          "TeXForge could not clone this repository. Review the exact Git error below.",
+        title: "Clone failed",
+      });
       return false;
     }
   }
@@ -3261,6 +3383,83 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
     return runGitMutation(
       { action: "checkout", reference },
       "Checkout completed.",
+      { rehydrateActiveFile: true }
+    );
+  }
+
+  async function createGitBranch(input: { name: string; startPoint?: string }) {
+    const name = input.name.trim();
+    const startPoint = input.startPoint?.trim();
+
+    if (!name) {
+      setLog("A local branch name is required.");
+      return false;
+    }
+
+    if (
+      dirtyOpenFiles.length > 0 &&
+      !(await requestConfirmation({
+        confirmLabel: "Create branch",
+        message: "Dirty open tabs will be saved before creating and switching branches.",
+        title: `Create branch ${name}?`,
+      }))
+    ) {
+      return false;
+    }
+
+    const savedAllDirtyFiles = await saveDirtyOpenFiles();
+
+    if (!savedAllDirtyFiles) {
+      return false;
+    }
+
+    return runGitMutation(
+      {
+        action: "create-branch",
+        name,
+        startPoint,
+      },
+      "Branch created and checked out.",
+      { rehydrateActiveFile: true }
+    );
+  }
+
+  async function checkoutTrackingGitBranch(input: {
+    localName?: string;
+    remoteReference: string;
+  }) {
+    const remoteReference = input.remoteReference.trim();
+    const localName = input.localName?.trim();
+
+    if (!remoteReference) {
+      setLog("A remote branch is required.");
+      return false;
+    }
+
+    if (
+      dirtyOpenFiles.length > 0 &&
+      !(await requestConfirmation({
+        confirmLabel: "Track branch",
+        message: "Dirty open tabs will be saved before creating and switching branches.",
+        title: `Track ${remoteReference}?`,
+      }))
+    ) {
+      return false;
+    }
+
+    const savedAllDirtyFiles = await saveDirtyOpenFiles();
+
+    if (!savedAllDirtyFiles) {
+      return false;
+    }
+
+    return runGitMutation(
+      {
+        action: "checkout-tracking-branch",
+        localName,
+        remoteReference,
+      },
+      "Tracking branch created and checked out.",
       { rehydrateActiveFile: true }
     );
   }
@@ -4127,6 +4326,7 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
       clearEditorJumpTarget: () => setEditorJumpTarget(null),
       clearPreviewJumpTarget: () => setPreviewJumpTarget(null),
       checkoutGitReference,
+      checkoutTrackingGitBranch,
       cloneWorkspaceProjectFromRemote,
       browseZoteroCollections,
       closeGitDiff: () =>
@@ -4142,6 +4342,7 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
       commitGitChanges,
       configureGitIdentity,
       connectGitRemote,
+      createGitBranch,
       createReviewThread,
       createDirectory,
       createFile,
@@ -4211,6 +4412,7 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
       unstageGitPaths,
       updateReviewThread,
       updateReviewThreadStatus,
+      updateProjectSettings,
       updateProjectZoteroSettings,
     },
   };
