@@ -148,6 +148,7 @@ export async function updateProjectZoteroSettings(
 export async function updateProjectCoreSettings(
   settings: {
     mainFile?: string;
+    pdfFile?: string;
     projectName?: string;
   },
   workspaceRoot = WORKSPACE_ROOT
@@ -158,14 +159,24 @@ export async function updateProjectCoreSettings(
   const previousDerivedPdfPath = derivePdfPath(project.config.mainFile);
   const shouldUpdateDerivedPdfPath =
     project.config.build.pdfFile === previousDerivedPdfPath;
+  const nextPdfFile = settings.pdfFile
+    ? normalizeConfigPath(settings.pdfFile, "build.pdfFile")
+    : shouldUpdateDerivedPdfPath
+      ? derivePdfPath(nextMainFile)
+      : project.config.build.pdfFile;
+
+  if (!nextPdfFile.endsWith(".pdf")) {
+    throw new RouteError("build.pdfFile must point to a .pdf file.", {
+      code: "INVALID_PDF_FILE",
+      status: 400,
+    });
+  }
 
   const nextConfig: TexforgeConfig = {
     ...project.config,
     build: {
       ...project.config.build,
-      pdfFile: shouldUpdateDerivedPdfPath
-        ? derivePdfPath(nextMainFile)
-        : project.config.build.pdfFile,
+      pdfFile: nextPdfFile,
     },
     mainFile: nextMainFile,
     projectName: nextProjectName,

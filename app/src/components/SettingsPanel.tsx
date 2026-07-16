@@ -1,8 +1,8 @@
 "use client";
 
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import type { ReactNode } from "react";
-import { X } from "lucide-react";
+import { RefreshCw, X } from "lucide-react";
 
 import {
   type SettingsSection,
@@ -23,6 +23,13 @@ const SETTINGS_SECTIONS: Array<{ id: SettingsSection; label: string }> = [
   { id: "git", label: "Git" },
   { id: "review", label: "Review" },
 ];
+
+type SettingsRefreshTarget =
+  | "bibliography"
+  | "git"
+  | "project"
+  | "review"
+  | "zotero";
 
 function getSectionDescription(section: SettingsSection) {
   switch (section) {
@@ -165,6 +172,7 @@ export default function SettingsPanel() {
       setSettingsSection,
       setWordSuggestionsEnabled,
       setZoteroPreviewLimit,
+      updateProjectSettings,
       updateProjectZoteroSettings,
     },
   } = useWorkspace();
@@ -188,6 +196,14 @@ export default function SettingsPanel() {
   const [gitRemoteReplaceExisting, setGitRemoteReplaceExisting] = useState(true);
   const [gitRemoteError, setGitRemoteError] = useState<string | null>(null);
   const [isSubmittingGitRemote, setIsSubmittingGitRemote] = useState(false);
+  const [pdfOutputDraft, setPdfOutputDraft] = useState(project.config.build.pdfFile);
+  const [isSavingPdfOutput, setIsSavingPdfOutput] = useState(false);
+  const [settingsRefreshTarget, setSettingsRefreshTarget] =
+    useState<SettingsRefreshTarget | null>(null);
+
+  useEffect(() => {
+    setPdfOutputDraft(project.config.build.pdfFile);
+  }, [project.config.build.pdfFile]);
 
   if (!settingsOpen) {
     return null;
@@ -338,6 +354,62 @@ export default function SettingsPanel() {
     setIsGitRemoteDialogOpen(false);
   }
 
+  async function openProjectConfigFile() {
+    await openFile(project.configPath);
+    closeSettings();
+  }
+
+  async function savePdfOutputFile() {
+    const pdfFile = pdfOutputDraft.trim();
+
+    if (!pdfFile || pdfFile === project.config.build.pdfFile) {
+      setPdfOutputDraft(project.config.build.pdfFile);
+      return;
+    }
+
+    setIsSavingPdfOutput(true);
+    const saved = await updateProjectSettings({ pdfFile });
+    setIsSavingPdfOutput(false);
+
+    if (!saved) {
+      return;
+    }
+
+    setPdfOutputDraft(pdfFile);
+  }
+
+  async function runSettingsRefresh<T>(
+    target: SettingsRefreshTarget,
+    action: () => Promise<T>
+  ) {
+    setSettingsRefreshTarget(target);
+
+    try {
+      return await action();
+    } finally {
+      setSettingsRefreshTarget(null);
+    }
+  }
+
+  function renderRefreshButton(
+    target: SettingsRefreshTarget,
+    action: () => Promise<unknown>
+  ) {
+    const isRefreshing = settingsRefreshTarget === target;
+
+    return (
+      <SettingsButton
+        disabled={isRefreshing}
+        onClick={() => void runSettingsRefresh(target, action)}
+      >
+        <span className="inline-flex items-center gap-1.5">
+          <RefreshCw className={`h-3.5 w-3.5 ${isRefreshing ? "animate-spin" : ""}`} />
+          Refresh
+        </span>
+      </SettingsButton>
+    );
+  }
+
   async function promptForZoteroSettings() {
     const bibliographyFiles = sourceFiles
       .filter((file) => file.extension.toLowerCase() === ".bib")
@@ -409,7 +481,7 @@ export default function SettingsPanel() {
           <SettingsRow
             action={
               project.exists ? (
-                <SettingsButton onClick={() => void openFile(project.configPath)}>
+                <SettingsButton onClick={() => void openProjectConfigFile()}>
                   Open
                 </SettingsButton>
               ) : null
@@ -419,11 +491,7 @@ export default function SettingsPanel() {
           />
           <SettingsRow label="Main file" value={project.config.mainFile} />
           <SettingsRow
-            action={
-              <SettingsButton onClick={() => void refreshProjectConfig()}>
-                Refresh
-              </SettingsButton>
-            }
+            action={renderRefreshButton("project", refreshProjectConfig)}
             label="Editable files"
             value={`${sourceFiles.length} file${sourceFiles.length === 1 ? "" : "s"}`}
           />
@@ -491,7 +559,35 @@ export default function SettingsPanel() {
             label="Compile target"
             value={compileTarget || "None"}
           />
-          <SettingsRow label="PDF output" value={previewPdfFile || "None"} />
+          <SettingsRow
+            action={
+              <div className="flex items-center gap-2">
+                <input
+                  value={pdfOutputDraft}
+                  onChange={(event) => setPdfOutputDraft(event.target.value)}
+                  onKeyDown={(event) => {
+                    if (event.key === "Enter") {
+                      void savePdfOutputFile();
+                    }
+                  }}
+                  placeholder="main.pdf"
+                  className="w-40 rounded-lg border border-[var(--tf-border)] bg-[rgba(9,12,18,0.88)] px-2 py-1 text-xs text-[var(--tf-text)] outline-none transition hover:border-[var(--tf-border-strong)] focus:border-[var(--tf-border-strong)] placeholder:text-[var(--tf-text-muted)]"
+                />
+                <SettingsButton
+                  disabled={
+                    isSavingPdfOutput ||
+                    !pdfOutputDraft.trim() ||
+                    pdfOutputDraft.trim() === project.config.build.pdfFile
+                  }
+                  onClick={() => void savePdfOutputFile()}
+                >
+                  {isSavingPdfOutput ? "Saving" : "Save"}
+                </SettingsButton>
+              </div>
+            }
+            label="PDF output"
+            value={previewPdfFile || "None"}
+          />
           <SettingsRow label="Timeout" value={`${project.config.build.timeoutMs} ms`} />
         </>
       );
@@ -501,11 +597,7 @@ export default function SettingsPanel() {
       return (
         <>
           <SettingsRow
-            action={
-              <SettingsButton onClick={() => void refreshBibliographyIndex()}>
-                Refresh
-              </SettingsButton>
-            }
+            action={renderRefreshButton("bibliography", refreshBibliographyIndex)}
             label="Indexed citations"
             value={`${bibliography.totalEntries} key${bibliography.totalEntries === 1 ? "" : "s"}`}
           />
@@ -579,13 +671,9 @@ export default function SettingsPanel() {
             value={`${zotero.status} · ${zotero.items.length} live item${zotero.items.length === 1 ? "" : "s"}`}
           />
           <SettingsRow
-            action={
-              <SettingsButton
-                onClick={() => void refreshZoteroItems({ limit: zoteroPreviewLimit })}
-              >
-                Refresh
-              </SettingsButton>
-            }
+            action={renderRefreshButton("zotero", () =>
+              refreshZoteroItems({ limit: zoteroPreviewLimit })
+            )}
             label="Better BibTeX exports"
             value={
               project.config.bibliography.zotero.betterBibtexExportPaths.length > 0
@@ -601,11 +689,7 @@ export default function SettingsPanel() {
       return (
         <>
           <SettingsRow
-            action={
-              <SettingsButton onClick={() => void refreshGitRepository()}>
-                Refresh
-              </SettingsButton>
-            }
+            action={renderRefreshButton("git", refreshGitRepository)}
             label="Repository"
             value={formatGitStatus(git.hasGit, git.isRepository, git.currentBranch)}
           />
@@ -665,11 +749,7 @@ export default function SettingsPanel() {
     return (
       <>
         <SettingsRow
-          action={
-            <SettingsButton onClick={() => void refreshReviewThreads()}>
-              Refresh
-            </SettingsButton>
-          }
+          action={renderRefreshButton("review", refreshReviewThreads)}
           label="Threads"
           value={`${reviewThreads.length} total`}
         />
@@ -919,9 +999,6 @@ export default function SettingsPanel() {
                 <h2 className="mt-1 font-serif text-[1.6rem] leading-none text-[var(--tf-text)]">
                   Connect repository remote
                 </h2>
-                <div className="mt-1 text-sm text-[var(--tf-text-soft)]">
-                  Match the clone flow here too: choose the remote name, set how credentials are provided, and store the connection for this repository.
-                </div>
               </div>
 
               <button
@@ -943,14 +1020,6 @@ export default function SettingsPanel() {
                 </div>
                 <div className="mt-1 text-sm text-[var(--tf-text)]">
                   {git.remotes.length > 0 ? git.remotes.join(", ") : "No remotes connected"}
-                </div>
-              </div>
-              <div>
-                <div className="text-[10px] uppercase tracking-[0.16em] text-[var(--tf-text-muted)]">
-                  Branch tracking
-                </div>
-                <div className="mt-1 text-xs leading-5 text-[var(--tf-text-soft)]">
-                  Tracking is branch-specific. After connecting the remote, use the Branches dialog to create a local tracking branch from a remote branch.
                 </div>
               </div>
               <label className="flex items-center gap-2 rounded-[12px] border border-[var(--tf-border)] bg-[var(--tf-surface)] px-3 py-2 text-[12px] text-[var(--tf-text)]">
@@ -1050,10 +1119,6 @@ export default function SettingsPanel() {
                   Use this for public repositories, SSH remotes, or environments where Git credentials are already configured in the container.
                 </div>
               )}
-
-              <div className="rounded-[12px] border border-[rgba(132,184,255,0.16)] bg-[rgba(255,255,255,0.03)] px-3 py-2 text-xs leading-5 text-[var(--tf-text-soft)]">
-                Remote setup is about the endpoint and authentication. Tracking branches are created later when you switch to or create a branch from a remote reference.
-              </div>
 
               {gitRemoteError ? (
                 <div className="rounded-[12px] border border-[rgba(235,96,91,0.2)] bg-[rgba(235,96,91,0.08)] px-3 py-2 text-[11px] text-[#ffd2ce]">

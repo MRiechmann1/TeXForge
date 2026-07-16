@@ -1011,10 +1011,6 @@ export default function ProjectSwitcher() {
                 </div>
               )}
 
-              <div className="rounded-lg border border-[rgba(132,184,255,0.16)] bg-[rgba(255,255,255,0.03)] px-3 py-2 text-xs leading-5 text-[var(--tf-text-soft)]">
-                After cloning, TeXForge opens a second setup window that shows the loaded branch plus the detected or imported project settings before you start editing.
-              </div>
-
               <div className="flex items-end gap-2 pt-1">
                 <button
                   type="submit"

@@ -1917,6 +1917,7 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
 
   async function updateProjectSettings(input: {
     mainFile?: string;
+    pdfFile?: string;
     projectName?: string;
   }) {
     try {
@@ -1926,6 +1927,7 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
         body: JSON.stringify({
           action: "update-project-settings",
           mainFile: input.mainFile,
+          pdfFile: input.pdfFile,
           projectName: input.projectName,
         }),
       });
@@ -1964,6 +1966,24 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
           ? derivePdfPathForTarget(nextProject.config, nextCompileTarget)
           : ""
       );
+      setFileSessions((currentSessions) => {
+        const configSession = currentSessions[nextProject.configPath];
+
+        if (!configSession?.isLoaded) {
+          return currentSessions;
+        }
+
+        const nextConfigContent = `${JSON.stringify(nextProject.config, null, 2)}\n`;
+
+        return {
+          ...currentSessions,
+          [nextProject.configPath]: {
+            ...configSession,
+            content: nextConfigContent,
+            savedContent: nextConfigContent,
+          },
+        };
+      });
       await refreshWorkspaces();
       setLog(data.message ?? "Updated project settings.");
       return true;
@@ -3497,16 +3517,6 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
   }
 
   async function fetchGitRepository() {
-    if (
-      git.remotes.length > 0 &&
-      !(await requestConfirmation({
-        confirmLabel: "Fetch",
-        title: "Fetch updates from the configured remote?",
-      }))
-    ) {
-      return false;
-    }
-
     return runGitMutation(
       { action: "fetch" },
       "Fetch completed.",

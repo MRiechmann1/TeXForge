@@ -381,6 +381,7 @@ export type WorkspaceContextValue = {
     }) => Promise<boolean>;
     updateProjectSettings: (input: {
       mainFile?: string;
+      pdfFile?: string;
       projectName?: string;
     }) => Promise<boolean>;
     updateProjectZoteroSettings: (

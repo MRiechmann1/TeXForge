@@ -51,6 +51,7 @@ export async function POST(req: NextRequest) {
       await updateProjectCoreSettings(
         {
           mainFile: readNullableTrimmedString(body.mainFile) ?? undefined,
+          pdfFile: readNullableTrimmedString(body.pdfFile) ?? undefined,
           projectName: readNullableTrimmedString(body.projectName) ?? undefined,
         },
         workspaceRoot

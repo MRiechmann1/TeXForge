@@ -51,6 +51,7 @@ import type {
 type SidebarTab = "files" | "citations" | "git" | "review";
 type ReviewComposerMode = "general" | "source";
 type ReviewFilter = "all" | "open" | "resolved" | "working";
+type SidebarRefreshTarget = "bibliography" | "files" | "git" | "review";
 type MergeHistoryState = {
   commits: GitCommit[];
   error: string | null;
@@ -808,8 +809,9 @@ function GitDiffOverlay({
               type="button"
               onClick={onRefresh}
               disabled={!diff || isLoading}
-              className="rounded-full border border-[var(--tf-border)] bg-white/[0.03] px-3 py-1 text-[10px] font-medium uppercase tracking-[0.14em] text-[var(--tf-text)] transition hover:border-[var(--tf-border-strong)] hover:bg-white/[0.06] disabled:cursor-default disabled:opacity-50"
+              className="inline-flex items-center gap-1.5 rounded-full border border-[var(--tf-border)] bg-white/[0.03] px-3 py-1 text-[10px] font-medium uppercase tracking-[0.14em] text-[var(--tf-text)] transition hover:border-[var(--tf-border-strong)] hover:bg-white/[0.06] disabled:cursor-default disabled:opacity-50"
             >
+              <RefreshCw className={`h-3.5 w-3.5 ${isLoading ? "animate-spin" : ""}`} />
               Refresh
             </button>
             <button
@@ -1116,6 +1118,7 @@ export default function Sidebar() {
       requestChoice,
       requestConfirmation,
       requestTextInput,
+      fetchGitRepository,
       refreshBibliographyIndex,
       refreshFiles,
       refreshGitRepository,
@@ -1157,6 +1160,8 @@ export default function Sidebar() {
     useState<CitationContextMenuState | null>(null);
   const [isGitHistoryOpen, setIsGitHistoryOpen] = useState(false);
   const [isCommitDetailsOpen, setIsCommitDetailsOpen] = useState(false);
+  const [sidebarRefreshTarget, setSidebarRefreshTarget] =
+    useState<SidebarRefreshTarget | null>(null);
   const [isGitInitDialogOpen, setIsGitInitDialogOpen] = useState(false);
   const [gitInitUserName, setGitInitUserName] = useState("");
   const [gitInitUserEmail, setGitInitUserEmail] = useState("");
@@ -1629,6 +1634,8 @@ export default function Sidebar() {
     }
   }, [gitPendingAction]);
   const isGitBusy = gitPendingAction !== null;
+  const isGitStatusRefreshing =
+    sidebarRefreshTarget === "git" || gitPendingAction === "fetch";
   const commitCandidateChanges = useMemo(() => {
     const changesByPath = new Map<string, GitFileChange>();
 
@@ -1919,9 +1926,45 @@ export default function Sidebar() {
     }
   }
 
+  async function runSidebarRefresh<T>(
+    target: SidebarRefreshTarget,
+    action: () => Promise<T>
+  ) {
+    setSidebarRefreshTarget(target);
+
+    try {
+      return await action();
+    } finally {
+      setSidebarRefreshTarget(null);
+    }
+  }
+
+  async function refreshFilesFromSidebar() {
+    await runSidebarRefresh("files", refreshFiles);
+  }
+
+  async function refreshBibliographyFromSidebar() {
+    await runSidebarRefresh("bibliography", refreshBibliographyIndex);
+  }
+
+  async function refreshReviewThreadsFromSidebar() {
+    await runSidebarRefresh("review", refreshReviewThreads);
+  }
+
   async function refreshGitAndReviewState() {
-    await refreshGitRepository();
-    await refreshReviewThreads();
+    await runSidebarRefresh("git", async () => {
+      if (git.remotes.length > 0) {
+        const fetched = await fetchGitRepository();
+
+        if (!fetched) {
+          return;
+        }
+      } else {
+        await refreshGitRepository();
+      }
+
+      await refreshReviewThreads();
+    });
   }
 
   function promptForRename(currentPath: string) {
@@ -2697,11 +2740,12 @@ export default function Sidebar() {
               </div>
               <button
                 type="button"
-                onClick={() => void refreshFiles()}
+                onClick={() => void refreshFilesFromSidebar()}
+                disabled={sidebarRefreshTarget === "files"}
                 className="flex h-7 w-7 shrink-0 items-center justify-center rounded-lg border border-[var(--tf-border)] bg-white/[0.03] text-[var(--tf-text)] transition hover:border-[var(--tf-border-strong)] hover:bg-white/[0.06]"
                 title="Refresh files"
               >
-                <RefreshCw className="h-3.5 w-3.5" />
+                <RefreshCw className={`h-3.5 w-3.5 ${sidebarRefreshTarget === "files" ? "animate-spin" : ""}`} />
               </button>
             </div>
           </div>
@@ -2768,11 +2812,12 @@ export default function Sidebar() {
               </div>
               <button
                 type="button"
-                onClick={() => void refreshBibliographyIndex()}
+                onClick={() => void refreshBibliographyFromSidebar()}
+                disabled={sidebarRefreshTarget === "bibliography"}
                 className="flex h-7 w-7 shrink-0 items-center justify-center rounded-lg border border-[var(--tf-border)] bg-white/[0.03] text-[var(--tf-text)] transition hover:border-[var(--tf-border-strong)] hover:bg-white/[0.06]"
                 title="Refresh bibliography"
               >
-                <RefreshCw className="h-3.5 w-3.5" />
+                <RefreshCw className={`h-3.5 w-3.5 ${sidebarRefreshTarget === "bibliography" ? "animate-spin" : ""}`} />
               </button>
             </div>
 
@@ -2978,11 +3023,11 @@ export default function Sidebar() {
                   <button
                     type="button"
                     onClick={() => void refreshGitAndReviewState()}
-                    disabled={isGitBusy}
+                    disabled={isGitBusy || sidebarRefreshTarget === "git"}
                     className="flex h-7 w-7 shrink-0 items-center justify-center rounded-lg border border-[var(--tf-border)] bg-white/[0.03] text-[var(--tf-text)] transition hover:border-[var(--tf-border-strong)] hover:bg-white/[0.06] disabled:cursor-default disabled:opacity-45"
                     title="Refresh Git status"
                   >
-                    <RefreshCw className="h-3.5 w-3.5" />
+                    <RefreshCw className={`h-3.5 w-3.5 ${isGitStatusRefreshing ? "animate-spin" : ""}`} />
                   </button>
                 </div>
 
@@ -3422,11 +3467,12 @@ export default function Sidebar() {
                 </div>
                 <button
                   type="button"
-                  onClick={() => void refreshReviewThreads()}
+                  onClick={() => void refreshReviewThreadsFromSidebar()}
+                  disabled={sidebarRefreshTarget === "review"}
                   className="flex h-7 w-7 shrink-0 items-center justify-center rounded-lg border border-[var(--tf-border)] bg-white/[0.03] text-[var(--tf-text)] transition hover:border-[var(--tf-border-strong)] hover:bg-white/[0.06]"
                   title="Refresh review threads"
                 >
-                  <RefreshCw className="h-3.5 w-3.5" />
+                  <RefreshCw className={`h-3.5 w-3.5 ${sidebarRefreshTarget === "review" ? "animate-spin" : ""}`} />
                 </button>
               </div>
             </div>

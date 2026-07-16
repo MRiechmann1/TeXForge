@@ -1,4 +1,6 @@
 import { spawn } from "child_process";
+import path from "path";
+import { copyFile, mkdir } from "fs/promises";
 
 import { RouteError } from "@/lib/server/api";
 import { derivePdfPathForTarget } from "@/lib/project/config";
@@ -171,7 +173,7 @@ function createCompileExecution(command: CompileCommand, pdfFile: string) {
       reject(mapCompileInfrastructureError(error));
     });
 
-    child.on("close", (code, signal) => {
+    child.on("close", async (code, signal) => {
       if (settled) {
         return;
       }
@@ -210,6 +212,20 @@ function createCompileExecution(command: CompileCommand, pdfFile: string) {
       }
 
       if (code === 0) {
+        try {
+          await ensureConfiguredPdfOutput(command, pdfFile);
+        } catch (error) {
+          reject(
+            error instanceof RouteError
+              ? error
+              : new RouteError("Compilation completed, but the configured PDF output could not be prepared.", {
+                  code: "PDF_OUTPUT_PREPARE_FAILED",
+                  status: 500,
+                })
+          );
+          return;
+        }
+
         resolve({
           diagnostics: parseCompileDiagnostics(log, command.target),
           log,
@@ -241,6 +257,20 @@ function createCompileExecution(command: CompileCommand, pdfFile: string) {
     },
     promise,
   };
+}
+
+async function ensureConfiguredPdfOutput(command: CompileCommand, pdfFile: string) {
+  const defaultPdfFile = command.target.replace(/\.tex$/i, ".pdf");
+
+  if (defaultPdfFile === pdfFile) {
+    return;
+  }
+
+  const sourcePath = path.join(command.cwd, defaultPdfFile);
+  const destinationPath = path.join(command.cwd, pdfFile);
+
+  await mkdir(path.dirname(destinationPath), { recursive: true });
+  await copyFile(sourcePath, destinationPath);
 }
 
 function buildCompileLog(error: Partial<ExecError>) {
