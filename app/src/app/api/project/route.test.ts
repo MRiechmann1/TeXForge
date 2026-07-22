@@ -147,6 +147,59 @@ describe("project route integration", () => {
     );
   });
 
+  test("updates readable export handling settings in texforge.json", async () => {
+    const workspaceRoot = await createWorkspace({
+      "main.tex": "\\documentclass{article}\n\\begin{document}\nHi\n\\end{document}\n",
+      "texforge.json": JSON.stringify({
+        schemaVersion: 1,
+        projectName: "Export Settings",
+        mainFile: "main.tex",
+        bibliography: { sources: [] },
+        build: {
+          latexmkArgs: ["-pdf", "-interaction=nonstopmode", "-halt-on-error"],
+          pdfFile: "main.pdf",
+          timeoutMs: 30000,
+        },
+      }),
+    });
+
+    setWorkspaceRoot(workspaceRoot);
+    const route = await importRouteModule<ProjectRouteModule>(
+      new URL("./route.ts", import.meta.url)
+    );
+    const response = await route.POST(
+      jsonRequest("POST", "/api/project", {
+        action: "update-project-settings",
+        export: {
+          comments: "preserve",
+          equations: "placeholder",
+          figures: "remove",
+        },
+      })
+    );
+    const body = (await response.json()) as {
+      config: {
+        export: {
+          comments: string;
+          equations: string;
+          figures: string;
+          tables: string;
+        };
+      };
+      ok: boolean;
+    };
+
+    expect(response.status).toBe(200);
+    expect(body.ok).toBe(true);
+    expect(body.config.export.comments).toBe("preserve");
+    expect(body.config.export.equations).toBe("placeholder");
+    expect(body.config.export.figures).toBe("remove");
+    expect(body.config.export.tables).toBe("simplify");
+    await expect(readWorkspaceFile(workspaceRoot, "texforge.json")).resolves.toContain(
+      '"export"'
+    );
+  });
+
   test("reconciles deleted local bibliography sources on refresh", async () => {
     const workspaceRoot = await createWorkspace({
       "main.tex": "\\documentclass{article}\n\\begin{document}\nHi\n\\end{document}\n",

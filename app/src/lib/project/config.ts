@@ -2,6 +2,19 @@ export const TEXFORGE_CONFIG_PATH = "texforge.json";
 export const TEXFORGE_SCHEMA_VERSION = 1;
 
 export type ZoteroLibraryType = "group" | "user";
+export type LatexExportHandlingMode =
+  | "placeholder"
+  | "preserve"
+  | "remove"
+  | "simplify";
+
+export type TexforgeExportConfig = {
+  codeBlocks: LatexExportHandlingMode;
+  comments: LatexExportHandlingMode;
+  equations: LatexExportHandlingMode;
+  figures: LatexExportHandlingMode;
+  tables: LatexExportHandlingMode;
+};
 
 export type TexforgeZoteroConfig = {
   apiKey: string | null;
@@ -21,6 +34,7 @@ export type TexforgeConfig = {
     pdfFile: string;
     timeoutMs: number;
   };
+  export: TexforgeExportConfig;
   mainFile: string;
   projectName: string;
   schemaVersion: number;
@@ -52,6 +66,13 @@ export const DEFAULT_TEXFORGE_CONFIG: TexforgeConfig = {
     latexmkArgs: ["-pdf", "-interaction=nonstopmode", "-halt-on-error"],
     pdfFile: "main.pdf",
     timeoutMs: 30000,
+  },
+  export: {
+    codeBlocks: "preserve",
+    comments: "remove",
+    equations: "simplify",
+    figures: "placeholder",
+    tables: "simplify",
   },
   mainFile: "main.tex",
   projectName: "TeXForge Project",

@@ -4,6 +4,7 @@ import { createContext, useContext } from "react";
 import type { GitRemoteAuthMode } from "@/features/workspace/git-remote-auth";
 
 import type {
+  TexforgeExportConfig,
   TexforgeConfig,
   TexforgeZoteroConfig,
 } from "@/lib/project/config";
@@ -44,6 +45,7 @@ export type CommandPaletteMode = "all" | "citations" | "files";
 export type SettingsSection =
   | "project"
   | "editor"
+  | "export"
   | "preview"
   | "bibliography"
   | "git"
@@ -380,6 +382,7 @@ export type WorkspaceContextValue = {
       title: string;
     }) => Promise<boolean>;
     updateProjectSettings: (input: {
+      export?: Partial<TexforgeExportConfig>;
       mainFile?: string;
       pdfFile?: string;
       projectName?: string;

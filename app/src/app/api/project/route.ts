@@ -12,6 +12,8 @@ import {
   updateProjectZoteroSettings,
 } from "@/lib/server/project-config";
 import type {
+  LatexExportHandlingMode,
+  TexforgeExportConfig,
   TexforgeZoteroConfig,
   ZoteroLibraryType,
 } from "@/lib/project/config";
@@ -50,6 +52,7 @@ export async function POST(req: NextRequest) {
     } else if (action === "update-project-settings") {
       await updateProjectCoreSettings(
         {
+          export: readExportSettings(body.export),
           mainFile: readNullableTrimmedString(body.mainFile) ?? undefined,
           pdfFile: readNullableTrimmedString(body.pdfFile) ?? undefined,
           projectName: readNullableTrimmedString(body.projectName) ?? undefined,
@@ -76,6 +79,56 @@ export async function POST(req: NextRequest) {
   } catch (error) {
     return handleRouteError(error, "Unable to update the project configuration.");
   }
+}
+
+function readExportSettings(value: unknown) {
+  if (typeof value !== "object" || value === null || Array.isArray(value)) {
+    return undefined;
+  }
+
+  const input = value as Record<keyof TexforgeExportConfig, unknown>;
+  const settings: Partial<TexforgeExportConfig> = {};
+
+  for (const key of ["codeBlocks", "comments", "equations", "figures", "tables"] as const) {
+    const mode = readOptionalExportMode(input[key]);
+
+    if (!mode) {
+      continue;
+    }
+
+    switch (key) {
+      case "codeBlocks":
+        settings.codeBlocks = mode;
+        break;
+      case "comments":
+        settings.comments = mode;
+        break;
+      case "equations":
+        settings.equations = mode;
+        break;
+      case "figures":
+        settings.figures = mode;
+        break;
+      case "tables":
+        settings.tables = mode;
+        break;
+    }
+  }
+
+  return settings;
+}
+
+function readOptionalExportMode(value: unknown): LatexExportHandlingMode | undefined {
+  if (
+    value === "placeholder" ||
+    value === "preserve" ||
+    value === "remove" ||
+    value === "simplify"
+  ) {
+    return value;
+  }
+
+  return undefined;
 }
 
 function readZoteroSettings(body: Record<string, unknown>): TexforgeZoteroConfig {

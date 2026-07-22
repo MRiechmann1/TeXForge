@@ -8,6 +8,10 @@ import {
   type SettingsSection,
   useWorkspace,
 } from "@/features/workspace/workspace-core";
+import type {
+  LatexExportHandlingMode,
+  TexforgeExportConfig,
+} from "@/lib/project/config";
 import {
   buildGitRemoteUrl,
   defaultGitRemoteAuthUserName,
@@ -18,6 +22,7 @@ import { PERSISTENCE_RULES } from "@/features/workspace/workspace-persistence";
 const SETTINGS_SECTIONS: Array<{ id: SettingsSection; label: string }> = [
   { id: "project", label: "Project" },
   { id: "editor", label: "Editor" },
+  { id: "export", label: "Export" },
   { id: "preview", label: "Preview" },
   { id: "bibliography", label: "Bibliography" },
   { id: "git", label: "Git" },
@@ -37,6 +42,8 @@ function getSectionDescription(section: SettingsSection) {
       return "Project config, entry file, and workspace-level metadata.";
     case "editor":
       return "Writing assistance and editing behavior that shape daily work.";
+    case "export":
+      return "Readable export cleanup for figures, tables, equations, comments, and code.";
     case "preview":
       return "Compile defaults, PDF target selection, and preview behavior.";
     case "bibliography":
@@ -134,6 +141,23 @@ function ToggleButton({
     </button>
   );
 }
+
+const EXPORT_HANDLING_OPTIONS: Array<{
+  label: string;
+  value: LatexExportHandlingMode;
+}> = [
+  { label: "Placeholder", value: "placeholder" },
+  { label: "Preserve", value: "preserve" },
+  { label: "Remove", value: "remove" },
+  { label: "Simplify", value: "simplify" },
+];
+
+const EXPORT_HANDLING_LABELS: Record<LatexExportHandlingMode, string> = {
+  placeholder: "Placeholder",
+  preserve: "Preserve",
+  remove: "Remove",
+  simplify: "Simplify",
+};
 
 export default function SettingsPanel() {
   const {
@@ -378,6 +402,39 @@ export default function SettingsPanel() {
     setPdfOutputDraft(pdfFile);
   }
 
+  function updateExportHandling(
+    key: keyof TexforgeExportConfig,
+    mode: LatexExportHandlingMode
+  ) {
+    void updateProjectSettings({
+      export: {
+        ...project.config.export,
+        [key]: mode,
+      },
+    });
+  }
+
+  function renderExportHandlingSelect(key: keyof TexforgeExportConfig) {
+    return (
+      <select
+        value={project.config.export[key]}
+        onChange={(event) =>
+          updateExportHandling(
+            key,
+            event.target.value as LatexExportHandlingMode
+          )
+        }
+        className="rounded-lg border border-[var(--tf-border)] bg-[rgba(9,12,18,0.88)] px-2 py-1 text-xs text-[var(--tf-text)] outline-none"
+      >
+        {EXPORT_HANDLING_OPTIONS.map((option) => (
+          <option key={option.value} value={option.value}>
+            {option.label}
+          </option>
+        ))}
+      </select>
+    );
+  }
+
   async function runSettingsRefresh<T>(
     target: SettingsRefreshTarget,
     action: () => Promise<T>
@@ -521,6 +578,38 @@ export default function SettingsPanel() {
           />
           <SettingsRow label="Open tabs" value="Remembered for this session" />
           <SettingsRow label="Review anchors" value="Tracked while editing" />
+        </>
+      );
+    }
+
+    if (settingsSection === "export") {
+      return (
+        <>
+          <SettingsRow
+            action={renderExportHandlingSelect("figures")}
+            label="Figures"
+            value={EXPORT_HANDLING_LABELS[project.config.export.figures]}
+          />
+          <SettingsRow
+            action={renderExportHandlingSelect("tables")}
+            label="Tables"
+            value={EXPORT_HANDLING_LABELS[project.config.export.tables]}
+          />
+          <SettingsRow
+            action={renderExportHandlingSelect("equations")}
+            label="Equations"
+            value={EXPORT_HANDLING_LABELS[project.config.export.equations]}
+          />
+          <SettingsRow
+            action={renderExportHandlingSelect("comments")}
+            label="Comments"
+            value={EXPORT_HANDLING_LABELS[project.config.export.comments]}
+          />
+          <SettingsRow
+            action={renderExportHandlingSelect("codeBlocks")}
+            label="Code blocks"
+            value={EXPORT_HANDLING_LABELS[project.config.export.codeBlocks]}
+          />
         </>
       );
     }

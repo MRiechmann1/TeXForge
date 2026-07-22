@@ -12,6 +12,7 @@ import {
 import {
   derivePdfPathForTarget,
   type ProjectConfigResponse,
+  type TexforgeConfig,
   type TexforgeZoteroConfig,
 } from "@/lib/project/config";
 import type {
@@ -1916,6 +1917,7 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
   }
 
   async function updateProjectSettings(input: {
+    export?: Partial<TexforgeConfig["export"]>;
     mainFile?: string;
     pdfFile?: string;
     projectName?: string;
@@ -1926,6 +1928,7 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
           action: "update-project-settings",
+          export: input.export,
           mainFile: input.mainFile,
           pdfFile: input.pdfFile,
           projectName: input.projectName,

@@ -2,7 +2,12 @@ import { readFile } from "fs/promises";
 import { NextRequest, NextResponse } from "next/server";
 
 import { handleRouteError, mapFsError, RouteError } from "@/lib/server/api";
-import { createDownloadName, createWorkspaceZip } from "@/lib/server/export";
+import {
+  createDownloadName,
+  createProjectLlmBundle,
+  createProjectReadableExport,
+  createWorkspaceZip,
+} from "@/lib/server/export";
 import { derivePdfPathForTarget } from "@/lib/project/config";
 import { loadProjectConfig } from "@/lib/server/project-config";
 import {
@@ -37,6 +42,48 @@ export async function GET(req: NextRequest) {
           "Cache-Control": "no-store",
           "Content-Disposition": `attachment; filename="${createDownloadName(projectLabel, "pdf")}"`,
           "Content-Type": "application/pdf",
+        },
+      });
+    }
+
+    if (mode === "markdown" || mode === "text") {
+      const content = await createProjectReadableExport({
+        exportConfig: project.config.export,
+        format: mode === "markdown" ? "markdown" : "plain",
+        mainFile: project.config.mainFile,
+        projectLabel,
+        workspaceRoot,
+      });
+      const extension = mode === "markdown" ? "md" : "txt";
+
+      return new NextResponse(content, {
+        headers: {
+          "Cache-Control": "no-store",
+          "Content-Disposition": `attachment; filename="${createDownloadName(projectLabel, extension)}"`,
+          "Content-Type":
+            mode === "markdown"
+              ? "text/markdown; charset=utf-8"
+              : "text/plain; charset=utf-8",
+        },
+      });
+    }
+
+    if (mode === "llm-bundle") {
+      const includeRawSource =
+        req.nextUrl.searchParams.get("includeRawSource") === "true";
+      const bundle = await createProjectLlmBundle({
+        exportConfig: project.config.export,
+        includeRawSource,
+        mainFile: project.config.mainFile,
+        projectLabel,
+        workspaceRoot,
+      });
+
+      return new NextResponse(bundle, {
+        headers: {
+          "Cache-Control": "no-store",
+          "Content-Disposition": `attachment; filename="${createDownloadName(`${projectLabel}-llm`, "zip")}"`,
+          "Content-Type": "application/zip",
         },
       });
     }

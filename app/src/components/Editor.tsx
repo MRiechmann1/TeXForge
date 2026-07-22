@@ -6,6 +6,13 @@ import type * as MonacoNamespace from "monaco-editor";
 
 import type { ReviewThreadRange } from "@/features/workspace/workspace-core";
 import { useWorkspace } from "@/features/workspace/WorkspaceProvider";
+import {
+  createExportFileName,
+  createLlmExportFileName,
+  createLlmLatexExport,
+  createReadableLatexExport,
+  type LatexExportFormat,
+} from "@/lib/latex-export";
 import type {
   BibliographyEntry,
   CompileDiagnostic,
@@ -614,6 +621,7 @@ export default function Editor() {
     isSaving,
     lastSavedLabel,
     openFiles,
+    project,
     reviewThreads,
     wordSuggestionsEnabled,
     zotero,
@@ -633,9 +641,12 @@ export default function Editor() {
   const editorRef = useRef<MonacoEditorInstance | null>(null);
   const completionProviderDisposableRef = useRef<{ dispose: () => void } | null>(null);
   const applyingExternalContentRef = useRef(false);
+  const exportMenuRef = useRef<HTMLDivElement | null>(null);
   const reviewDecorationsRef = useRef<string[]>([]);
   const [monaco, setMonaco] = useState<MonacoInstance | null>(null);
   const [cursorPosition, setCursorPosition] = useState({ column: 1, line: 1 });
+  const [exportStatus, setExportStatus] = useState<string | null>(null);
+  const [isExportMenuOpen, setIsExportMenuOpen] = useState(false);
   const [workspaceAssistIndex, setWorkspaceAssistIndex] = useState<WorkspaceAssistIndex>({
     labels: [],
   });
@@ -753,6 +764,24 @@ export default function Editor() {
   useEffect(() => {
     zoteroItemsRef.current = zotero.items;
   }, [zotero.items]);
+
+  useEffect(() => {
+    if (!isExportMenuOpen) {
+      return;
+    }
+
+    const handlePointerDown = (event: MouseEvent) => {
+      if (!exportMenuRef.current?.contains(event.target as Node)) {
+        setIsExportMenuOpen(false);
+      }
+    };
+
+    document.addEventListener("mousedown", handlePointerDown);
+
+    return () => {
+      document.removeEventListener("mousedown", handlePointerDown);
+    };
+  }, [isExportMenuOpen]);
 
   useEffect(() => {
     workspaceLabelsRef.current = workspaceAssistIndex.labels;
@@ -1297,6 +1326,105 @@ export default function Editor() {
     setWordSuggestionsEnabled(!wordSuggestionsEnabled);
   }
 
+  function readExport(format: LatexExportFormat) {
+    return createReadableLatexExport(content, format, {
+      exportConfig: project.config.export,
+    });
+  }
+
+  function readLlmExport() {
+    return createLlmLatexExport(content, {
+      exportConfig: project.config.export,
+      filePath: activeFile,
+      projectName: project.config.projectName,
+    });
+  }
+
+  function showExportStatus(message: string) {
+    setExportStatus(message);
+    window.setTimeout(() => {
+      setExportStatus((currentValue) => (currentValue === message ? null : currentValue));
+    }, 2400);
+  }
+
+  async function copyActiveFileExport(format: LatexExportFormat) {
+    if (!activeFile) {
+      return;
+    }
+
+    const exportedContent = readExport(format);
+
+    try {
+      await navigator.clipboard.writeText(exportedContent);
+      setIsExportMenuOpen(false);
+      showExportStatus(format === "markdown" ? "Copied Markdown" : "Copied plain text");
+    } catch {
+      setIsExportMenuOpen(false);
+      showExportStatus("Clipboard unavailable");
+    }
+  }
+
+  async function copyActiveFileLlmExport() {
+    if (!activeFile) {
+      return;
+    }
+
+    const exportedContent = readLlmExport();
+
+    try {
+      await navigator.clipboard.writeText(exportedContent);
+      setIsExportMenuOpen(false);
+      showExportStatus("Copied LLM export");
+    } catch {
+      setIsExportMenuOpen(false);
+      showExportStatus("Clipboard unavailable");
+    }
+  }
+
+  function downloadActiveFileExport(format: LatexExportFormat) {
+    if (!activeFile) {
+      return;
+    }
+
+    const exportedContent = readExport(format);
+    const blob = new Blob([exportedContent], {
+      type: format === "markdown" ? "text/markdown;charset=utf-8" : "text/plain;charset=utf-8",
+    });
+    const url = window.URL.createObjectURL(blob);
+    const anchor = document.createElement("a");
+
+    anchor.href = url;
+    anchor.download = createExportFileName(activeFile, format);
+    document.body.append(anchor);
+    anchor.click();
+    anchor.remove();
+    window.URL.revokeObjectURL(url);
+    setIsExportMenuOpen(false);
+    showExportStatus(format === "markdown" ? "Downloaded Markdown" : "Downloaded plain text");
+  }
+
+  function downloadActiveFileLlmExport() {
+    if (!activeFile) {
+      return;
+    }
+
+    const exportedContent = readLlmExport();
+    const blob = new Blob([exportedContent], {
+      type: "text/markdown;charset=utf-8",
+    });
+    const url = window.URL.createObjectURL(blob);
+    const anchor = document.createElement("a");
+
+    anchor.href = url;
+    anchor.download = createLlmExportFileName(activeFile);
+    document.body.append(anchor);
+    anchor.click();
+    anchor.remove();
+    window.URL.revokeObjectURL(url);
+    setIsExportMenuOpen(false);
+    showExportStatus("Downloaded LLM export");
+  }
+
   async function addReviewNoteAtCursor() {
     if (!activeFile) {
       return;
@@ -1382,6 +1510,63 @@ export default function Editor() {
             >
               Note
             </button>
+            <div className="relative" ref={exportMenuRef}>
+              <button
+                type="button"
+                onClick={() => setIsExportMenuOpen((currentValue) => !currentValue)}
+                disabled={!hasActiveFile || isLoading}
+                className="rounded-lg border border-[var(--tf-border)] bg-white/[0.03] px-2 py-1 text-[10px] font-medium text-[var(--tf-text)] transition hover:border-[var(--tf-border-strong)] hover:bg-white/[0.06] disabled:cursor-default disabled:opacity-60"
+              >
+                Export
+              </button>
+
+              {isExportMenuOpen ? (
+                <div className="absolute right-0 top-7 z-20 w-44 rounded-[14px] border border-[var(--tf-border)] bg-[rgba(17,21,28,0.98)] p-1.5 shadow-[0_20px_45px_rgba(0,0,0,0.35)] backdrop-blur">
+                  <button
+                    type="button"
+                    onClick={() => void copyActiveFileExport("markdown")}
+                    className="w-full rounded-[10px] px-2.5 py-2 text-left text-[11px] text-[var(--tf-text)] transition hover:bg-white/[0.05]"
+                  >
+                    Copy as Markdown
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => void copyActiveFileExport("plain")}
+                    className="w-full rounded-[10px] px-2.5 py-2 text-left text-[11px] text-[var(--tf-text)] transition hover:bg-white/[0.05]"
+                  >
+                    Copy as plain text
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => void copyActiveFileLlmExport()}
+                    className="w-full rounded-[10px] px-2.5 py-2 text-left text-[11px] text-[var(--tf-text)] transition hover:bg-white/[0.05]"
+                  >
+                    Copy LLM export
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => downloadActiveFileExport("markdown")}
+                    className="w-full rounded-[10px] px-2.5 py-2 text-left text-[11px] text-[var(--tf-text)] transition hover:bg-white/[0.05]"
+                  >
+                    Download Markdown
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => downloadActiveFileExport("plain")}
+                    className="w-full rounded-[10px] px-2.5 py-2 text-left text-[11px] text-[var(--tf-text)] transition hover:bg-white/[0.05]"
+                  >
+                    Download plain text
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => downloadActiveFileLlmExport()}
+                    className="w-full rounded-[10px] px-2.5 py-2 text-left text-[11px] text-[var(--tf-text)] transition hover:bg-white/[0.05]"
+                  >
+                    Download LLM export
+                  </button>
+                </div>
+              ) : null}
+            </div>
             <button
               type="button"
               onClick={() =>
@@ -1417,6 +1602,7 @@ export default function Editor() {
             {activeFileWarningCount} warning{activeFileWarningCount === 1 ? "" : "s"}
           </span>
           <span className="truncate">Last saved {lastSavedLabel}</span>
+          {exportStatus ? <span className="text-[#b7d6ff]">{exportStatus}</span> : null}
         </div>
       </div>
 

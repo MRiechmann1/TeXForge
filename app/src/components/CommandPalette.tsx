@@ -12,6 +12,10 @@ import {
   useWorkspace,
   type CommandPaletteMode,
 } from "@/features/workspace/WorkspaceProvider";
+import {
+  createLlmLatexExport,
+  createReadableLatexExport,
+} from "@/lib/latex-export";
 import type {
   BibliographyEntry,
   WorkspaceSearchMatch,
@@ -272,12 +276,34 @@ function createWorkspaceMeta(workspace: WorkspaceProject) {
   return metadata.join(" • ");
 }
 
+async function copyTextToClipboard(value: string) {
+  if (typeof navigator === "undefined" || !navigator.clipboard) {
+    return;
+  }
+
+  await navigator.clipboard.writeText(value);
+}
+
+function downloadBrowserAsset(url: string) {
+  if (typeof document === "undefined") {
+    return;
+  }
+
+  const link = document.createElement("a");
+  link.href = url;
+  link.rel = "noopener";
+  document.body.appendChild(link);
+  link.click();
+  link.remove();
+}
+
 function PaletteDialog({ mode }: { mode: CommandPaletteMode }) {
   const {
     activeFile,
     autoCompileEnabled,
     bibliography,
     compileTarget,
+    content,
     git,
     openFiles,
     project,
@@ -602,12 +628,98 @@ function PaletteDialog({ mode }: { mode: CommandPaletteMode }) {
       }),
     ];
 
+    const exportCommands = [
+      createPaletteItem({
+        action: () => {
+          if (!activeFile) {
+            return;
+          }
+
+          void copyTextToClipboard(
+            createReadableLatexExport(content, "markdown", {
+              exportConfig: project.config.export,
+            })
+          );
+        },
+        id: "command-export-copy-markdown",
+        label: "Copy as Markdown",
+        meta: activeFile || "No active file",
+        priority: 62,
+        searchText: "export copy markdown active file llm handoff",
+        section: "Export",
+        shortcut: "Copy",
+      }),
+      createPaletteItem({
+        action: () => {
+          if (!activeFile) {
+            return;
+          }
+
+          void copyTextToClipboard(
+            createReadableLatexExport(content, "plain", {
+              exportConfig: project.config.export,
+            })
+          );
+        },
+        id: "command-export-copy-plain",
+        label: "Copy as plain text",
+        meta: activeFile || "No active file",
+        priority: 61,
+        searchText: "export copy plain text active file llm handoff",
+        section: "Export",
+        shortcut: "Copy",
+      }),
+      createPaletteItem({
+        action: () => {
+          if (!activeFile) {
+            return;
+          }
+
+          void copyTextToClipboard(
+            createLlmLatexExport(content, {
+              exportConfig: project.config.export,
+              filePath: activeFile,
+              projectName: project.config.projectName,
+            })
+          );
+        },
+        id: "command-export-copy-llm-file",
+        label: "Copy LLM export",
+        meta: activeFile || "No active file",
+        priority: 60,
+        searchText: "export copy llm prompt handoff active file markdown",
+        section: "Export",
+        shortcut: "LLM",
+      }),
+      createPaletteItem({
+        action: () => downloadBrowserAsset("/api/export?mode=llm-bundle"),
+        id: "command-export-llm-bundle",
+        label: "Export LLM bundle",
+        meta: `${project.config.projectName} project bundle`,
+        priority: 59,
+        searchText: "export llm bundle project overview content citations handoff zip",
+        section: "Export",
+        shortcut: "ZIP",
+      }),
+      createPaletteItem({
+        action: () =>
+          downloadBrowserAsset("/api/export?mode=llm-bundle&includeRawSource=true"),
+        id: "command-export-llm-source-bundle",
+        label: "Export LLM bundle with source",
+        meta: "Includes raw-source appendix",
+        priority: 57,
+        searchText: "export llm bundle raw source appendix project zip",
+        section: "Export",
+        shortcut: "Source",
+      }),
+    ];
+
     const settingsCommands = [
       createPaletteItem({
         action: () => openSettings(),
         id: "command-open-settings",
         label: "Open Settings",
-        meta: "Project, editor, preview, bibliography, Git, and review settings",
+        meta: "Project, editor, export, preview, bibliography, Git, and review settings",
         priority: 74,
         searchText: "preferences configuration options setup",
         section: "Settings",
@@ -654,6 +766,16 @@ function PaletteDialog({ mode }: { mode: CommandPaletteMode }) {
         searchText: "settings editor preferences autocomplete suggestions writing word",
         section: "Settings",
         shortcut: "Editor",
+      }),
+      createPaletteItem({
+        action: () => openSettings("export"),
+        id: "command-settings-export",
+        label: "Open export settings",
+        meta: "Figures, tables, equations, comments, and code blocks",
+        priority: 52,
+        searchText: "settings export markdown plain text llm handoff figures tables equations comments code",
+        section: "Settings",
+        shortcut: "Export",
       }),
       createPaletteItem({
         action: () => openSettings("project"),
@@ -834,6 +956,7 @@ function PaletteDialog({ mode }: { mode: CommandPaletteMode }) {
       createCommandGroup("editor", "Editor", editorCommands),
       createCommandGroup("compile", "Compile", compileCommands),
       createCommandGroup("workspace", "Workspace", workspaceCommands),
+      createCommandGroup("export", "Export", exportCommands),
       createCommandGroup("settings", "Settings", settingsCommands),
       createCommandGroup("bibliography", "Bibliography", bibliographyCommands),
       createCommandGroup("git", "Git", gitCommands),
@@ -848,6 +971,7 @@ function PaletteDialog({ mode }: { mode: CommandPaletteMode }) {
     compileProject,
     compileTarget,
     commitGitChanges,
+    content,
     createDirectory,
     createFile,
     createWorkspaceProject,

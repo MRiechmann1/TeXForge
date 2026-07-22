@@ -6,7 +6,9 @@ import {
   DEFAULT_TEXFORGE_CONFIG,
   TEXFORGE_CONFIG_PATH,
   TEXFORGE_SCHEMA_VERSION,
+  type LatexExportHandlingMode,
   type ProjectConfigResponse,
+  type TexforgeExportConfig,
   type TexforgeConfig,
   type TexforgeZoteroConfig,
   type ZoteroLibraryType,
@@ -23,6 +25,7 @@ type PartialConfig = {
     pdfFile?: unknown;
     timeoutMs?: unknown;
   };
+  export?: unknown;
   mainFile?: unknown;
   projectName?: unknown;
   schemaVersion?: unknown;
@@ -147,6 +150,7 @@ export async function updateProjectZoteroSettings(
 
 export async function updateProjectCoreSettings(
   settings: {
+    export?: Partial<TexforgeExportConfig>;
     mainFile?: string;
     pdfFile?: string;
     projectName?: string;
@@ -178,6 +182,12 @@ export async function updateProjectCoreSettings(
       ...project.config.build,
       pdfFile: nextPdfFile,
     },
+    export: settings.export
+      ? {
+          ...project.config.export,
+          ...settings.export,
+        }
+      : project.config.export,
     mainFile: nextMainFile,
     projectName: nextProjectName,
   };
@@ -237,6 +247,7 @@ function parseProjectConfig(rawConfig: string): TexforgeConfig {
     "bibliography"
   );
   const buildObject = ensureOptionalRecord(partialConfig.build, "build");
+  const exportObject = ensureOptionalRecord(partialConfig.export, "export");
 
   const bibliographySources = readOptionalStringArray(
     bibliographyObject?.sources,
@@ -286,6 +297,7 @@ function parseProjectConfig(rawConfig: string): TexforgeConfig {
       derivePdfPath(mainFile),
     "build.pdfFile"
   );
+  const exportConfig = readExportConfig(exportObject);
 
   if (!mainFile.endsWith(".tex")) {
     throw new RouteError("mainFile must point to a .tex file.", {
@@ -331,9 +343,47 @@ function parseProjectConfig(rawConfig: string): TexforgeConfig {
       pdfFile,
       timeoutMs,
     },
+    export: exportConfig,
     mainFile,
     projectName,
     schemaVersion: TEXFORGE_SCHEMA_VERSION,
+  };
+}
+
+function readExportConfig(
+  exportObject: Record<string, unknown> | undefined
+): TexforgeExportConfig {
+  return {
+    codeBlocks:
+      readOptionalLiteral<LatexExportHandlingMode>(
+        exportObject?.codeBlocks,
+        "export.codeBlocks",
+        ["placeholder", "preserve", "remove", "simplify"]
+      ) ?? DEFAULT_TEXFORGE_CONFIG.export.codeBlocks,
+    comments:
+      readOptionalLiteral<LatexExportHandlingMode>(
+        exportObject?.comments,
+        "export.comments",
+        ["placeholder", "preserve", "remove", "simplify"]
+      ) ?? DEFAULT_TEXFORGE_CONFIG.export.comments,
+    equations:
+      readOptionalLiteral<LatexExportHandlingMode>(
+        exportObject?.equations,
+        "export.equations",
+        ["placeholder", "preserve", "remove", "simplify"]
+      ) ?? DEFAULT_TEXFORGE_CONFIG.export.equations,
+    figures:
+      readOptionalLiteral<LatexExportHandlingMode>(
+        exportObject?.figures,
+        "export.figures",
+        ["placeholder", "preserve", "remove", "simplify"]
+      ) ?? DEFAULT_TEXFORGE_CONFIG.export.figures,
+    tables:
+      readOptionalLiteral<LatexExportHandlingMode>(
+        exportObject?.tables,
+        "export.tables",
+        ["placeholder", "preserve", "remove", "simplify"]
+      ) ?? DEFAULT_TEXFORGE_CONFIG.export.tables,
   };
 }
 

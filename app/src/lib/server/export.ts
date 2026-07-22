@@ -2,6 +2,12 @@ import { readFile } from "fs/promises";
 import path from "path";
 
 import { GENERATED_EXTENSIONS } from "@/features/workspace/workspace-defaults";
+import {
+  createLlmLatexExport,
+  createReadableLatexExport,
+  type LatexExportFormat,
+} from "@/lib/latex-export";
+import type { TexforgeExportConfig } from "@/lib/project/config";
 import { listWorkspaceEntries, resolveWorkspacePath } from "@/lib/server/workspace";
 import type { WorkspaceFile } from "@/lib/workspace/types";
 
@@ -150,6 +156,342 @@ export async function createWorkspaceZip(options: {
   return createZipArchive(zipFiles);
 }
 
-export function createDownloadName(projectLabel: string, extension: "pdf" | "zip") {
+export async function createProjectReadableExport(options: {
+  exportConfig?: TexforgeExportConfig;
+  format: LatexExportFormat;
+  mainFile: string;
+  projectLabel: string;
+  workspaceRoot: string;
+}) {
+  const expandedSource = await expandProjectLatexSource({
+    filePath: options.mainFile,
+    stack: [],
+    workspaceRoot: options.workspaceRoot,
+  });
+  const exportedContent = createReadableLatexExport(
+    expandedSource,
+    options.format,
+    { exportConfig: options.exportConfig }
+  );
+
+  if (options.format === "plain") {
+    return exportedContent;
+  }
+
+  return `<!-- Exported from ${options.projectLabel} -->\n\n${exportedContent}`;
+}
+
+export async function createProjectLlmBundle(options: {
+  exportConfig?: TexforgeExportConfig;
+  includeRawSource: boolean;
+  mainFile: string;
+  projectLabel: string;
+  workspaceRoot: string;
+}) {
+  const sources = await collectProjectLatexSources({
+    filePath: options.mainFile,
+    stack: [],
+    workspaceRoot: options.workspaceRoot,
+  });
+  const expandedContentSource = await expandProjectLatexSource({
+    filePath: options.mainFile,
+    stack: [],
+    workspaceRoot: options.workspaceRoot,
+  });
+  const combinedRawSource = sources
+    .map((source) => `% TeXForge source: ${source.path}\n${source.content}`)
+    .join("\n\n");
+  const cleanedContent = createLlmLatexExport(expandedContentSource, {
+    exportConfig: options.exportConfig,
+    filePath: options.mainFile,
+    includeMetadata: false,
+    projectName: options.projectLabel,
+  });
+  const zipRoot = `${sanitizeDownloadName(options.projectLabel)}-llm`;
+  const files = [
+    {
+      content: Buffer.from(
+        createProjectLlmOverview({
+          mainFile: options.mainFile,
+          projectLabel: options.projectLabel,
+          sources,
+        }),
+        "utf8"
+      ),
+      path: path.posix.join(zipRoot, "overview.md"),
+    },
+    {
+      content: Buffer.from(cleanedContent, "utf8"),
+      path: path.posix.join(zipRoot, "content.md"),
+    },
+    {
+      content: Buffer.from(createCitationAppendix(combinedRawSource), "utf8"),
+      path: path.posix.join(zipRoot, "citation-appendix.md"),
+    },
+  ];
+
+  if (options.includeRawSource) {
+    files.push({
+      content: Buffer.from(createRawSourceAppendix(sources), "utf8"),
+      path: path.posix.join(zipRoot, "raw-source-appendix.md"),
+    });
+  }
+
+  return createZipArchive(files);
+}
+
+async function collectProjectLatexSources(options: {
+  filePath: string;
+  stack: string[];
+  workspaceRoot: string;
+}): Promise<Array<{ content: string; path: string }>> {
+  const normalizedFilePath = normalizeProjectTexPath(options.filePath, "");
+
+  if (options.stack.includes(normalizedFilePath)) {
+    return [];
+  }
+
+  const { resolvedPath } = resolveWorkspacePath(normalizedFilePath, {
+    workspaceRoot: options.workspaceRoot,
+  });
+  const rawContent = await readFile(resolvedPath, "utf8");
+  const nextStack = [...options.stack, normalizedFilePath];
+  const sources = [{ content: rawContent, path: normalizedFilePath }];
+
+  for (const line of rawContent.split(/\r?\n/)) {
+    const include = readLatexInclude(line);
+
+    if (!include) {
+      continue;
+    }
+
+    const includedFilePath = normalizeProjectTexPath(
+      include,
+      path.posix.dirname(normalizedFilePath)
+    );
+
+    try {
+      sources.push(
+        ...(await collectProjectLatexSources({
+          filePath: includedFilePath,
+          stack: nextStack,
+          workspaceRoot: options.workspaceRoot,
+        }))
+      );
+    } catch {
+      sources.push({
+        content: `% Missing include: ${includedFilePath}`,
+        path: includedFilePath,
+      });
+    }
+  }
+
+  return sources;
+}
+
+function createProjectLlmOverview(options: {
+  mainFile: string;
+  projectLabel: string;
+  sources: Array<{ content: string; path: string }>;
+}) {
+  const headings = readProjectHeadings(options.sources);
+  const lines = [
+    "# LLM Project Export",
+    "",
+    `Project: ${options.projectLabel}`,
+    `Main file: ${options.mainFile}`,
+    `Files in reading order: ${options.sources.length}`,
+    "",
+    "## Reading Order",
+    ...options.sources.map((source, index) => `${index + 1}. ${source.path}`),
+  ];
+
+  if (headings.length > 0) {
+    lines.push(
+      "",
+      "## Document Structure",
+      ...headings.map((heading) => {
+        const indent = "  ".repeat(Math.max(0, heading.depth - 1));
+        return `${indent}- ${heading.title} (${heading.path})`;
+      })
+    );
+  }
+
+  return `${lines.join("\n").trim()}\n`;
+}
+
+function readProjectHeadings(sources: Array<{ content: string; path: string }>) {
+  const headings: Array<{ depth: number; path: string; title: string }> = [];
+  const depths: Record<string, number> = {
+    chapter: 1,
+    paragraph: 5,
+    part: 1,
+    section: 2,
+    subparagraph: 6,
+    subsection: 3,
+    subsubsection: 4,
+  };
+  const pattern =
+    /\\(part|chapter|section|subsection|subsubsection|paragraph|subparagraph)\*?\{([^{}]*)\}/g;
+
+  for (const source of sources) {
+    let match: RegExpExecArray | null;
+    pattern.lastIndex = 0;
+
+    while ((match = pattern.exec(source.content)) !== null) {
+      headings.push({
+        depth: depths[match[1]] ?? 1,
+        path: source.path,
+        title: match[2].trim(),
+      });
+    }
+  }
+
+  return headings;
+}
+
+function createCitationAppendix(source: string) {
+  const citations = readCommandKeys(
+    source,
+    /\\[A-Za-z]*[cC]ite[A-Za-z]*\*?(?:\[[^\]]*\]){0,2}\{([^{}]*)\}/g
+  );
+  const labels = readCommandKeys(source, /\\label\{([^{}]*)\}/g);
+  const bibliographySources = [
+    ...readCommandKeys(source, /\\addbibresource(?:\[[^\]]*\])?\{([^{}]*)\}/g),
+    ...readCommandKeys(source, /\\bibliography\{([^{}]*)\}/g),
+  ];
+  const lines = ["# Citation Appendix"];
+
+  lines.push("", "## Citation Keys");
+  lines.push(citations.length > 0 ? citations.join(", ") : "None detected.");
+  lines.push("", "## Labels");
+  lines.push(labels.length > 0 ? labels.join(", ") : "None detected.");
+  lines.push("", "## Bibliography Sources");
+  lines.push(
+    bibliographySources.length > 0
+      ? [...new Set(bibliographySources)].join(", ")
+      : "None detected."
+  );
+
+  return `${lines.join("\n").trim()}\n`;
+}
+
+function createRawSourceAppendix(
+  sources: Array<{ content: string; path: string }>
+) {
+  const lines = ["# Raw Source Appendix"];
+
+  for (const source of sources) {
+    lines.push("", `## ${source.path}`, "", "```tex", source.content.trim(), "```");
+  }
+
+  return `${lines.join("\n").trim()}\n`;
+}
+
+function readCommandKeys(source: string, pattern: RegExp) {
+  const keys = new Set<string>();
+  let match: RegExpExecArray | null;
+
+  pattern.lastIndex = 0;
+  while ((match = pattern.exec(source)) !== null) {
+    for (const key of match[1].split(",")) {
+      const trimmedKey = key.trim();
+
+      if (trimmedKey) {
+        keys.add(trimmedKey);
+      }
+    }
+  }
+
+  return [...keys].sort((left, right) => left.localeCompare(right));
+}
+
+async function expandProjectLatexSource(options: {
+  filePath: string;
+  stack: string[];
+  workspaceRoot: string;
+}): Promise<string> {
+  const normalizedFilePath = normalizeProjectTexPath(options.filePath, "");
+
+  if (options.stack.includes(normalizedFilePath)) {
+    return "";
+  }
+
+  const { resolvedPath } = resolveWorkspacePath(normalizedFilePath, {
+    workspaceRoot: options.workspaceRoot,
+  });
+  const rawContent = await readFile(resolvedPath, "utf8");
+  const nextStack = [...options.stack, normalizedFilePath];
+  const expandedLines = await Promise.all(
+    rawContent.split(/\r?\n/).map(async (line) => {
+      const include = readLatexInclude(line);
+
+      if (!include) {
+        return line;
+      }
+
+      const includedFilePath = normalizeProjectTexPath(
+        include,
+        path.posix.dirname(normalizedFilePath)
+      );
+
+      try {
+        const includedContent = await expandProjectLatexSource({
+          filePath: includedFilePath,
+          stack: nextStack,
+          workspaceRoot: options.workspaceRoot,
+        });
+
+        return `\n${includedContent}\n`;
+      } catch {
+        return `[missing include: ${includedFilePath}]`;
+      }
+    })
+  );
+
+  return expandedLines.join("\n");
+}
+
+function readLatexInclude(line: string) {
+  const uncommentedLine = stripLatexLineComment(line);
+  const match = uncommentedLine.match(/\\(?:input|include)\{([^{}]+)\}/);
+
+  return match?.[1]?.trim() ?? null;
+}
+
+function stripLatexLineComment(line: string) {
+  let escaped = false;
+
+  for (let index = 0; index < line.length; index += 1) {
+    const character = line[index];
+
+    if (character === "\\" && !escaped) {
+      escaped = true;
+      continue;
+    }
+
+    if (character === "%" && !escaped) {
+      return line.slice(0, index);
+    }
+
+    escaped = false;
+  }
+
+  return line;
+}
+
+function normalizeProjectTexPath(inputPath: string, parentDirectory: string) {
+  const withExtension = /\.tex$/i.test(inputPath) ? inputPath : `${inputPath}.tex`;
+  const joinedPath = parentDirectory && parentDirectory !== "."
+    ? path.posix.join(parentDirectory, withExtension)
+    : withExtension;
+
+  return path.posix.normalize(joinedPath).replace(/^\/+/, "");
+}
+
+export function createDownloadName(
+  projectLabel: string,
+  extension: "md" | "pdf" | "txt" | "zip"
+) {
   return `${sanitizeDownloadName(projectLabel)}.${extension}`;
 }

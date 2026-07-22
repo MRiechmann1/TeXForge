@@ -208,7 +208,7 @@ Steps:
 1. Add plain-text and Markdown export for the active file so users can quickly copy or download content without LaTeX control syntax getting in the way.
 2. Add project-level Markdown and plain-text export that combines included files in reading order and preserves section structure where possible.
 3. Normalize citations, references, and labels into readable inline placeholders so exported content remains understandable outside the LaTeX toolchain.
-4. Add configurable handling for figures, tables, equations, and code blocks, such as preserving them, replacing them with placeholders, or emitting simplified textual summaries.
+4. Add configurable handling for figures, tables, equations, comments, and code blocks, such as preserving them, replacing them with placeholders, or emitting simplified textual summaries.
 5. Add an `LLM export` mode for a single file with cleaner formatting, prompt-friendly whitespace, and optional metadata blocks such as title, abstract, and bibliography summary.
 6. Add an `LLM export` mode for the whole project that produces a structured bundle, for example overview, chapter order, cleaned content, citation appendix, and optional raw-source appendix.
 7. Add quick actions such as `Copy as Markdown`, `Copy as plain text`, and `Export LLM bundle` in the editor, project tools, and command palette.
