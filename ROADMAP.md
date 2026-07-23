@@ -236,6 +236,7 @@ If you want the fastest path from "better-looking demo" to "credible alpha", bui
 3. PDF.js-based preview
 4. Git status and commit flow
 5. Bibliography search and citation insertion
+6. support image and pdf preview in files
 
 ## Far future plans
 
@@ -247,4 +248,5 @@ If you want the fastest path from "better-looking demo" to "credible alpha", bui
 
 ## Errors
 
+1. Console needs to be resized bigger
 
