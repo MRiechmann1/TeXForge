@@ -206,6 +206,7 @@ export type GitBranch = {
 };
 
 export type GitCommit = {
+  authoredAt: string | null;
   authorName: string;
   hash: string;
   relativeDate: string;
@@ -238,4 +239,16 @@ export type GitFileDiff = {
   previousPath: string | null;
   rawDiff: string;
   scope: GitDiffScope;
+};
+
+export type GitComparisonTarget = "current" | "commit";
+
+export type GitComparison = {
+  baseReference: string;
+  changes: GitFileChange[];
+  isBinary: boolean;
+  path: string | null;
+  rawDiff: string;
+  targetReference: string;
+  targetType: GitComparisonTarget;
 };

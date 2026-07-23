@@ -219,6 +219,384 @@ describe("git route integration", () => {
     );
   });
 
+  test("opens a read-only commit snapshot without reading live workspace changes", async () => {
+    const workspaceRoot = await createWorkspace({
+      "main.tex": "Committed main\n",
+      "sections/intro.tex": "Committed intro\n",
+    });
+
+    execFileSync("git", ["init"], {
+      cwd: workspaceRoot,
+      stdio: "ignore",
+      windowsHide: true,
+    });
+    execFileSync("git", ["config", "user.name", "Test User"], {
+      cwd: workspaceRoot,
+      stdio: "ignore",
+      windowsHide: true,
+    });
+    execFileSync("git", ["config", "user.email", "test@example.com"], {
+      cwd: workspaceRoot,
+      stdio: "ignore",
+      windowsHide: true,
+    });
+    execFileSync("git", ["add", "main.tex", "sections/intro.tex"], {
+      cwd: workspaceRoot,
+      stdio: "ignore",
+      windowsHide: true,
+    });
+    execFileSync("git", ["commit", "-m", "Snapshot base"], {
+      cwd: workspaceRoot,
+      stdio: "ignore",
+      windowsHide: true,
+    });
+    const commitHash = execFileSync("git", ["rev-parse", "HEAD"], {
+      cwd: workspaceRoot,
+      encoding: "utf8",
+      windowsHide: true,
+    }).trim();
+
+    await writeFile(`${workspaceRoot}/main.tex`, "Live workspace change\n", "utf8");
+
+    setWorkspaceRoot(workspaceRoot);
+    const route = await importRouteModule<GitRouteModule>(
+      new URL("./route.ts", import.meta.url)
+    );
+
+    const response = await route.GET(
+      getRequest(
+        `/api/git?mode=snapshot&reference=${commitHash}&path=sections%2Fintro.tex`
+      )
+    );
+    const body = (await response.json()) as {
+      ok: boolean;
+      snapshot: {
+        content: string;
+        entries: Array<{ kind: string; path: string }>;
+        path: string;
+        reference: string;
+      };
+    };
+
+    expect(response.status).toBe(200);
+    expect(body.ok).toBe(true);
+    expect(body.snapshot.reference).toBe(commitHash);
+    expect(body.snapshot.path).toBe("sections/intro.tex");
+    expect(body.snapshot.content).toBe("Committed intro\n");
+    expect(body.snapshot.entries).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({ kind: "directory", path: "sections" }),
+        expect.objectContaining({ kind: "file", path: "main.tex" }),
+        expect.objectContaining({ kind: "file", path: "sections/intro.tex" }),
+      ])
+    );
+
+    const mainResponse = await route.GET(
+      getRequest(`/api/git?mode=snapshot&reference=${commitHash}&path=main.tex`)
+    );
+    const mainBody = (await mainResponse.json()) as {
+      snapshot: { content: string };
+    };
+
+    expect(mainResponse.status).toBe(200);
+    expect(mainBody.snapshot.content).toBe("Committed main\n");
+  });
+
+  test("restores a file from history after writing a safety snapshot", async () => {
+    const workspaceRoot = await createWorkspace({
+      "main.tex": "Committed main\n",
+    });
+
+    execFileSync("git", ["init"], {
+      cwd: workspaceRoot,
+      stdio: "ignore",
+      windowsHide: true,
+    });
+    execFileSync("git", ["config", "user.name", "Test User"], {
+      cwd: workspaceRoot,
+      stdio: "ignore",
+      windowsHide: true,
+    });
+    execFileSync("git", ["config", "user.email", "test@example.com"], {
+      cwd: workspaceRoot,
+      stdio: "ignore",
+      windowsHide: true,
+    });
+    execFileSync("git", ["add", "main.tex"], {
+      cwd: workspaceRoot,
+      stdio: "ignore",
+      windowsHide: true,
+    });
+    execFileSync("git", ["commit", "-m", "Restore source"], {
+      cwd: workspaceRoot,
+      stdio: "ignore",
+      windowsHide: true,
+    });
+    const commitHash = execFileSync("git", ["rev-parse", "HEAD"], {
+      cwd: workspaceRoot,
+      encoding: "utf8",
+      windowsHide: true,
+    }).trim();
+
+    await writeFile(`${workspaceRoot}/main.tex`, "Current live main\n", "utf8");
+
+    setWorkspaceRoot(workspaceRoot);
+    const route = await importRouteModule<GitRouteModule>(
+      new URL("./route.ts", import.meta.url)
+    );
+
+    const response = await route.POST(
+      jsonRequest("POST", "/api/git", {
+        action: "restore-file",
+        path: "main.tex",
+        reference: commitHash,
+      })
+    );
+    const body = (await response.json()) as {
+      ok: boolean;
+      safetySnapshotPath: string;
+    };
+
+    expect(response.status).toBe(200);
+    expect(body.ok).toBe(true);
+    expect(await readFile(`${workspaceRoot}/main.tex`, "utf8")).toBe(
+      "Committed main\n"
+    );
+    expect(body.safetySnapshotPath).toMatch(/^\.git\/texforge-safety\/.+\.json$/);
+
+    const safetySnapshotMetadata = JSON.parse(
+      await readFile(`${workspaceRoot}/${body.safetySnapshotPath}`, "utf8")
+    ) as { blobHash: string; path: string };
+    const safetyContent = execFileSync(
+      "git",
+      ["show", safetySnapshotMetadata.blobHash],
+      {
+        cwd: workspaceRoot,
+        encoding: "utf8",
+        windowsHide: true,
+      }
+    );
+
+    expect(safetySnapshotMetadata.path).toBe("main.tex");
+    expect(safetyContent).toBe("Current live main\n");
+  });
+
+  test("restores tracked project files from history after creating a stash safety snapshot", async () => {
+    const workspaceRoot = await createWorkspace({
+      "main.tex": "First main\n",
+      "notes.txt": "First notes\n",
+    });
+
+    execFileSync("git", ["init"], {
+      cwd: workspaceRoot,
+      stdio: "ignore",
+      windowsHide: true,
+    });
+    execFileSync("git", ["config", "user.name", "Test User"], {
+      cwd: workspaceRoot,
+      stdio: "ignore",
+      windowsHide: true,
+    });
+    execFileSync("git", ["config", "user.email", "test@example.com"], {
+      cwd: workspaceRoot,
+      stdio: "ignore",
+      windowsHide: true,
+    });
+    execFileSync("git", ["add", "main.tex", "notes.txt"], {
+      cwd: workspaceRoot,
+      stdio: "ignore",
+      windowsHide: true,
+    });
+    execFileSync("git", ["commit", "-m", "First project"], {
+      cwd: workspaceRoot,
+      stdio: "ignore",
+      windowsHide: true,
+    });
+    const firstHash = execFileSync("git", ["rev-parse", "HEAD"], {
+      cwd: workspaceRoot,
+      encoding: "utf8",
+      windowsHide: true,
+    }).trim();
+
+    await writeFile(`${workspaceRoot}/main.tex`, "Second main\n", "utf8");
+    await writeFile(`${workspaceRoot}/notes.txt`, "Second notes\n", "utf8");
+    execFileSync("git", ["commit", "-am", "Second project"], {
+      cwd: workspaceRoot,
+      stdio: "ignore",
+      windowsHide: true,
+    });
+    await writeFile(`${workspaceRoot}/main.tex`, "Live main\n", "utf8");
+    await writeFile(`${workspaceRoot}/notes.txt`, "Live notes\n", "utf8");
+
+    setWorkspaceRoot(workspaceRoot);
+    const route = await importRouteModule<GitRouteModule>(
+      new URL("./route.ts", import.meta.url)
+    );
+
+    const response = await route.POST(
+      jsonRequest("POST", "/api/git", {
+        action: "restore-project",
+        reference: firstHash,
+      })
+    );
+    const body = (await response.json()) as {
+      ok: boolean;
+      safetySnapshotRef: string;
+    };
+
+    expect(response.status).toBe(200);
+    expect(body.ok).toBe(true);
+    expect(body.safetySnapshotRef).toMatch(/^stash@\{\d+\}$/);
+    expect(await readFile(`${workspaceRoot}/main.tex`, "utf8")).toBe("First main\n");
+    expect(await readFile(`${workspaceRoot}/notes.txt`, "utf8")).toBe(
+      "First notes\n"
+    );
+
+    const stashFiles = execFileSync(
+      "git",
+      ["stash", "show", "--name-only", body.safetySnapshotRef],
+      {
+        cwd: workspaceRoot,
+        encoding: "utf8",
+        windowsHide: true,
+      }
+    );
+
+    expect(stashFiles).toContain("main.tex");
+    expect(stashFiles).toContain("notes.txt");
+  });
+
+  test("compares commits against current workspace and another commit", async () => {
+    const workspaceRoot = await createWorkspace({
+      "main.tex": "First version\n",
+      "notes.txt": "Notes one\n",
+      "sections/intro.tex": "Intro one\n",
+    });
+    await writeFile(`${workspaceRoot}/asset.bin`, Buffer.from([0, 1, 2, 3]));
+
+    execFileSync("git", ["init"], {
+      cwd: workspaceRoot,
+      stdio: "ignore",
+      windowsHide: true,
+    });
+    execFileSync("git", ["config", "user.name", "Test User"], {
+      cwd: workspaceRoot,
+      stdio: "ignore",
+      windowsHide: true,
+    });
+    execFileSync("git", ["config", "user.email", "test@example.com"], {
+      cwd: workspaceRoot,
+      stdio: "ignore",
+      windowsHide: true,
+    });
+    execFileSync("git", ["add", "asset.bin", "main.tex", "notes.txt", "sections/intro.tex"], {
+      cwd: workspaceRoot,
+      stdio: "ignore",
+      windowsHide: true,
+    });
+    execFileSync("git", ["commit", "-m", "First"], {
+      cwd: workspaceRoot,
+      stdio: "ignore",
+      windowsHide: true,
+    });
+    const firstHash = execFileSync("git", ["rev-parse", "HEAD"], {
+      cwd: workspaceRoot,
+      encoding: "utf8",
+      windowsHide: true,
+    }).trim();
+
+    await writeFile(`${workspaceRoot}/main.tex`, "Second version\n", "utf8");
+    execFileSync("git", ["commit", "-am", "Second"], {
+      cwd: workspaceRoot,
+      stdio: "ignore",
+      windowsHide: true,
+    });
+    const secondHash = execFileSync("git", ["rev-parse", "HEAD"], {
+      cwd: workspaceRoot,
+      encoding: "utf8",
+      windowsHide: true,
+    }).trim();
+
+    await writeFile(`${workspaceRoot}/main.tex`, "Live version\n", "utf8");
+    await writeFile(`${workspaceRoot}/notes.txt`, "Live notes\n", "utf8");
+    await writeFile(`${workspaceRoot}/asset.bin`, Buffer.from([0, 9, 2, 3]));
+
+    setWorkspaceRoot(workspaceRoot);
+    const route = await importRouteModule<GitRouteModule>(
+      new URL("./route.ts", import.meta.url)
+    );
+
+    const currentResponse = await route.GET(
+      getRequest(`/api/git?mode=compare&base=${secondHash}&path=main.tex`)
+    );
+    const currentBody = (await currentResponse.json()) as {
+      comparison: {
+        changes: Array<{ kind: string; path: string }>;
+        path: string | null;
+        rawDiff: string;
+        targetType: string;
+      };
+      ok: boolean;
+    };
+
+    expect(currentResponse.status).toBe(200);
+    expect(currentBody.ok).toBe(true);
+    expect(currentBody.comparison.targetType).toBe("current");
+    expect(currentBody.comparison.path).toBe("main.tex");
+    expect(currentBody.comparison.rawDiff).toContain("-Second version");
+    expect(currentBody.comparison.rawDiff).toContain("+Live version");
+    expect(currentBody.comparison.changes).toEqual(
+      [expect.objectContaining({ kind: "modified", path: "main.tex" })]
+    );
+
+    const projectResponse = await route.GET(
+      getRequest(`/api/git?mode=compare&base=${secondHash}`)
+    );
+    const projectBody = (await projectResponse.json()) as {
+      comparison: {
+        changes: Array<{ kind: string; path: string }>;
+        isBinary: boolean;
+        path: string | null;
+        rawDiff: string;
+      };
+      ok: boolean;
+    };
+
+    expect(projectResponse.status).toBe(200);
+    expect(projectBody.ok).toBe(true);
+    expect(projectBody.comparison.isBinary).toBe(false);
+    expect(projectBody.comparison.path).toBeNull();
+    expect(projectBody.comparison.rawDiff).toContain("+Live version");
+    expect(projectBody.comparison.changes).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({ kind: "modified", path: "asset.bin" }),
+        expect.objectContaining({ kind: "modified", path: "main.tex" }),
+        expect.objectContaining({ kind: "modified", path: "notes.txt" }),
+      ])
+    );
+
+    const commitResponse = await route.GET(
+      getRequest(`/api/git?mode=compare&base=${firstHash}&target=${secondHash}`)
+    );
+    const commitBody = (await commitResponse.json()) as {
+      comparison: {
+        changes: Array<{ kind: string; path: string }>;
+        rawDiff: string;
+        targetType: string;
+      };
+      ok: boolean;
+    };
+
+    expect(commitResponse.status).toBe(200);
+    expect(commitBody.ok).toBe(true);
+    expect(commitBody.comparison.targetType).toBe("commit");
+    expect(commitBody.comparison.rawDiff).toContain("-First version");
+    expect(commitBody.comparison.rawDiff).toContain("+Second version");
+    expect(commitBody.comparison.changes).toEqual([
+      expect.objectContaining({ kind: "modified", path: "main.tex" }),
+    ]);
+  });
+
   test("blocks commits when git identity is missing", async () => {
     const workspaceRoot = await createWorkspace({
       "main.tex": "\\documentclass{article}",
@@ -818,6 +1196,32 @@ describe("git route integration", () => {
     expect(pushBody.git.commits).toEqual(
       expect.arrayContaining([expect.objectContaining({ subject: "Local update" })])
     );
+
+    const historyResponse = await route.GET(
+      getRequest("/api/git?mode=history&reference=main")
+    );
+    const historyBody = (await historyResponse.json()) as {
+      commits: Array<{
+        authoredAt: string | null;
+        authorName: string;
+        hash: string;
+        subject: string;
+      }>;
+      ok: boolean;
+    };
+
+    expect(historyResponse.status).toBe(200);
+    expect(historyBody.ok).toBe(true);
+    expect(historyBody.commits).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({
+          authorName: "TeXForge Test",
+          subject: "Local update",
+        }),
+      ])
+    );
+    expect(historyBody.commits[0].authoredAt).toEqual(expect.any(String));
+    expect(historyBody.commits[0].hash).toHaveLength(40);
   }, 12000);
 
   test("creates local branches and tracking branches from remotes", async () => {

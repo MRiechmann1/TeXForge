@@ -18,6 +18,7 @@ import {
 } from "@/lib/latex-export";
 import type {
   BibliographyEntry,
+  GitCommit,
   WorkspaceSearchMatch,
   WorkspaceProject,
 } from "@/lib/workspace/types";
@@ -39,9 +40,23 @@ type PaletteCommandGroup = {
   label: string;
 };
 
+type HistoryWorkflowAction =
+  | "browse"
+  | "compare-file"
+  | "compare-project"
+  | "restore-file"
+  | "restore-project";
+
+type HistoryWorkflowRequest = {
+  action: HistoryWorkflowAction;
+  path?: string;
+  reference: string;
+};
+
 const EMPTY_RESULTS_LABEL = "No matching files, content, or commands.";
 const CITATION_MODE_EMPTY_LABEL = "No matching citations in this workspace.";
 const FILE_MODE_EMPTY_LABEL = "No matching files in this workspace.";
+const HISTORY_WORKFLOW_EVENT = "texforge:history-workflow";
 
 function normalizeQuery(value: string) {
   return value.trim().toLowerCase();
@@ -297,6 +312,18 @@ function downloadBrowserAsset(url: string) {
   link.remove();
 }
 
+function createCommitChoiceLabel(commit: GitCommit) {
+  return `${commit.shortHash} - ${commit.subject}`;
+}
+
+function dispatchHistoryWorkflowRequest(detail: HistoryWorkflowRequest) {
+  if (typeof window === "undefined") {
+    return;
+  }
+
+  window.dispatchEvent(new CustomEvent(HISTORY_WORKFLOW_EVENT, { detail }));
+}
+
 function PaletteDialog({ mode }: { mode: CommandPaletteMode }) {
   const {
     activeFile,
@@ -353,6 +380,55 @@ function PaletteDialog({ mode }: { mode: CommandPaletteMode }) {
   const runWorkspaceSearch = useEffectEvent(async (nextQuery: string) => {
     return searchWorkspace(nextQuery);
   });
+
+  async function pickHistoryCommit(title: string) {
+    let commits = git.commits;
+
+    if (!git.isRepository || git.commits.length === 0) {
+      commits = (await refreshGitRepository()).commits;
+    }
+
+    const commitChoices = commits.slice(0, 12).map((commit) => ({
+      label: createCommitChoiceLabel(commit),
+      value: commit.hash,
+    }));
+
+    if (commitChoices.length === 0) {
+      return null;
+    }
+
+    return requestChoice({
+      choices: commitChoices,
+      message: "Choose the history point to use.",
+      title,
+    });
+  }
+
+  const runHistoryWorkflow = useEffectEvent(
+    async (action: HistoryWorkflowAction, path?: string) => {
+      const reference = await pickHistoryCommit(
+        action === "browse"
+          ? "Browse past version"
+          : action === "compare-file"
+            ? "Compare current file with history"
+            : action === "compare-project"
+              ? "Compare project with history"
+              : action === "restore-file"
+                ? "Restore current file from history"
+                : "Restore project from history"
+      );
+
+      if (!reference) {
+        return;
+      }
+
+      dispatchHistoryWorkflowRequest({
+        action,
+        path,
+        reference,
+      });
+    }
+  );
 
   useEffect(() => {
     if (!showContentSearch) {
@@ -919,6 +995,73 @@ function PaletteDialog({ mode }: { mode: CommandPaletteMode }) {
       }),
     ];
 
+    const historyCommands = [
+      createPaletteItem({
+        action: () => void runHistoryWorkflow("browse"),
+        id: "command-history-browse",
+        label: "Browse past version",
+        meta: git.isRepository
+          ? `${git.commits.length} recent commit${git.commits.length === 1 ? "" : "s"}`
+          : "No Git repository",
+        priority: 47,
+        searchText: "history git browse past version snapshot time travel",
+        section: "History",
+        shortcut: "Browse",
+      }),
+      createPaletteItem({
+        action: () => {
+          if (!activeFile) {
+            return;
+          }
+
+          void runHistoryWorkflow("compare-file", activeFile);
+        },
+        id: "command-history-compare-file",
+        label: "Compare current file with history",
+        meta: activeFile || "No active file",
+        priority: 46,
+        searchText: "history git compare current file diff past version",
+        section: "History",
+        shortcut: "Diff",
+      }),
+      createPaletteItem({
+        action: () => void runHistoryWorkflow("compare-project"),
+        id: "command-history-compare-project",
+        label: "Compare project with history",
+        meta: "Compare all tracked files against a past commit",
+        priority: 45,
+        searchText: "history git compare project diff all files past version",
+        section: "History",
+        shortcut: "Diff",
+      }),
+      createPaletteItem({
+        action: () => {
+          if (!activeFile) {
+            return;
+          }
+
+          void runHistoryWorkflow("restore-file", activeFile);
+        },
+        id: "command-history-restore-file",
+        label: "Restore current file from history",
+        meta: activeFile || "No active file",
+        priority: 18,
+        searchText: "history git restore current file recover past version",
+        section: "History",
+        shortcut: "Restore",
+      }),
+      createPaletteItem({
+        action: () => void runHistoryWorkflow("restore-project"),
+        id: "command-history-restore-project",
+        label: "Restore project from history",
+        meta: "Restore tracked files after creating a safety snapshot",
+        priority: 12,
+        searchText: "history git restore project recover snapshot safety",
+        section: "History",
+        shortcut: "Restore",
+      }),
+    ];
+
     const navigationCommands = [
       createPaletteItem({
         action: () => openCommandPalette("files"),
@@ -960,6 +1103,7 @@ function PaletteDialog({ mode }: { mode: CommandPaletteMode }) {
       createCommandGroup("settings", "Settings", settingsCommands),
       createCommandGroup("bibliography", "Bibliography", bibliographyCommands),
       createCommandGroup("git", "Git", gitCommands),
+      createCommandGroup("history", "History", historyCommands),
       createCommandGroup("navigation", "Navigation", navigationCommands),
     ];
   }, [
@@ -980,6 +1124,7 @@ function PaletteDialog({ mode }: { mode: CommandPaletteMode }) {
     fetchGitRepository,
     git.ahead,
     git.behind,
+    git.commits.length,
     git.currentBranch,
     git.identityConfigured,
     git.isRepository,

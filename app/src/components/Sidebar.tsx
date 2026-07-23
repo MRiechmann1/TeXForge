@@ -41,9 +41,11 @@ import type {
   BibliographyIssue,
   CompileDiagnostic,
   GitCommit,
+  GitComparison,
   GitDiffScope,
   GitFileChange,
   GitFileDiff,
+  WorkspaceEntry,
   WorkspaceDirectory,
   WorkspaceFile,
 } from "@/lib/workspace/types";
@@ -58,6 +60,31 @@ type MergeHistoryState = {
   isLoading: boolean;
 };
 type BranchHistoryState = MergeHistoryState;
+type GitComparisonState = {
+  comparison: GitComparison | null;
+  error: string | null;
+  isLoading: boolean;
+};
+type HistoryWorkflowAction =
+  | "browse"
+  | "compare-file"
+  | "compare-project"
+  | "restore-file"
+  | "restore-project";
+type HistoryWorkflowRequest = {
+  action: HistoryWorkflowAction;
+  path?: string;
+  reference: string;
+};
+type GitSnapshotState = {
+  commit: GitCommit | null;
+  content: string;
+  entries: WorkspaceEntry[];
+  error: string | null;
+  isLoading: boolean;
+  path: string;
+  reference: string;
+};
 type CitationContextMenuState = {
   entry: BibliographyEntry;
   x: number;
@@ -70,6 +97,7 @@ const SIDEBAR_TABS: Array<{ id: SidebarTab; label: string }> = [
   { id: "git", label: "Git" },
   { id: "review", label: "Review" },
 ];
+const HISTORY_WORKFLOW_EVENT = "texforge:history-workflow";
 const REVIEW_FILTERS: Array<{ id: ReviewFilter; label: string }> = [
   { id: "all", label: "All" },
   { id: "open", label: "Open" },
@@ -152,6 +180,20 @@ function formatReviewTimestamp(value: string) {
     minute: "2-digit",
     month: "short",
   }).format(new Date(value));
+}
+
+function formatGitCommitTimestamp(commit: GitCommit) {
+  if (!commit.authoredAt) {
+    return commit.relativeDate;
+  }
+
+  return new Intl.DateTimeFormat(undefined, {
+    day: "2-digit",
+    hour: "2-digit",
+    minute: "2-digit",
+    month: "short",
+    year: "numeric",
+  }).format(new Date(commit.authoredAt));
 }
 
 function formatReviewRangeValue(
@@ -749,6 +791,7 @@ function getDiffLineClass(line: string) {
   }
 
   if (
+    line.startsWith("Binary files ") ||
     line.startsWith("diff --git") ||
     line.startsWith("index ") ||
     line.startsWith("---") ||
@@ -758,6 +801,60 @@ function getDiffLineClass(line: string) {
   }
 
   return "border-transparent text-[var(--tf-text-soft)]";
+}
+
+type ParsedDiffSection = {
+  id: string;
+  lines: string[];
+  path: string;
+};
+
+function parseDiffSections(rawDiff: string): ParsedDiffSection[] {
+  const lines = rawDiff ? rawDiff.split(/\r?\n/) : [];
+  const sections: ParsedDiffSection[] = [];
+  let currentSection: ParsedDiffSection | null = null;
+
+  const pushSection = () => {
+    if (currentSection) {
+      sections.push(currentSection);
+    }
+  };
+
+  for (const line of lines) {
+    if (line.startsWith("diff --git ")) {
+      pushSection();
+      currentSection = {
+        id: `section:${sections.length}:${line}`,
+        lines: [line],
+        path: readDiffPathFromHeader(line) ?? `Change ${sections.length + 1}`,
+      };
+      continue;
+    }
+
+    if (!currentSection) {
+      currentSection = {
+        id: "section:0",
+        lines: [],
+        path: "Changes",
+      };
+    }
+
+    currentSection.lines.push(line);
+
+    if (line.startsWith("+++ b/")) {
+      currentSection.path = line.slice("+++ b/".length);
+    } else if (line.startsWith("--- a/") && currentSection.path === "/dev/null") {
+      currentSection.path = line.slice("--- a/".length);
+    }
+  }
+
+  pushSection();
+  return sections.filter((section) => section.lines.length > 0);
+}
+
+function readDiffPathFromHeader(line: string) {
+  const match = line.match(/^diff --git a\/(.+?) b\/(.+)$/);
+  return match?.[2] ?? match?.[1] ?? null;
 }
 
 function GitDiffOverlay({
@@ -859,6 +956,174 @@ function GitDiffOverlay({
           )}
         </div>
       </section>
+    </div>
+  );
+}
+
+function GitComparisonPanel({
+  comparison,
+  error,
+  isLoading,
+}: {
+  comparison: GitComparison | null;
+  error: string | null;
+  isLoading: boolean;
+}) {
+  const diffSections = useMemo(
+    () => parseDiffSections(comparison?.rawDiff ?? ""),
+    [comparison?.rawDiff]
+  );
+  const [collapsedSectionMap, setCollapsedSectionMap] = useState<Record<string, boolean>>(
+    {}
+  );
+  const sectionRefs = useRef<Record<string, HTMLDivElement | null>>({});
+
+  useEffect(() => {
+    setCollapsedSectionMap({});
+  }, [comparison?.rawDiff]);
+
+  if (!comparison && !error && !isLoading) {
+    return null;
+  }
+
+  function scrollToChangedFile(filePath: string) {
+    const section = diffSections.find(
+      (entry) => entry.path === filePath || entry.path.endsWith(`/${filePath}`)
+    );
+
+    if (!section) {
+      return;
+    }
+
+    setCollapsedSectionMap((currentValue) => ({
+      ...currentValue,
+      [section.id]: false,
+    }));
+    queueMicrotask(() => {
+      sectionRefs.current[section.id]?.scrollIntoView({
+        behavior: "smooth",
+        block: "start",
+      });
+    });
+  }
+
+  return (
+    <div className="flex min-h-0 flex-1 flex-col">
+      <div className="flex items-start justify-between gap-3 border-b border-[var(--tf-border)] px-3 py-2">
+        <div className="min-w-0">
+          <div className="text-[10px] uppercase tracking-[0.2em] text-[var(--tf-text-muted)]">
+            History compare
+          </div>
+          <h2 className="mt-1 truncate text-[13px] font-semibold text-[var(--tf-text)]">
+            {comparison
+              ? `${comparison.baseReference} -> ${comparison.targetReference}`
+              : "Unable to load comparison"}
+          </h2>
+          {comparison ? (
+            <div className="mt-1 flex flex-wrap gap-1.5 text-[10px] uppercase tracking-[0.16em] text-[var(--tf-text-muted)]">
+              <span className="rounded-full border border-[var(--tf-border)] bg-[var(--tf-surface)] px-2 py-0.5">
+                {comparison.targetType === "current" ? "against current" : "between commits"}
+              </span>
+              <span className="rounded-full border border-[var(--tf-border)] bg-[var(--tf-surface)] px-2 py-0.5">
+                {comparison.path ?? "Project"}
+              </span>
+              <span className="rounded-full border border-[var(--tf-border)] bg-[var(--tf-surface)] px-2 py-0.5">
+                {comparison.changes.length} changed file{comparison.changes.length === 1 ? "" : "s"}
+              </span>
+            </div>
+          ) : null}
+        </div>
+      </div>
+
+      {comparison?.changes.length ? (
+        <div className="max-h-28 overflow-auto border-b border-[var(--tf-border)] bg-white/[0.02] px-4 py-2">
+          <div className="flex flex-wrap gap-1.5">
+            {comparison.changes.map((change) => (
+              <button
+                type="button"
+                key={`${change.kind}:${change.previousPath ?? ""}:${change.path}`}
+                onClick={() => scrollToChangedFile(change.path)}
+                title={formatGitChange(change)}
+                className="rounded-full border border-[var(--tf-border)] bg-[var(--tf-surface)] px-2 py-0.5 text-left text-[10px] text-[var(--tf-text-soft)] transition hover:border-[var(--tf-border-strong)] hover:bg-white/[0.06] hover:text-[var(--tf-text)]"
+              >
+                {formatGitChange(change)}
+              </button>
+            ))}
+          </div>
+        </div>
+      ) : null}
+
+      <div className="min-h-0 flex-1 overflow-auto bg-[#14171c] p-3">
+        {isLoading ? (
+          <div className="flex h-full items-center justify-center text-sm text-[var(--tf-text-soft)]">
+            Loading comparison...
+          </div>
+        ) : error ? (
+          <div className="rounded-lg border border-[rgba(235,96,91,0.22)] bg-[rgba(235,96,91,0.08)] px-2 py-1.5 text-[11px] text-[#f1a29d]">
+            {error}
+          </div>
+        ) : comparison?.isBinary ? (
+          <div className="rounded-lg border border-[var(--tf-border)] bg-[var(--tf-surface)] px-2 py-1.5 text-[11px] text-[var(--tf-text-soft)]">
+            Binary file diffs are not shown.
+          </div>
+        ) : diffSections.length > 0 ? (
+          <div className="min-w-max space-y-2 font-mono text-[12px] leading-5">
+            {diffSections.map((section) => {
+              const collapsed = collapsedSectionMap[section.id] === true;
+
+              return (
+                <div
+                  key={section.id}
+                  ref={(node) => {
+                    sectionRefs.current[section.id] = node;
+                  }}
+                  className="overflow-hidden rounded-[10px] border border-[var(--tf-border)] bg-[rgba(255,255,255,0.02)]"
+                >
+                  <button
+                    type="button"
+                    onClick={() =>
+                      setCollapsedSectionMap((currentValue) => ({
+                        ...currentValue,
+                        [section.id]: !collapsed,
+                      }))
+                    }
+                    className="flex w-full items-center justify-between gap-3 border-b border-[var(--tf-border)] bg-white/[0.03] px-3 py-1.5 text-left text-[11px] text-[var(--tf-text)] transition hover:bg-white/[0.06]"
+                  >
+                    <span className="min-w-0 truncate">{section.path}</span>
+                    <span className="flex shrink-0 items-center gap-1 text-[9px] uppercase tracking-[0.14em] text-[var(--tf-text-muted)]">
+                      {collapsed ? "Show" : "Hide"}
+                      {collapsed ? (
+                        <ChevronRight className="h-3.5 w-3.5" />
+                      ) : (
+                        <ChevronDown className="h-3.5 w-3.5" />
+                      )}
+                    </span>
+                  </button>
+                  {collapsed ? null : (
+                    <div>
+                      {section.lines.map((line, index) => (
+                        <div
+                          key={`${section.id}:${index}:${line}`}
+                          className={`border-l-2 px-3 ${getDiffLineClass(line)}`}
+                        >
+                          <span className="mr-4 inline-block w-10 select-none text-right text-[var(--tf-text-muted)]">
+                            {index + 1}
+                          </span>
+                          <code>{line || " "}</code>
+                        </div>
+                      ))}
+                    </div>
+                  )}
+                </div>
+              );
+            })}
+          </div>
+        ) : (
+          <div className="rounded-lg border border-dashed border-[var(--tf-border)] bg-[var(--tf-surface)] px-2 py-1.5 text-[11px] text-[var(--tf-text-soft)]">
+            No textual differences found.
+          </div>
+        )}
+      </div>
     </div>
   );
 }
@@ -1072,6 +1337,83 @@ function TreeRow({
   );
 }
 
+function SnapshotTreeRow({
+  activePath,
+  node,
+  onSelectFile,
+}: {
+  activePath: string;
+  node: TreeNode;
+  onSelectFile: (filePath: string) => void;
+}) {
+  const isDirectory = node.kind === "directory";
+  const isFile = node.kind === "file";
+  const isActive = isFile && node.path === activePath;
+  const leftPadding = 10 + node.depth * 14;
+
+  if (node.kind === "root") {
+    return (
+      <div className="space-y-0.5">
+        {node.children.map((child) => (
+          <SnapshotTreeRow
+            key={child.id}
+            activePath={activePath}
+            node={child}
+            onSelectFile={onSelectFile}
+          />
+        ))}
+      </div>
+    );
+  }
+
+  return (
+    <div>
+      <button
+        type="button"
+        onClick={() => {
+          if (isFile) {
+            onSelectFile(node.path);
+          }
+        }}
+        disabled={isDirectory}
+        className={`flex w-full items-center gap-2 rounded-md px-1.5 py-1 text-left transition ${
+          isActive
+            ? "bg-[rgba(231,145,58,0.14)] text-[var(--tf-text)]"
+            : isDirectory
+              ? "cursor-default text-[var(--tf-text-soft)]"
+              : "text-[var(--tf-text)] hover:bg-white/[0.045]"
+        }`}
+        style={{ paddingLeft: `${leftPadding}px` }}
+      >
+        {isDirectory ? (
+          <Folder className="h-4 w-4 shrink-0 text-[var(--tf-accent)]" />
+        ) : (
+          <FileText
+            className={`h-4 w-4 shrink-0 ${
+              isActive ? "text-[var(--tf-accent)]" : "text-[var(--tf-text-muted)]"
+            }`}
+          />
+        )}
+        <span className="min-w-0 truncate text-[12px] font-medium">
+          {node.label}
+        </span>
+      </button>
+      {node.children.length > 0 ? (
+        <div className="mt-0.5 space-y-0.5">
+          {node.children.map((child) => (
+            <SnapshotTreeRow
+              key={child.id}
+              activePath={activePath}
+              node={child}
+              onSelectFile={onSelectFile}
+            />
+          ))}
+        </div>
+      ) : null}
+    </div>
+  );
+}
+
 export default function Sidebar() {
   const {
     activeFile,
@@ -1125,6 +1467,8 @@ export default function Sidebar() {
       refreshGitDiff,
       refreshReviewThreads,
       renameEntry,
+      restoreGitFileFromHistory,
+      restoreGitProjectFromHistory,
       showGitDiff,
       stageGitPaths,
       unstageGitPaths,
@@ -1159,6 +1503,22 @@ export default function Sidebar() {
   const [citationContextMenu, setCitationContextMenu] =
     useState<CitationContextMenuState | null>(null);
   const [isGitHistoryOpen, setIsGitHistoryOpen] = useState(false);
+  const [gitComparisonState, setGitComparisonState] = useState<GitComparisonState>({
+    comparison: null,
+    error: null,
+    isLoading: false,
+  });
+  const [selectedSnapshotComparisonTarget, setSelectedSnapshotComparisonTarget] =
+    useState("current");
+  const [gitSnapshotState, setGitSnapshotState] = useState<GitSnapshotState>({
+    commit: null,
+    content: "",
+    entries: [],
+    error: null,
+    isLoading: false,
+    path: "",
+    reference: "",
+  });
   const [isCommitDetailsOpen, setIsCommitDetailsOpen] = useState(false);
   const [sidebarRefreshTarget, setSidebarRefreshTarget] =
     useState<SidebarRefreshTarget | null>(null);
@@ -1238,6 +1598,24 @@ export default function Sidebar() {
         .filter((branch) => branch.remote)
         .sort((left, right) => left.name.localeCompare(right.name)),
     [git.branches]
+  );
+  const snapshotDirectories = useMemo(
+    () =>
+      gitSnapshotState.entries.filter(
+        (entry): entry is WorkspaceDirectory => entry.kind === "directory"
+      ),
+    [gitSnapshotState.entries]
+  );
+  const snapshotFiles = useMemo(
+    () =>
+      gitSnapshotState.entries.filter(
+        (entry): entry is WorkspaceFile => entry.kind === "file"
+      ),
+    [gitSnapshotState.entries]
+  );
+  const snapshotTree = useMemo(
+    () => buildTree(snapshotDirectories, snapshotFiles),
+    [snapshotDirectories, snapshotFiles]
   );
 
   const hydrateExpandedDirectories = useEffectEvent(() => {
@@ -2311,6 +2689,265 @@ export default function Sidebar() {
     }
   }
 
+  async function openGitSnapshot(commit: GitCommit, filePath?: string) {
+    setGitComparisonState({
+      comparison: null,
+      error: null,
+      isLoading: false,
+    });
+    if (!filePath) {
+      setSelectedSnapshotComparisonTarget("current");
+    }
+    setGitSnapshotState((currentValue) => ({
+      ...currentValue,
+      commit,
+      error: null,
+      isLoading: true,
+      reference: commit.hash,
+    }));
+
+    try {
+      const params = new URLSearchParams({
+        mode: "snapshot",
+        reference: commit.hash,
+      });
+
+      if (filePath) {
+        params.set("path", filePath);
+      }
+
+      const response = await fetch(`/api/git?${params.toString()}`);
+      const data = (await response.json().catch(() => null)) as
+        | {
+            message?: string;
+            snapshot?: {
+              content: string;
+              entries: WorkspaceEntry[];
+              path: string;
+              reference: string;
+            };
+          }
+        | null;
+
+      if (!response.ok || !data?.snapshot) {
+        throw new Error(data?.message || "Unable to open commit snapshot.");
+      }
+
+      setGitSnapshotState({
+        commit,
+        content: data.snapshot.content,
+        entries: data.snapshot.entries,
+        error: null,
+        isLoading: false,
+        path: data.snapshot.path,
+        reference: data.snapshot.reference,
+      });
+    } catch (error) {
+      setGitSnapshotState((currentValue) => ({
+        ...currentValue,
+        error:
+          error instanceof Error ? error.message : "Unable to open commit snapshot.",
+        isLoading: false,
+      }));
+    }
+  }
+
+  function closeGitSnapshot() {
+    closeGitComparison();
+    setGitSnapshotState({
+      commit: null,
+      content: "",
+      entries: [],
+      error: null,
+      isLoading: false,
+      path: "",
+      reference: "",
+    });
+  }
+
+  async function openGitComparison(options: {
+    baseReference: string;
+    path?: string | null;
+    targetReference?: string | null;
+  }) {
+    setGitComparisonState({
+      comparison: null,
+      error: null,
+      isLoading: true,
+    });
+
+    try {
+      const params = new URLSearchParams({
+        base: options.baseReference,
+        mode: "compare",
+      });
+
+      if (options.targetReference) {
+        params.set("target", options.targetReference);
+      }
+
+      if (options.path) {
+        params.set("path", options.path);
+      }
+
+      const response = await fetch(`/api/git?${params.toString()}`);
+      const data = (await response.json().catch(() => null)) as
+        | { comparison?: GitComparison; message?: string }
+        | null;
+
+      if (!response.ok || !data?.comparison) {
+        throw new Error(data?.message || "Unable to compare history.");
+      }
+
+      setGitComparisonState({
+        comparison: data.comparison,
+        error: null,
+        isLoading: false,
+      });
+    } catch (error) {
+      setGitComparisonState({
+        comparison: null,
+        error: error instanceof Error ? error.message : "Unable to compare history.",
+        isLoading: false,
+      });
+    }
+  }
+
+  function closeGitComparison() {
+    setGitComparisonState({
+      comparison: null,
+      error: null,
+      isLoading: false,
+    });
+  }
+
+  async function restoreSelectedSnapshotFile() {
+    if (!gitSnapshotState.path || !gitSnapshotState.reference) {
+      return;
+    }
+
+    await restoreSnapshotFileFromHistory(
+      gitSnapshotState.path,
+      gitSnapshotState.reference,
+      gitSnapshotState.commit
+    );
+  }
+
+  async function restoreSnapshotFileFromHistory(
+    filePath: string,
+    reference: string,
+    commit?: GitCommit | null
+  ) {
+    if (!filePath || !reference) {
+      return;
+    }
+
+    const confirmed = await requestConfirmation({
+      confirmLabel: "Restore file",
+      danger: true,
+      message:
+        "The current working copy of this file will be overwritten after TeXForge writes a safety snapshot.",
+      title: `Restore ${filePath} from ${commit?.shortHash ?? reference}?`,
+    });
+
+    if (!confirmed) {
+      return;
+    }
+
+    const restored = await restoreGitFileFromHistory({
+      path: filePath,
+      reference,
+    });
+
+    if (restored && commit) {
+      await openGitSnapshot(commit, filePath);
+    }
+  }
+
+  async function restoreSnapshotProject() {
+    if (!gitSnapshotState.reference) {
+      return;
+    }
+
+    await restoreSnapshotProjectFromHistory(
+      gitSnapshotState.reference,
+      gitSnapshotState.commit,
+      gitSnapshotState.path || undefined
+    );
+  }
+
+  async function restoreSnapshotProjectFromHistory(
+    reference: string,
+    commit?: GitCommit | null,
+    filePath?: string
+  ) {
+    if (!reference) {
+      return;
+    }
+
+    const restored = await restoreGitProjectFromHistory(reference);
+
+    if (restored && commit) {
+      await openGitSnapshot(commit, filePath);
+    }
+  }
+
+  async function runHistoryWorkflowRequest(input: HistoryWorkflowRequest) {
+    const commit =
+      git.commits.find((entry) => entry.hash === input.reference) ??
+      ({
+        authoredAt: null,
+        authorName: "History",
+        hash: input.reference,
+        relativeDate: "",
+        shortHash: input.reference.slice(0, 7),
+        subject: "Selected commit",
+      } satisfies GitCommit);
+
+    if (!input.reference) {
+      return;
+    }
+
+    setActiveTabMap((currentValue) => ({
+      ...currentValue,
+      [workspaceStorageKey]: "git",
+    }));
+    setIsGitHistoryOpen(true);
+
+    if (input.action === "browse") {
+      await openGitSnapshot(commit, input.path);
+      return;
+    }
+
+    if (input.action === "compare-file") {
+      await openGitSnapshot(commit, input.path);
+      await openGitComparison({
+        baseReference: input.reference,
+        path: input.path,
+      });
+      return;
+    }
+
+    if (input.action === "compare-project") {
+      await openGitSnapshot(commit, input.path);
+      await openGitComparison({
+        baseReference: input.reference,
+      });
+      return;
+    }
+
+    if (input.action === "restore-file" && input.path) {
+      await openGitSnapshot(commit, input.path);
+      await restoreSnapshotFileFromHistory(input.path, input.reference, commit);
+      return;
+    }
+
+    if (input.action === "restore-project") {
+      await openGitSnapshot(commit, input.path);
+      await restoreSnapshotProjectFromHistory(input.reference, commit, input.path);
+    }
+  }
+
   async function refreshMergeDialog() {
     await refreshGitRepository();
     await loadMergeReferenceHistory(selectedMergeReference);
@@ -2575,6 +3212,38 @@ export default function Sidebar() {
 
     fileImportInputRef.current?.click();
   }
+
+  useEffect(() => {
+    const handleHistoryWorkflow = (event: Event) => {
+      const detail = (event as CustomEvent<Partial<HistoryWorkflowRequest>>).detail;
+
+      if (
+        !detail ||
+        typeof detail.reference !== "string" ||
+        ![
+          "browse",
+          "compare-file",
+          "compare-project",
+          "restore-file",
+          "restore-project",
+        ].includes(String(detail.action))
+      ) {
+        return;
+      }
+
+      void runHistoryWorkflowRequest({
+        action: detail.action as HistoryWorkflowAction,
+        path: typeof detail.path === "string" ? detail.path : undefined,
+        reference: detail.reference,
+      });
+    };
+
+    window.addEventListener(HISTORY_WORKFLOW_EVENT, handleHistoryWorkflow);
+
+    return () => {
+      window.removeEventListener(HISTORY_WORKFLOW_EVENT, handleHistoryWorkflow);
+    };
+  }, [git.commits, workspaceStorageKey]);
 
   return (
     <aside className="flex h-full flex-col overflow-hidden rounded-[14px] border border-[var(--tf-border)] bg-[var(--tf-panel)]">
@@ -3356,45 +4025,74 @@ export default function Sidebar() {
                 ) : null}
 
                 <div className="mt-3 border-t border-[var(--tf-border)] pt-2">
-                  <button
-                    type="button"
-                    onClick={() => setIsGitHistoryOpen((currentValue) => !currentValue)}
-                    className="flex w-full items-center justify-between gap-3 text-left"
-                  >
+                  <div className="flex items-center justify-between gap-2">
+                    <button
+                      type="button"
+                      onClick={() => setIsGitHistoryOpen((currentValue) => !currentValue)}
+                      className="flex min-w-0 flex-1 items-center justify-between gap-3 text-left"
+                    >
                       <div className="min-w-0">
                         <div className="text-[10px] uppercase tracking-[0.16em] text-[var(--tf-text-muted)]">
-                          Recent history
+                          Commit history
+                        </div>
+                        <div className="mt-0.5 truncate text-[11px] text-[var(--tf-text-soft)]">
+                          {git.currentBranch ?? "Detached HEAD"} - {git.commits.length} commit{git.commits.length === 1 ? "" : "s"}
                         </div>
                       </div>
-                    <div className="flex items-center gap-1 text-[10px] uppercase tracking-[0.14em] text-[var(--tf-text-muted)]">
-                      <span>{isGitHistoryOpen ? "Hide" : "Show"}</span>
-                      {isGitHistoryOpen ? (
-                        <ChevronDown className="h-4 w-4" />
-                      ) : (
-                        <ChevronRight className="h-4 w-4" />
-                      )}
-                    </div>
-                  </button>
+                      <div className="flex items-center gap-1 text-[10px] uppercase tracking-[0.14em] text-[var(--tf-text-muted)]">
+                        <span>{isGitHistoryOpen ? "Hide" : "Show"}</span>
+                        {isGitHistoryOpen ? (
+                          <ChevronDown className="h-4 w-4" />
+                        ) : (
+                          <ChevronRight className="h-4 w-4" />
+                        )}
+                      </div>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => void refreshGitRepository()}
+                      disabled={isGitBusy}
+                      className="inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-full border border-[var(--tf-border)] bg-white/[0.03] text-[var(--tf-text-muted)] transition hover:border-[var(--tf-border-strong)] hover:bg-white/[0.06] hover:text-[var(--tf-text)] disabled:cursor-default disabled:opacity-45"
+                      title="Refresh commit history"
+                    >
+                      <RefreshCw className={`h-3.5 w-3.5 ${isGitBusy ? "animate-spin" : ""}`} />
+                    </button>
+                  </div>
 
                   {isGitHistoryOpen ? (
-                    <div className="mt-2 space-y-1">
+                    <div className="mt-2 max-h-72 space-y-1.5 overflow-auto pr-1">
                       {git.commits.length > 0 ? (
-                        git.commits.slice(0, 5).map((commit) => (
+                        git.commits.slice(0, 12).map((commit) => (
                           <div
                             key={commit.hash}
-                            className="rounded-lg border border-[var(--tf-border)] bg-white/[0.025] px-2 py-1.5"
-                            title={commit.hash}
+                            className="rounded-[12px] border border-[var(--tf-border)] bg-white/[0.025] px-2.5 py-2"
+                            title={`Commit ${commit.hash}`}
                           >
                             <div className="flex items-center justify-between gap-2">
                               <span className="truncate text-[11px] font-medium text-[var(--tf-text)]">
                                 {commit.subject}
                               </span>
-                              <span className="shrink-0 font-mono text-[10px] text-[#f3bf80]">
-                                {commit.shortHash}
-                              </span>
+                              <div className="flex shrink-0 items-center gap-1.5">
+                                <span className="font-mono text-[10px] text-[#f3bf80]">
+                                  {commit.shortHash}
+                                </span>
+                                <button
+                                  type="button"
+                                  onClick={() => void openGitSnapshot(commit)}
+                                  className="rounded-full border border-[var(--tf-border)] px-2 py-0.5 text-[9px] uppercase tracking-[0.12em] text-[var(--tf-text)] transition hover:border-[var(--tf-border-strong)] hover:bg-white/[0.06]"
+                                  title="Open read-only snapshot"
+                                >
+                                  Open
+                                </button>
+                              </div>
                             </div>
-                            <div className="mt-0.5 truncate text-[10px] text-[var(--tf-text-soft)]">
-                              {commit.authorName} - {commit.relativeDate}
+                            <div className="mt-1 grid gap-0.5 text-[10px] text-[var(--tf-text-soft)]">
+                              <div className="truncate">
+                                {commit.authorName} - {formatGitCommitTimestamp(commit)}
+                              </div>
+                              <div className="truncate font-mono text-[9px] text-[var(--tf-text-muted)]">
+                                {commit.hash}
+                              </div>
                             </div>
                           </div>
                         ))
@@ -3836,6 +4534,220 @@ export default function Sidebar() {
         onClose={closeGitDiff}
         onRefresh={() => void refreshGitDiff()}
       />
+      {gitSnapshotState.commit ? (
+        <div className="fixed inset-0 z-40 flex items-center justify-center bg-black/55 px-3 py-4 backdrop-blur-sm">
+          <div className="flex h-[min(860px,calc(100vh-1.25rem))] w-[min(1500px,calc(100vw-1.25rem))] flex-col overflow-hidden rounded-[18px] border border-[var(--tf-border-strong)] bg-[var(--tf-panel)] shadow-[0_30px_90px_rgba(0,0,0,0.45)]">
+            <div className="flex items-start justify-between gap-3 border-b border-[var(--tf-border)] px-4 py-3.5">
+              <div className="min-w-0">
+                <div className="flex flex-wrap items-center gap-2">
+                  <span className="text-[10px] uppercase tracking-[0.18em] text-[var(--tf-text-muted)]">
+                    Snapshot mode
+                  </span>
+                  <span className="rounded-full border border-[rgba(231,145,58,0.24)] bg-[rgba(231,145,58,0.12)] px-2 py-0.5 text-[9px] font-medium uppercase tracking-[0.14em] text-[#f3bf80]">
+                    Read only
+                  </span>
+                  <span className="rounded-full border border-[var(--tf-border)] bg-white/[0.03] px-2 py-0.5 font-mono text-[9px] text-[var(--tf-text-muted)]">
+                    {gitSnapshotState.commit.shortHash}
+                  </span>
+                </div>
+                <h2 className="mt-1 truncate text-[15px] font-semibold text-[var(--tf-text)]">
+                  {gitSnapshotState.commit.subject}
+                </h2>
+                <p className="mt-1 text-[11px] leading-4.5 text-[var(--tf-text-soft)]">
+                  Browsing this commit will not edit or switch the live workspace.
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={closeGitSnapshot}
+                className="rounded-full border border-[var(--tf-border)] p-1 text-[var(--tf-text-muted)] transition hover:border-[var(--tf-border-strong)] hover:bg-white/[0.06] hover:text-[var(--tf-text)]"
+              >
+                <X className="h-4 w-4" />
+              </button>
+            </div>
+
+            <div className="grid min-h-0 flex-1 gap-0 border-b border-[var(--tf-border)] md:grid-cols-[280px_minmax(0,1fr)]">
+              <aside className="flex min-h-0 flex-col overflow-hidden border-b border-[var(--tf-border)] md:border-b-0 md:border-r">
+                <div className="flex items-center justify-between gap-2 border-b border-[var(--tf-border)] px-3 py-2">
+                  <div className="text-[10px] uppercase tracking-[0.16em] text-[var(--tf-text-muted)]">
+                    Files
+                  </div>
+                  <div className="text-[10px] text-[var(--tf-text-soft)]">
+                    {snapshotFiles.length} file{snapshotFiles.length === 1 ? "" : "s"}
+                  </div>
+                </div>
+                <div className="min-h-0 flex-1 overflow-auto px-2 py-2">
+                  {snapshotFiles.length > 0 ? (
+                    <SnapshotTreeRow
+                      activePath={gitSnapshotState.path}
+                      node={snapshotTree}
+                      onSelectFile={(filePath) =>
+                        gitSnapshotState.commit
+                          ? void openGitSnapshot(gitSnapshotState.commit, filePath)
+                          : undefined
+                      }
+                    />
+                  ) : gitSnapshotState.isLoading ? (
+                    <div className="rounded-lg border border-dashed border-[var(--tf-border)] px-2.5 py-2 text-[11px] text-[var(--tf-text-soft)]">
+                      Loading snapshot...
+                    </div>
+                  ) : (
+                    <div className="rounded-lg border border-dashed border-[var(--tf-border)] px-2.5 py-2 text-[11px] text-[var(--tf-text-soft)]">
+                      No files found in this commit.
+                    </div>
+                  )}
+                </div>
+                <div className="border-t border-[var(--tf-border)] px-3 py-2">
+                  <button
+                    type="button"
+                    onClick={() => void restoreSelectedSnapshotFile()}
+                    disabled={!gitSnapshotState.path}
+                    className="flex w-full items-center justify-center rounded-[10px] border border-[rgba(235,96,91,0.22)] bg-[rgba(235,96,91,0.08)] px-3 py-1.5 text-[11px] font-medium text-[#ffd2ce] transition hover:bg-[rgba(235,96,91,0.14)] disabled:cursor-default disabled:opacity-45"
+                  >
+                    Restore selected file
+                  </button>
+                </div>
+              </aside>
+
+              <section className="flex min-h-0 flex-col">
+                <div className="flex items-center justify-between gap-2 border-b border-[var(--tf-border)] px-3 py-2">
+                  <div className="min-w-0 truncate font-mono text-[11px] text-[var(--tf-text)]">
+                    {gitComparisonState.comparison ||
+                    gitComparisonState.error ||
+                    gitComparisonState.isLoading
+                      ? "History comparison"
+                      : gitSnapshotState.path || "No file selected"}
+                  </div>
+                  <div className="shrink-0 text-[10px] uppercase tracking-[0.14em] text-[var(--tf-text-muted)]">
+                    {gitComparisonState.comparison ||
+                    gitComparisonState.error ||
+                    gitComparisonState.isLoading
+                      ? "Compare"
+                      : "Source preview"}
+                  </div>
+                </div>
+                <div className="flex min-h-0 flex-1 overflow-auto bg-[rgba(8,11,16,0.92)]">
+                  {gitComparisonState.comparison ||
+                  gitComparisonState.error ||
+                  gitComparisonState.isLoading ? (
+                    <GitComparisonPanel
+                      comparison={gitComparisonState.comparison}
+                      error={gitComparisonState.error}
+                      isLoading={gitComparisonState.isLoading}
+                    />
+                  ) : gitSnapshotState.error ? (
+                    <div className="m-3 rounded-[12px] border border-[rgba(235,96,91,0.2)] bg-[rgba(235,96,91,0.08)] px-3 py-2 text-[11px] text-[#ffd2ce]">
+                      {gitSnapshotState.error}
+                    </div>
+                  ) : gitSnapshotState.isLoading ? (
+                    <div className="px-4 py-3 text-[12px] text-[var(--tf-text-soft)]">
+                      Loading source...
+                    </div>
+                  ) : gitSnapshotState.path ? (
+                    <pre className="min-h-full whitespace-pre-wrap break-words px-4 py-3 font-mono text-[12px] leading-5 text-[var(--tf-text)]">
+                      {gitSnapshotState.content || " "}
+                    </pre>
+                  ) : (
+                    <div className="px-4 py-3 text-[12px] text-[var(--tf-text-soft)]">
+                      Select a file from the snapshot.
+                    </div>
+                  )}
+                </div>
+              </section>
+            </div>
+
+            <div className="flex items-center justify-between gap-2 px-4 py-3">
+              <div className="min-w-0 truncate font-mono text-[10px] text-[var(--tf-text-muted)]">
+                {gitSnapshotState.reference}
+              </div>
+              <div className="flex shrink-0 flex-wrap justify-end gap-2">
+                <select
+                  value={selectedSnapshotComparisonTarget}
+                  onChange={(event) =>
+                    setSelectedSnapshotComparisonTarget(event.target.value)
+                  }
+                  className="min-w-44 rounded-[12px] border border-[var(--tf-border)] bg-[rgba(9,12,18,0.82)] px-3 py-1.5 text-[11px] text-[var(--tf-text)] outline-none transition hover:border-[var(--tf-border-strong)]"
+                  title="Compare target"
+                >
+                  <option value="current">Current workspace</option>
+                  {git.commits
+                    .filter((commit) => commit.hash !== gitSnapshotState.reference)
+                    .map((commit) => (
+                      <option key={`snapshot-target:${commit.hash}`} value={commit.hash}>
+                        {commit.shortHash} - {commit.subject}
+                      </option>
+                    ))}
+                </select>
+                {gitComparisonState.comparison ||
+                gitComparisonState.error ||
+                gitComparisonState.isLoading ? (
+                  <button
+                    type="button"
+                    onClick={closeGitComparison}
+                    className="rounded-[12px] border border-[var(--tf-border)] bg-white/[0.03] px-3 py-1.5 text-[11px] font-medium text-[var(--tf-text)] transition hover:border-[var(--tf-border-strong)] hover:bg-white/[0.06]"
+                  >
+                    Source
+                  </button>
+                ) : null}
+                <button
+                  type="button"
+                  onClick={() =>
+                    void openGitComparison({
+                      baseReference: gitSnapshotState.reference,
+                      targetReference:
+                        selectedSnapshotComparisonTarget === "current"
+                          ? null
+                          : selectedSnapshotComparisonTarget,
+                    })
+                  }
+                  className="rounded-[12px] border border-[rgba(132,184,255,0.22)] bg-[rgba(132,184,255,0.08)] px-3 py-1.5 text-[11px] font-medium text-[#b7d6ff] transition hover:bg-[rgba(132,184,255,0.14)]"
+                >
+                  Compare all files
+                </button>
+                <button
+                  type="button"
+                  onClick={() =>
+                    void openGitComparison({
+                      baseReference: gitSnapshotState.reference,
+                      path: gitSnapshotState.path,
+                      targetReference:
+                        selectedSnapshotComparisonTarget === "current"
+                          ? null
+                          : selectedSnapshotComparisonTarget,
+                    })
+                  }
+                  disabled={!gitSnapshotState.path}
+                  className="rounded-[12px] border border-[rgba(231,145,58,0.24)] bg-[rgba(231,145,58,0.1)] px-3 py-1.5 text-[11px] font-medium text-[#f3bf80] transition hover:bg-[rgba(231,145,58,0.16)] disabled:cursor-default disabled:opacity-45"
+                >
+                  Compare file
+                </button>
+                <button
+                  type="button"
+                  onClick={() => void restoreSelectedSnapshotFile()}
+                  disabled={!gitSnapshotState.path}
+                  className="rounded-[12px] border border-[rgba(235,96,91,0.22)] bg-[rgba(235,96,91,0.08)] px-3 py-1.5 text-[11px] font-medium text-[#ffd2ce] transition hover:bg-[rgba(235,96,91,0.14)] disabled:cursor-default disabled:opacity-45"
+                >
+                  Restore file
+                </button>
+                <button
+                  type="button"
+                  onClick={() => void restoreSnapshotProject()}
+                  className="rounded-[12px] border border-[rgba(235,96,91,0.28)] bg-[rgba(235,96,91,0.12)] px-3 py-1.5 text-[11px] font-semibold text-[#ffd2ce] transition hover:bg-[rgba(235,96,91,0.18)]"
+                >
+                  Restore project
+                </button>
+                <button
+                  type="button"
+                  onClick={closeGitSnapshot}
+                  className="rounded-[12px] border border-[var(--tf-border)] bg-white/[0.03] px-3 py-1.5 text-[11px] font-medium text-[var(--tf-text)] transition hover:border-[var(--tf-border-strong)] hover:bg-white/[0.06]"
+                >
+                  Close
+                </button>
+              </div>
+            </div>
+          </div>
+        </div>
+      ) : null}
       {isGitInitDialogOpen ? (
         <div className="fixed inset-0 z-40 flex items-center justify-center bg-black/55 px-3 py-4 backdrop-blur-sm">
           <div className="w-full max-w-lg overflow-hidden rounded-[18px] border border-[var(--tf-border-strong)] bg-[var(--tf-panel)] shadow-[0_30px_90px_rgba(0,0,0,0.45)]">

@@ -343,6 +343,11 @@ export type WorkspaceContextValue = {
       line: number;
       path: string;
     }) => Promise<boolean>;
+    restoreGitFileFromHistory: (input: {
+      path: string;
+      reference: string;
+    }) => Promise<boolean>;
+    restoreGitProjectFromHistory: (reference: string) => Promise<boolean>;
     retryCompile: () => Promise<void>;
     saveActiveFile: (value?: string) => Promise<boolean>;
     searchWorkspace: (query: string) => Promise<WorkspaceSearchMatch[]>;

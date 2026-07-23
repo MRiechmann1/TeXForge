@@ -22,8 +22,12 @@ import {
   mergeGitReference,
   pullGitRepository,
   pushGitRepository,
+  readGitComparison,
   readGitHistory,
+  readGitSnapshot,
   readGitFileDiff,
+  restoreGitFileFromHistory,
+  restoreGitProjectFromHistory,
   stageGitPaths,
   unstageGitPaths,
 } from "@/lib/server/git";
@@ -33,20 +37,31 @@ import {
 } from "@/lib/server/workspace";
 import type {
   GitCommit,
+  GitComparison,
   GitDiffScope,
   GitFileDiff,
   GitRepositoryState,
+  WorkspaceEntry,
 } from "@/lib/workspace/types";
 
 type GitRouteResponse = {
+  comparison?: GitComparison;
   commits?: GitCommit[];
   diff?: GitFileDiff;
   git: GitRepositoryState;
   message?: string;
   ok: true;
+  safetySnapshotRef?: string | null;
+  safetySnapshotPath?: string | null;
+  snapshot?: {
+    content: string;
+    entries: WorkspaceEntry[];
+    path: string;
+    reference: string;
+  };
 };
 
-const GIT_GET_MODES = ["diff", "history", "status"] as const;
+const GIT_GET_MODES = ["compare", "diff", "history", "snapshot", "status"] as const;
 const GIT_ACTIONS = [
   "add-remote",
   "checkout",
@@ -59,6 +74,8 @@ const GIT_ACTIONS = [
   "merge",
   "pull",
   "push",
+  "restore-file",
+  "restore-project",
   "set-identity",
   "stage",
   "unstage",
@@ -76,10 +93,13 @@ export async function GET(req: NextRequest) {
     });
 
     if (!GIT_GET_MODES.includes(mode as (typeof GIT_GET_MODES)[number])) {
-      throw new RouteError("mode must be one of: status, diff.", {
-        code: "INVALID_QUERY",
-        status: 400,
-      });
+      throw new RouteError(
+        "mode must be one of: status, diff, history, snapshot, compare.",
+        {
+          code: "INVALID_QUERY",
+          status: 400,
+        }
+      );
     }
 
     if (mode === "diff") {
@@ -131,6 +151,55 @@ export async function GET(req: NextRequest) {
       });
     }
 
+    if (mode === "snapshot") {
+      const reference = req.nextUrl.searchParams.get("reference");
+
+      if (!reference) {
+        throw new RouteError("reference is required.", {
+          code: "MISSING_REFERENCE",
+          status: 400,
+        });
+      }
+
+      const snapshot = await readGitSnapshot({
+        mountedWorkspaceRoot,
+        path: req.nextUrl.searchParams.get("path"),
+        reference,
+        workspaceRoot,
+      });
+
+      return NextResponse.json<GitRouteResponse>({
+        git,
+        ok: true,
+        snapshot,
+      });
+    }
+
+    if (mode === "compare") {
+      const baseReference = req.nextUrl.searchParams.get("base");
+
+      if (!baseReference) {
+        throw new RouteError("base is required.", {
+          code: "MISSING_REFERENCE",
+          status: 400,
+        });
+      }
+
+      const comparison = await readGitComparison({
+        baseReference,
+        mountedWorkspaceRoot,
+        path: req.nextUrl.searchParams.get("path"),
+        targetReference: req.nextUrl.searchParams.get("target"),
+        workspaceRoot,
+      });
+
+      return NextResponse.json<GitRouteResponse>({
+        comparison,
+        git,
+        ok: true,
+      });
+    }
+
     return NextResponse.json<GitRouteResponse>({
       git,
       ok: true,
@@ -148,6 +217,8 @@ export async function POST(req: NextRequest) {
     const mountedWorkspaceRoot = WORKSPACE_ROOT;
     let git: GitRepositoryState;
     let message: string | undefined;
+    let safetySnapshotRef: string | null | undefined;
+    let safetySnapshotPath: string | null | undefined;
 
     if (action === "init") {
       git = await initializeGitRepository({
@@ -229,6 +300,31 @@ export async function POST(req: NextRequest) {
         workspaceRoot,
       });
       message = "Push completed.";
+    } else if (action === "restore-file") {
+      const restoreResult = await restoreGitFileFromHistory({
+        mountedWorkspaceRoot,
+        path: requireString(body, "path"),
+        reference: requireString(body, "reference"),
+        workspaceRoot,
+      });
+
+      git = restoreResult.git;
+      safetySnapshotPath = restoreResult.safetySnapshotPath;
+      message = restoreResult.safetySnapshotPath
+        ? `File restored. Safety snapshot: ${restoreResult.safetySnapshotPath}`
+        : "File restored.";
+    } else if (action === "restore-project") {
+      const restoreResult = await restoreGitProjectFromHistory({
+        mountedWorkspaceRoot,
+        reference: requireString(body, "reference"),
+        workspaceRoot,
+      });
+
+      git = restoreResult.git;
+      safetySnapshotRef = restoreResult.safetySnapshotRef;
+      message = restoreResult.safetySnapshotRef
+        ? `Project restored. Safety snapshot: ${restoreResult.safetySnapshotRef}`
+        : "Project restored.";
     } else {
       const paths = readGitPathArray(body);
 
@@ -262,6 +358,8 @@ export async function POST(req: NextRequest) {
       git,
       message,
       ok: true,
+      safetySnapshotRef,
+      safetySnapshotPath,
     });
   } catch (error) {
     return handleRouteError(error, "Unable to run the Git action.");

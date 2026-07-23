@@ -3365,6 +3365,87 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
     );
   }
 
+  async function restoreGitFileFromHistory(input: {
+    path: string;
+    reference: string;
+  }) {
+    const normalizedPath = normalizeClientPath(input.path);
+    const reference = input.reference.trim();
+
+    if (!normalizedPath || !reference) {
+      setLog("A file path and commit ref are required.");
+      return false;
+    }
+
+    const session = fileSessions[normalizedPath];
+
+    if (
+      session?.isLoaded &&
+      session.content !== session.savedContent &&
+      !(await requestConfirmation({
+        confirmLabel: "Restore",
+        danger: true,
+        message:
+          "Unsaved editor content for this file will be replaced after a safety snapshot is written.",
+        title: `Restore ${normalizedPath}?`,
+      }))
+    ) {
+      return false;
+    }
+
+    const restored = await runGitMutation(
+      {
+        action: "restore-file",
+        path: normalizedPath,
+        reference,
+      },
+      "File restored.",
+      { rehydrateActiveFile: true }
+    );
+
+    if (restored) {
+      await ensureFileLoaded(normalizedPath, true);
+    }
+
+    return restored;
+  }
+
+  async function restoreGitProjectFromHistory(reference: string) {
+    const normalizedReference = reference.trim();
+
+    if (!normalizedReference) {
+      setLog("A commit ref is required.");
+      return false;
+    }
+
+    if (
+      !(await requestConfirmation({
+        confirmLabel: "Restore project",
+        danger: true,
+        message:
+          "Tracked project files will be overwritten from history. Open editor changes will be saved first, then TeXForge will create a Git stash safety snapshot so you can apply it later.",
+        title: `Restore project from ${normalizedReference.slice(0, 12)}?`,
+      }))
+    ) {
+      return false;
+    }
+
+    const savedAllDirtyFiles = await saveDirtyOpenFiles();
+
+    if (!savedAllDirtyFiles) {
+      return false;
+    }
+
+    return runGitMutation(
+      {
+        action: "restore-project",
+        reference: normalizedReference,
+      },
+      "Project restored.",
+      { rehydrateActiveFile: true }
+    );
+  }
+
   async function commitGitChanges(message: string) {
     const identityReady = await ensureGitIdentityForCommit();
 
@@ -4399,6 +4480,8 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
       renameEntry,
       revealPreviewPositionInSource,
       revealSourceInPreview,
+      restoreGitFileFromHistory,
+      restoreGitProjectFromHistory,
       retryCompile,
       saveActiveFile,
       searchWorkspace,

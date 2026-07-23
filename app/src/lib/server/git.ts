@@ -1,6 +1,6 @@
 import path from "path";
 import { spawn } from "child_process";
-import { readFile, rm, stat, writeFile } from "fs/promises";
+import { mkdir, readFile, rm, stat, writeFile } from "fs/promises";
 
 import { RouteError } from "@/lib/server/api";
 import { redactGitRemoteSecrets } from "@/features/workspace/git-remote-auth";
@@ -8,11 +8,14 @@ import { normalizeWorkspacePath, resolveWorkspacePath } from "@/lib/server/works
 import type {
   GitBranch,
   GitChangeKind,
+  GitComparison,
   GitCommit,
   GitDiffScope,
   GitFileDiff,
   GitFileChange,
   GitRepositoryState,
+  WorkspaceEntry,
+  WorkspaceFile,
 } from "@/lib/workspace/types";
 
 type GitCommandResult = {
@@ -332,6 +335,67 @@ export async function discardGitPaths(options: {
   return detectGitRepository(options);
 }
 
+export async function restoreGitFileFromHistory(options: {
+  mountedWorkspaceRoot: string;
+  path: string;
+  reference: string;
+  workspaceRoot: string;
+}) {
+  const reference = normalizeRequiredGitReference(
+    options.reference,
+    "A commit ref is required."
+  );
+  const normalizedPath = normalizeWorkspacePath(options.path);
+
+  await ensureGitRepositoryAvailable(options);
+  await runGitCommandOrThrow(
+    ["cat-file", "-e", `${reference}:${normalizedPath}`],
+    options.workspaceRoot
+  );
+  const safetySnapshotPath = await createFileRestoreSafetySnapshot(
+    normalizedPath,
+    options.workspaceRoot
+  );
+  await runGitCommandOrThrow(
+    ["restore", `--source=${reference}`, "--worktree", "--", normalizedPath],
+    options.workspaceRoot
+  );
+
+  return {
+    git: await detectGitRepository(options),
+    safetySnapshotPath,
+  };
+}
+
+export async function restoreGitProjectFromHistory(options: {
+  mountedWorkspaceRoot: string;
+  reference: string;
+  workspaceRoot: string;
+}) {
+  const reference = normalizeRequiredGitReference(
+    options.reference,
+    "A commit ref is required."
+  );
+
+  await ensureGitRepositoryAvailable(options);
+  await runGitCommandOrThrow(
+    ["cat-file", "-e", `${reference}^{tree}`],
+    options.workspaceRoot
+  );
+  const safetySnapshotRef = await createProjectRestoreSafetySnapshot(
+    options.workspaceRoot
+  );
+  await runGitCommandOrThrow(
+    ["restore", `--source=${reference}`, "--worktree", ":/"],
+    options.workspaceRoot
+  );
+
+  return {
+    git: await detectGitRepository(options),
+    safetySnapshotRef,
+  };
+}
+
 export async function commitGitChanges(options: {
   message: string;
   mountedWorkspaceRoot: string;
@@ -539,6 +603,69 @@ export async function readGitFileDiff(options: {
     previousPath: change.previousPath,
     rawDiff,
     scope: options.scope,
+  };
+}
+
+export async function readGitComparison(options: {
+  baseReference: string;
+  mountedWorkspaceRoot: string;
+  path?: string | null;
+  targetReference?: string | null;
+  workspaceRoot: string;
+}): Promise<GitComparison> {
+  await ensureGitRepositoryAvailable(options);
+
+  const baseReference = normalizeRequiredGitReference(
+    options.baseReference,
+    "A base commit ref is required."
+  );
+  const targetReference = options.targetReference
+    ? normalizeRequiredGitReference(
+        options.targetReference,
+        "A target commit ref is required."
+      )
+    : "";
+  const normalizedPath = options.path
+    ? normalizeWorkspacePath(options.path, { allowEmpty: true })
+    : "";
+  const targetArgs = targetReference ? [targetReference] : [];
+  const pathArgs = normalizedPath ? ["--", normalizedPath] : [];
+  const [summaryResult, diffResult] = await Promise.all([
+    runGitCommandOrThrow(
+      [
+        "diff",
+        "--name-status",
+        "-z",
+        "--find-renames",
+        baseReference,
+        ...targetArgs,
+        ...pathArgs,
+      ],
+      options.workspaceRoot
+    ),
+    runGitCommandOrThrow(
+      [
+        "diff",
+        "--no-ext-diff",
+        "--no-color",
+        "--unified=3",
+        baseReference,
+        ...targetArgs,
+        ...pathArgs,
+      ],
+      options.workspaceRoot
+    ),
+  ]);
+  const rawDiff = diffResult.stdout.trimEnd();
+
+  return {
+    baseReference,
+    changes: parseGitNameStatus(summaryResult.stdout),
+    isBinary: normalizedPath ? isBinaryDiff(rawDiff) : false,
+    path: normalizedPath || null,
+    rawDiff,
+    targetReference: targetReference || "Current workspace",
+    targetType: targetReference ? "commit" : "current",
   };
 }
 
@@ -770,7 +897,7 @@ async function listGitHistory(
       "log",
       `--max-count=${options?.limit ?? 12}`,
       "--date=relative",
-      "--pretty=format:%H%x1f%h%x1f%an%x1f%ar%x1f%s",
+      "--pretty=format:%H%x1f%h%x1f%an%x1f%aI%x1f%ar%x1f%s",
       ...(options?.reference ? [options.reference] : []),
     ],
     workspaceRoot
@@ -789,11 +916,13 @@ async function listGitHistory(
         hash = "",
         shortHash = "",
         authorName = "",
+        authoredAt = "",
         relativeDate = "",
         subject = "",
       ] = line.split("\x1f");
 
       return {
+        authoredAt: authoredAt.trim() || null,
         authorName,
         hash,
         relativeDate,
@@ -937,6 +1066,116 @@ export async function readGitHistory(options: {
   });
 }
 
+export async function readGitSnapshot(options: {
+  mountedWorkspaceRoot: string;
+  path?: string | null;
+  reference: string;
+  workspaceRoot: string;
+}) {
+  await ensureGitRepositoryAvailable(options);
+
+  const reference = options.reference.trim();
+
+  if (!reference) {
+    throw new RouteError("A commit ref is required.", {
+      code: "MISSING_GIT_REFERENCE",
+      status: 400,
+    });
+  }
+
+  const entries = await listGitSnapshotEntries(reference, options.workspaceRoot);
+  const normalizedPath = options.path
+    ? normalizeWorkspacePath(options.path, { allowEmpty: true })
+    : "";
+  const selectedPath =
+    normalizedPath ||
+    entries.find(
+      (entry): entry is WorkspaceFile =>
+        entry.kind === "file" &&
+        [".tex", ".bib", ".md", ".txt"].includes(entry.extension.toLowerCase())
+    )?.path ||
+    entries.find((entry): entry is WorkspaceFile => entry.kind === "file")?.path ||
+    "";
+  const selectedEntry = selectedPath
+    ? entries.find((entry) => entry.kind === "file" && entry.path === selectedPath)
+    : null;
+  const content = selectedEntry
+    ? await readGitSnapshotFile(reference, selectedEntry.path, options.workspaceRoot)
+    : "";
+
+  return {
+    content,
+    entries,
+    path: selectedEntry?.path ?? "",
+    reference,
+  };
+}
+
+async function listGitSnapshotEntries(reference: string, workspaceRoot: string) {
+  const result = await runGitCommandOrThrow(
+    ["ls-tree", "-r", "-z", "--long", reference],
+    workspaceRoot
+  );
+  const files = result.stdout
+    .split("\0")
+    .map((entry) => entry.trim())
+    .filter(Boolean)
+    .map((entry): WorkspaceEntry | null => {
+      const match = entry.match(/^\d+\s+\w+\s+[a-f0-9]+\s+(-|\d+)\t(.+)$/);
+
+      if (!match) {
+        return null;
+      }
+
+      const entryPath = normalizeGitPath(match[2]);
+      const size = match[1] === "-" ? 0 : Number.parseInt(match[1], 10);
+
+      return {
+        extension: path.extname(entryPath),
+        kind: "file",
+        name: path.posix.basename(entryPath),
+        path: entryPath,
+        size: Number.isFinite(size) ? size : 0,
+      };
+    })
+    .filter((entry): entry is WorkspaceEntry => entry !== null);
+  const directories = new Map<string, WorkspaceEntry>();
+
+  for (const file of files) {
+    const segments = file.path.split("/");
+
+    for (let index = 1; index < segments.length; index += 1) {
+      const directoryPath = segments.slice(0, index).join("/");
+
+      directories.set(directoryPath, {
+        extension: "",
+        kind: "directory",
+        name: segments[index - 1],
+        path: directoryPath,
+        size: 0,
+      });
+    }
+  }
+
+  return [...directories.values(), ...files].sort((left, right) =>
+    left.path.localeCompare(right.path)
+  );
+}
+
+async function readGitSnapshotFile(
+  reference: string,
+  filePath: string,
+  workspaceRoot: string
+) {
+  const normalizedPath = normalizeWorkspacePath(filePath);
+  const result = await runGitCommandOrThrow(
+    ["show", `${reference}:${normalizedPath}`],
+    workspaceRoot
+  );
+
+  return result.stdout;
+}
+
 function normalizeGitPaths(paths: string[]) {
   const normalizedPaths = paths
     .map((path) => normalizeWorkspacePath(path))
@@ -950,6 +1189,93 @@ function normalizeGitPaths(paths: string[]) {
   }
 
   return normalizedPaths;
+}
+
+async function createFileRestoreSafetySnapshot(
+  filePath: string,
+  workspaceRoot: string
+) {
+  const { resolvedPath } = resolveWorkspacePath(filePath, { workspaceRoot });
+
+  try {
+    const fileStat = await stat(resolvedPath);
+
+    if (!fileStat.isFile()) {
+      throw new RouteError("Only files can be restored from history.", {
+        code: "EXPECTED_FILE",
+        status: 409,
+      });
+    }
+  } catch (error) {
+    if (
+      typeof error === "object" &&
+      error !== null &&
+      "code" in error &&
+      error.code === "ENOENT"
+    ) {
+      return null;
+    }
+
+    throw error;
+  }
+
+  const timestamp = new Date().toISOString().replaceAll(":", "-").replaceAll(".", "-");
+  const blobResult = await runGitCommandOrThrow(
+    ["hash-object", "-w", "--", filePath],
+    workspaceRoot
+  );
+  const gitDirResult = await runGitCommandOrThrow(
+    ["rev-parse", "--git-dir"],
+    workspaceRoot
+  );
+  const gitDirectory = gitDirResult.stdout.trim();
+  const resolvedGitDirectory = path.isAbsolute(gitDirectory)
+    ? gitDirectory
+    : path.join(workspaceRoot, gitDirectory);
+  const safetySnapshotPath = `texforge-safety/${timestamp}.json`;
+  const safetySnapshotFullPath = path.join(resolvedGitDirectory, safetySnapshotPath);
+  const metadata = {
+    blobHash: blobResult.stdout.trim(),
+    createdAt: new Date().toISOString(),
+    path: filePath,
+    reason: "restore-file",
+  };
+
+  await mkdir(path.dirname(safetySnapshotFullPath), { recursive: true });
+  await writeFile(safetySnapshotFullPath, `${JSON.stringify(metadata, null, 2)}\n`);
+  return `.git/${safetySnapshotPath}`;
+}
+
+async function createProjectRestoreSafetySnapshot(workspaceRoot: string) {
+  const timestamp = new Date().toISOString().replaceAll(":", "-").replaceAll(".", "-");
+  const message = `TeXForge safety snapshot before project restore ${timestamp}`;
+
+  await runGitCommandOrThrow(["stash", "push", "-m", message], workspaceRoot);
+
+  const stashResult = await runGitCommandOrThrow(
+    ["stash", "list", "--format=%gd%x1f%s", "-n", "1"],
+    workspaceRoot
+  );
+  const [stashRef, subject] = stashResult.stdout.trim().split("\x1f");
+
+  if (!stashRef || !subject?.includes(message)) {
+    return null;
+  }
+
+  return stashRef;
+}
+
+function normalizeRequiredGitReference(reference: string, message: string) {
+  const normalized = normalizeGitPath(reference);
+
+  if (!normalized) {
+    throw new RouteError(message, {
+      code: "MISSING_GIT_REFERENCE",
+      status: 400,
+    });
+  }
+
+  return normalized;
 }
 
 function readGitErrorMessage(stderr: string) {
@@ -987,6 +1313,50 @@ function mapGitStatusCode(
 
 function normalizeGitPath(value: string) {
   return value.trim().replaceAll("\\", "/");
+}
+
+function parseGitNameStatus(stdout: string): GitFileChange[] {
+  const tokens = stdout.split("\0").filter(Boolean);
+  const changes: GitFileChange[] = [];
+
+  for (let index = 0; index < tokens.length; index += 1) {
+    const status = tokens[index] ?? "";
+    const statusCode = status[0] ?? "";
+    const kind = mapGitStatusCode(statusCode, true);
+
+    if (!kind) {
+      continue;
+    }
+
+    if (statusCode === "R" || statusCode === "C") {
+      const previousPath = tokens[index + 1];
+      const nextPath = tokens[index + 2];
+      index += 2;
+
+      if (previousPath && nextPath) {
+        changes.push({
+          kind,
+          path: normalizeGitPath(nextPath),
+          previousPath: normalizeGitPath(previousPath),
+        });
+      }
+
+      continue;
+    }
+
+    const nextPath = tokens[index + 1];
+    index += 1;
+
+    if (nextPath) {
+      changes.push({
+        kind,
+        path: normalizeGitPath(nextPath),
+        previousPath: null,
+      });
+    }
+  }
+
+  return changes;
 }
 
 function normalizeRemoteBranchReference(reference: string) {
