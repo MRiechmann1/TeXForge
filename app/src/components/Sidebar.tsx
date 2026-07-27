@@ -30,6 +30,10 @@ import {
   EXPANDED_DIRECTORIES_STORAGE_KEY,
   SIDEBAR_TAB_STORAGE_KEY,
 } from "@/features/workspace/workspace-persistence";
+import {
+  isGeneratedFile,
+  isPreviewableWorkspacePath,
+} from "@/features/workspace/workspace-client";
 import type {
   ReviewThreadRange,
   ReviewThread,
@@ -1180,11 +1184,18 @@ function TreeRow({
       >
         <div className="flex min-w-0 flex-1 items-center gap-2 text-left">
           {isDirectory ? (
-            isExpanded ? (
-              <ChevronDown className="h-4 w-4 shrink-0 text-[var(--tf-text-muted)]" />
-            ) : (
-              <ChevronRight className="h-4 w-4 shrink-0 text-[var(--tf-text-muted)]" />
-            )
+            <button
+              type="button"
+              onClick={() => onToggleDirectory(node.path)}
+              className="flex h-4 w-4 shrink-0 items-center justify-center rounded text-[var(--tf-text-muted)] transition hover:text-[var(--tf-text)]"
+              title={isExpanded ? "Collapse folder" : "Expand folder"}
+            >
+              {isExpanded ? (
+                <ChevronDown className="h-4 w-4" />
+              ) : (
+                <ChevronRight className="h-4 w-4" />
+              )}
+            </button>
           ) : (
             <div className="w-4 shrink-0" />
           )}
@@ -1840,8 +1851,16 @@ export default function Sidebar() {
   }, []);
 
   const tree = useMemo(
-    () => buildTree(directories, sourceFiles),
-    [directories, sourceFiles]
+    () =>
+      buildTree(
+        directories,
+        files.filter(
+          (file) =>
+            !isGeneratedFile(file, new Set([".aux", ".bbl", ".bcf", ".blg", ".fdb_latexmk", ".fls", ".log", ".out", ".synctex.gz"])) ||
+            isPreviewableWorkspacePath(file.path)
+        )
+      ),
+    [directories, files]
   );
   const diagnosticSummaryMap = useMemo(
     () => createDiagnosticSummaryMap(directories, diagnostics),
@@ -3326,7 +3345,10 @@ export default function Sidebar() {
           </div>
         </div>
 
-        <div className="min-h-0 flex-1 overflow-auto pr-1" style={{ scrollbarGutter: "stable" }}>
+        <div
+          className="min-h-0 flex-1 overflow-auto pr-1"
+          style={{ scrollbarGutter: "stable" }}
+        >
         <section
           className={activeTab === "files" ? "flex min-h-0 flex-col" : "hidden"}
           onDragEnter={(event) => {

@@ -63,7 +63,7 @@ export default function Console() {
                           line: diagnostic.line,
                         });
                       }}
-                      className={`truncate text-xs text-[var(--tf-text)] ${
+                      className={`truncate text-[11px] text-[var(--tf-text)] ${
                         isNavigable ? "hover:text-white" : "cursor-default"
                       }`}
                     >
@@ -125,7 +125,7 @@ export default function Console() {
         </div>
       ) : null}
 
-      <div className="min-h-0 flex-1 overflow-auto px-3 py-2 font-mono text-xs leading-6 whitespace-pre-wrap text-[#c5ccd5]">
+      <div className="min-h-0 flex-1 overflow-auto px-3 py-2 font-mono text-[11px] leading-5 whitespace-pre-wrap text-[#c5ccd5]">
         {log}
       </div>
     </section>

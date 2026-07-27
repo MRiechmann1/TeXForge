@@ -1,11 +1,24 @@
 "use client";
 
-import { useEffect, useMemo, useRef, useState, type ComponentProps } from "react";
+import {
+  useEffect,
+  useEffectEvent,
+  useMemo,
+  useRef,
+  useState,
+  type ComponentProps,
+  type WheelEvent,
+} from "react";
 import MonacoEditor from "@monaco-editor/react";
 import type * as MonacoNamespace from "monaco-editor";
 
 import type { ReviewThreadRange } from "@/features/workspace/workspace-core";
 import { useWorkspace } from "@/features/workspace/WorkspaceProvider";
+import { getWorkspacePreviewKind } from "@/features/workspace/workspace-client";
+import {
+  EDITOR_VIEW_STATE_STORAGE_KEY,
+  normalizeWorkspaceStorageKey,
+} from "@/features/workspace/workspace-persistence";
 import {
   createExportFileName,
   createLlmExportFileName,
@@ -41,6 +54,8 @@ type WorkspaceLabel = {
 type WorkspaceAssistIndex = {
   labels: WorkspaceLabel[];
 };
+
+type StoredEditorViewStateMap = Record<string, Record<string, unknown>>;
 
 const LATEX_COMMAND_COMPLETIONS: LatexCompletion[] = [
   { label: "\\author", insertText: "\\author{${1:Author Name}}", detail: "Set document author", kind: "command" },
@@ -252,6 +267,53 @@ function completionKindFor(
   }
 }
 
+function readStoredEditorViewStates() {
+  if (typeof window === "undefined") {
+    return {} as StoredEditorViewStateMap;
+  }
+
+  try {
+    const rawValue = window.localStorage.getItem(EDITOR_VIEW_STATE_STORAGE_KEY);
+
+    if (!rawValue) {
+      return {};
+    }
+
+    const parsedValue = JSON.parse(rawValue) as unknown;
+    return typeof parsedValue === "object" && parsedValue !== null
+      ? (parsedValue as StoredEditorViewStateMap)
+      : {};
+  } catch {
+    return {};
+  }
+}
+
+function writeStoredEditorViewState(
+  workspaceStorageKey: string,
+  filePath: string,
+  viewState: unknown
+) {
+  if (typeof window === "undefined" || !filePath) {
+    return;
+  }
+
+  try {
+    const currentStates = readStoredEditorViewStates();
+    currentStates[workspaceStorageKey] = {
+      ...(currentStates[workspaceStorageKey] ?? {}),
+      [filePath]: viewState,
+    };
+    window.localStorage.setItem(
+      EDITOR_VIEW_STATE_STORAGE_KEY,
+      JSON.stringify(currentStates)
+    );
+  } catch {}
+}
+
+function readStoredEditorViewState(workspaceStorageKey: string, filePath: string) {
+  return readStoredEditorViewStates()[workspaceStorageKey]?.[filePath] ?? null;
+}
+
 function getSelectionReviewRange(
   selection: MonacoNamespace.Selection | MonacoNamespace.Range | null | undefined,
   model?: MonacoNamespace.editor.ITextModel | null
@@ -417,6 +479,11 @@ function resolveEditorLanguage(filePath: string) {
   }
 
   return "plaintext";
+}
+
+function renderPreviewLabel(filePath: string) {
+  const extension = filePath.split(".").at(-1)?.toUpperCase() ?? "FILE";
+  return extension;
 }
 
 const registerEditorLanguages: MonacoBeforeMount = (monaco) => {
@@ -623,6 +690,7 @@ export default function Editor() {
     openFiles,
     project,
     reviewThreads,
+    workspacePath,
     wordSuggestionsEnabled,
     zotero,
     ui: { editorJumpTarget, pendingCitationInsert },
@@ -630,23 +698,32 @@ export default function Editor() {
       clearPendingCitationInsert,
       clearEditorJumpTarget,
       closeActiveFile,
+      closeOpenFiles,
       highlightReviewThread,
       openFile,
       revealSourceInPreview,
       saveActiveFile,
       setContent,
-      setWordSuggestionsEnabled,
     },
   } = useWorkspace();
   const editorRef = useRef<MonacoEditorInstance | null>(null);
   const completionProviderDisposableRef = useRef<{ dispose: () => void } | null>(null);
   const applyingExternalContentRef = useRef(false);
   const exportMenuRef = useRef<HTMLDivElement | null>(null);
+  const tabListRef = useRef<HTMLDivElement | null>(null);
+  const tabContextMenuRef = useRef<HTMLDivElement | null>(null);
   const reviewDecorationsRef = useRef<string[]>([]);
+  const lastRestoredViewStateKeyRef = useRef<string | null>(null);
+  const persistViewStateTimeoutRef = useRef<number | null>(null);
   const [monaco, setMonaco] = useState<MonacoInstance | null>(null);
   const [cursorPosition, setCursorPosition] = useState({ column: 1, line: 1 });
   const [exportStatus, setExportStatus] = useState<string | null>(null);
   const [isExportMenuOpen, setIsExportMenuOpen] = useState(false);
+  const [tabContextMenu, setTabContextMenu] = useState<{
+    path: string;
+    x: number;
+    y: number;
+  } | null>(null);
   const [workspaceAssistIndex, setWorkspaceAssistIndex] = useState<WorkspaceAssistIndex>({
     labels: [],
   });
@@ -702,10 +779,71 @@ export default function Editor() {
     () => resolveEditorLanguage(activeFile),
     [activeFile]
   );
+  const activePreviewKind = useMemo(
+    () => getWorkspacePreviewKind(activeFile),
+    [activeFile]
+  );
+  const isPreviewFile = activePreviewKind !== "text";
+  const rawFileUrl = activeFile
+    ? `/api/file?mode=raw&path=${encodeURIComponent(activeFile)}`
+    : "";
+  const canEditText = hasActiveFile && !isPreviewFile;
+  const workspaceStorageKey = useMemo(
+    () => normalizeWorkspaceStorageKey(workspacePath),
+    [workspacePath]
+  );
+
+  function persistCurrentEditorViewState() {
+    const editor = editorRef.current;
+    const model = editor?.getModel();
+
+    if (!editor || !model) {
+      return;
+    }
+
+    const currentPath = normalizeModelPath(model.uri.path);
+
+    if (!currentPath) {
+      return;
+    }
+
+    const viewState = editor.saveViewState();
+
+    if (!viewState) {
+      return;
+    }
+
+    writeStoredEditorViewState(workspaceStorageKey, currentPath, viewState);
+  }
+
+  function schedulePersistCurrentEditorViewState() {
+    if (typeof window === "undefined") {
+      return;
+    }
+
+    if (persistViewStateTimeoutRef.current !== null) {
+      window.clearTimeout(persistViewStateTimeoutRef.current);
+    }
+
+    persistViewStateTimeoutRef.current = window.setTimeout(() => {
+      persistViewStateTimeoutRef.current = null;
+      persistCurrentEditorViewState();
+    }, 180);
+  }
 
   useEffect(() => {
     activeFileRef.current = activeFile;
   }, [activeFile]);
+
+  useEffect(() => {
+    return () => {
+      if (persistViewStateTimeoutRef.current !== null) {
+        window.clearTimeout(persistViewStateTimeoutRef.current);
+      }
+
+      persistCurrentEditorViewState();
+    };
+  }, [workspaceStorageKey]);
 
   useEffect(() => {
     bibliographyEntriesRef.current = bibliography.entries;
@@ -714,6 +852,29 @@ export default function Editor() {
   useEffect(() => {
     contentRef.current = content;
   }, [content]);
+
+  useEffect(() => {
+    if (!tabContextMenu) {
+      return;
+    }
+
+    const handlePointerDown = (event: MouseEvent) => {
+      if (
+        tabContextMenuRef.current &&
+        event.target instanceof Node &&
+        tabContextMenuRef.current.contains(event.target)
+      ) {
+        return;
+      }
+
+      setTabContextMenu(null);
+    };
+
+    window.addEventListener("mousedown", handlePointerDown);
+    return () => {
+      window.removeEventListener("mousedown", handlePointerDown);
+    };
+  }, [tabContextMenu]);
 
   useEffect(() => {
     const editor = editorRef.current;
@@ -870,6 +1031,47 @@ export default function Editor() {
   }, [clearPendingCitationInsert, pendingCitationInsert]);
 
   useEffect(() => {
+    const editor = editorRef.current;
+    const model = editor?.getModel();
+
+    if (
+      !editor ||
+      !model ||
+      !activeFile ||
+      isLoading ||
+      isPreviewFile ||
+      normalizeModelPath(model.uri.path) !== activeFile
+    ) {
+      return;
+    }
+
+    const restoreKey = `${workspaceStorageKey}:${activeFile}`;
+
+    if (lastRestoredViewStateKeyRef.current === restoreKey) {
+      return;
+    }
+
+    const storedViewState = readStoredEditorViewState(workspaceStorageKey, activeFile);
+
+    if (storedViewState) {
+      editor.restoreViewState(
+        storedViewState as Parameters<typeof editor.restoreViewState>[0]
+      );
+    }
+
+    const position = editor.getPosition();
+
+    if (position) {
+      setCursorPosition({
+        column: position.column,
+        line: position.lineNumber,
+      });
+    }
+
+    lastRestoredViewStateKeyRef.current = restoreKey;
+  }, [activeFile, isLoading, isPreviewFile, workspaceStorageKey]);
+
+  useEffect(() => {
     if (!monaco) {
       return;
     }
@@ -969,6 +1171,54 @@ export default function Editor() {
     };
   }, [activeFile, activeFileReviewThreads, content, isLoading, monaco]);
 
+  const copySelectedEditorExport = useEffectEvent(
+    async (format: LatexExportFormat) => {
+      if (!activeFile) {
+        return;
+      }
+
+      const selectedText = readSelectedEditorText();
+
+      if (!selectedText) {
+        return;
+      }
+
+      const exportedContent = readSelectionExport(selectedText, format);
+
+      try {
+        await navigator.clipboard.writeText(exportedContent);
+        showExportStatus(
+          format === "markdown"
+            ? "Copied selection as Markdown"
+            : "Copied selection as plain text"
+        );
+      } catch {
+        showExportStatus("Clipboard unavailable");
+      }
+    }
+  );
+
+  const copySelectedEditorLlmExport = useEffectEvent(async () => {
+    if (!activeFile) {
+      return;
+    }
+
+    const selectedText = readSelectedEditorText();
+
+    if (!selectedText) {
+      return;
+    }
+
+    const exportedContent = readSelectionLlmExport(selectedText);
+
+    try {
+      await navigator.clipboard.writeText(exportedContent);
+      showExportStatus("Copied selection as LLM export");
+    } catch {
+      showExportStatus("Clipboard unavailable");
+    }
+  });
+
   useEffect(() => {
     const editor = editorRef.current;
 
@@ -1038,12 +1288,45 @@ export default function Editor() {
         );
       },
     });
+    const exportSelectionMarkdownActionDisposable = editor.addAction({
+      contextMenuGroupId: "9_cutcopypaste",
+      contextMenuOrder: 2.1,
+      id: "texforge-export-selection-markdown",
+      label: "Export selection as Markdown",
+      precondition: "editorHasSelection",
+      run: async () => {
+        await copySelectedEditorExport("markdown");
+      },
+    });
+    const exportSelectionPlainActionDisposable = editor.addAction({
+      contextMenuGroupId: "9_cutcopypaste",
+      contextMenuOrder: 2.2,
+      id: "texforge-export-selection-plain",
+      label: "Export selection as plain text",
+      precondition: "editorHasSelection",
+      run: async () => {
+        await copySelectedEditorExport("plain");
+      },
+    });
+    const exportSelectionLlmActionDisposable = editor.addAction({
+      contextMenuGroupId: "9_cutcopypaste",
+      contextMenuOrder: 2.3,
+      id: "texforge-export-selection-llm",
+      label: "Export selection as LLM handoff",
+      precondition: "editorHasSelection",
+      run: async () => {
+        await copySelectedEditorLlmExport();
+      },
+    });
 
     return () => {
       mouseDownDisposable.dispose();
       addReviewActionDisposable.dispose();
+      exportSelectionMarkdownActionDisposable.dispose();
+      exportSelectionPlainActionDisposable.dispose();
+      exportSelectionLlmActionDisposable.dispose();
     };
-  }, [activeFileReviewThreads, highlightReviewThread, monaco]);
+  }, [activeFileReviewThreads, copySelectedEditorExport, copySelectedEditorLlmExport, highlightReviewThread, monaco]);
 
   useEffect(() => {
     if (!monaco) {
@@ -1322,12 +1605,14 @@ export default function Editor() {
     };
   }, [monaco]);
 
-  function toggleWordSuggestions() {
-    setWordSuggestionsEnabled(!wordSuggestionsEnabled);
-  }
-
   function readExport(format: LatexExportFormat) {
     return createReadableLatexExport(content, format, {
+      exportConfig: project.config.export,
+    });
+  }
+
+  function readSelectionExport(source: string, format: LatexExportFormat) {
+    return createReadableLatexExport(source, format, {
       exportConfig: project.config.export,
     });
   }
@@ -1338,6 +1623,29 @@ export default function Editor() {
       filePath: activeFile,
       projectName: project.config.projectName,
     });
+  }
+
+  function readSelectionLlmExport(source: string) {
+    return createLlmLatexExport(source, {
+      exportConfig: project.config.export,
+      filePath: activeFile,
+      includeMetadata: false,
+      projectName: project.config.projectName,
+    });
+  }
+
+  function readSelectedEditorText() {
+    const editor = editorRef.current;
+    const model = editor?.getModel();
+    const selection = editor?.getSelection();
+
+    if (!editor || !model || !selection || selection.isEmpty()) {
+      showExportStatus("Select text to export");
+      return null;
+    }
+
+    const selectedText = model.getValueInRange(selection);
+    return selectedText.trim().length > 0 ? selectedText : null;
   }
 
   function showExportStatus(message: string) {
@@ -1425,30 +1733,65 @@ export default function Editor() {
     showExportStatus("Downloaded LLM export");
   }
 
-  async function addReviewNoteAtCursor() {
-    if (!activeFile) {
+  function handleTabWheel(event: WheelEvent<HTMLDivElement>) {
+    const container = tabListRef.current;
+
+    if (!container || Math.abs(event.deltaY) <= Math.abs(event.deltaX)) {
       return;
     }
 
-    const selection = editorRef.current?.getSelection();
+    event.preventDefault();
+    container.scrollLeft += event.deltaY;
+  }
 
-    window.dispatchEvent(
-      new CustomEvent("texforge:start-source-review-note", {
-        detail: {
-          line: cursorPosition.line,
-          path: activeFile,
-          range: getSelectionReviewRange(selection, editorRef.current?.getModel()),
-          title: "Source note",
-        },
-      })
-    );
+  async function handleTabCloseAction(
+    action: "all" | "left" | "others" | "right",
+    path: string
+  ) {
+    const tabIndex = openTabs.findIndex((tab) => tab.path === path);
+
+    if (tabIndex < 0) {
+      setTabContextMenu(null);
+      return;
+    }
+
+    let targetPaths: string[] = [];
+
+    switch (action) {
+      case "all":
+        targetPaths = openTabs.map((tab) => tab.path);
+        break;
+      case "left":
+        targetPaths = openTabs.slice(0, tabIndex).map((tab) => tab.path);
+        break;
+      case "others":
+        targetPaths = openTabs
+          .filter((tab) => tab.path !== path)
+          .map((tab) => tab.path);
+        break;
+      case "right":
+        targetPaths = openTabs.slice(tabIndex + 1).map((tab) => tab.path);
+        break;
+    }
+
+    setTabContextMenu(null);
+
+    if (targetPaths.length === 0) {
+      return;
+    }
+
+    await closeOpenFiles(targetPaths);
   }
 
   return (
     <section className="flex h-full flex-col overflow-hidden rounded-[14px] border border-[var(--tf-border)] bg-[var(--tf-panel)] shadow-[inset_0_1px_0_rgba(255,255,255,0.03)]">
       <div className="shrink-0 border-b border-[var(--tf-border)] bg-[rgba(255,255,255,0.015)]">
         <div className="flex items-center gap-2 px-2 py-1.5">
-          <div className="flex min-w-0 flex-1 gap-1 overflow-auto">
+          <div
+            ref={tabListRef}
+            onWheel={handleTabWheel}
+            className="flex min-w-0 flex-1 gap-1 overflow-auto"
+          >
             {openTabs.map((file) => {
               const active = file.path === activeFile;
               const dirty = dirtyOpenFiles.includes(file.path);
@@ -1456,6 +1799,14 @@ export default function Editor() {
               return (
                 <div
                   key={file.path}
+                  onContextMenu={(event) => {
+                    event.preventDefault();
+                    setTabContextMenu({
+                      path: file.path,
+                      x: event.clientX,
+                      y: event.clientY,
+                    });
+                  }}
                   className={`flex shrink-0 items-center gap-1.5 rounded-md px-2 py-1 transition ${
                     active
                       ? "bg-white/[0.07] text-[var(--tf-text)]"
@@ -1488,33 +1839,49 @@ export default function Editor() {
             })}
           </div>
 
+          {tabContextMenu ? (
+            <div
+              ref={tabContextMenuRef}
+              className="fixed z-40 w-40 rounded-[14px] border border-[var(--tf-border)] bg-[rgba(17,21,28,0.98)] p-1.5 shadow-[0_20px_45px_rgba(0,0,0,0.35)] backdrop-blur"
+              style={{ left: tabContextMenu.x, top: tabContextMenu.y }}
+            >
+              <button
+                type="button"
+                onClick={() => void handleTabCloseAction("all", tabContextMenu.path)}
+                className="w-full rounded-[10px] px-2.5 py-2 text-left text-[11px] text-[var(--tf-text)] transition hover:bg-white/[0.05]"
+              >
+                Close all
+              </button>
+              <button
+                type="button"
+                onClick={() => void handleTabCloseAction("left", tabContextMenu.path)}
+                className="w-full rounded-[10px] px-2.5 py-2 text-left text-[11px] text-[var(--tf-text)] transition hover:bg-white/[0.05]"
+              >
+                Close to the left
+              </button>
+              <button
+                type="button"
+                onClick={() => void handleTabCloseAction("right", tabContextMenu.path)}
+                className="w-full rounded-[10px] px-2.5 py-2 text-left text-[11px] text-[var(--tf-text)] transition hover:bg-white/[0.05]"
+              >
+                Close to the right
+              </button>
+              <button
+                type="button"
+                onClick={() => void handleTabCloseAction("others", tabContextMenu.path)}
+                className="w-full rounded-[10px] px-2.5 py-2 text-left text-[11px] text-[var(--tf-text)] transition hover:bg-white/[0.05]"
+              >
+                Close others
+              </button>
+            </div>
+          ) : null}
+
           <div className="flex shrink-0 items-center gap-1">
-            <button
-              type="button"
-              onClick={toggleWordSuggestions}
-              className={`rounded-lg border px-2 py-1 text-[10px] font-medium transition ${
-                wordSuggestionsEnabled
-                  ? "border-[rgba(132,184,255,0.18)] bg-[rgba(132,184,255,0.08)] text-[#b7d6ff] hover:bg-[rgba(132,184,255,0.14)]"
-                  : "border-[var(--tf-border)] bg-white/[0.03] text-[var(--tf-text-muted)] hover:border-[var(--tf-border-strong)] hover:bg-white/[0.06] hover:text-[var(--tf-text)]"
-              }`}
-              title="Toggle generic word-based autocomplete"
-            >
-              Words {wordSuggestionsEnabled ? "On" : "Off"}
-            </button>
-            <button
-              type="button"
-              onClick={() => void addReviewNoteAtCursor()}
-              disabled={!hasActiveFile || isLoading}
-              className="rounded-lg border border-[rgba(132,184,255,0.18)] bg-[rgba(132,184,255,0.08)] px-2 py-1 text-[10px] font-medium text-[#b7d6ff] transition hover:bg-[rgba(132,184,255,0.14)] disabled:cursor-default disabled:opacity-60"
-              title="Create a review note for the current selection or line"
-            >
-              Note
-            </button>
             <div className="relative" ref={exportMenuRef}>
               <button
                 type="button"
                 onClick={() => setIsExportMenuOpen((currentValue) => !currentValue)}
-                disabled={!hasActiveFile || isLoading}
+                disabled={!canEditText || isLoading}
                 className="rounded-lg border border-[var(--tf-border)] bg-white/[0.03] px-2 py-1 text-[10px] font-medium text-[var(--tf-text)] transition hover:border-[var(--tf-border-strong)] hover:bg-white/[0.06] disabled:cursor-default disabled:opacity-60"
               >
                 Export
@@ -1576,7 +1943,7 @@ export default function Editor() {
                   path: activeFile,
                 })
               }
-              disabled={!hasActiveFile || isLoading}
+              disabled={!canEditText || isLoading}
               className="rounded-lg border border-[var(--tf-border)] bg-white/[0.03] px-2 py-1 text-[10px] font-medium text-[var(--tf-text)] transition hover:border-[var(--tf-border-strong)] hover:bg-white/[0.06] disabled:cursor-default disabled:opacity-60"
             >
               Reveal
@@ -1584,16 +1951,16 @@ export default function Editor() {
             <button
               type="button"
               onClick={() => void saveActiveFile()}
-              disabled={!hasActiveFile || isLoading}
+              disabled={!canEditText || isLoading}
               className="rounded-lg border border-[var(--tf-border)] bg-white/[0.03] px-2 py-1 text-[10px] font-medium text-[var(--tf-text)] transition hover:border-[var(--tf-border-strong)] hover:bg-white/[0.06] disabled:cursor-default disabled:opacity-60"
             >
-              {isSaving ? "Saving..." : isDirty ? "Save" : "Saved"}
+              {canEditText ? (isSaving ? "Saving..." : isDirty ? "Save" : "Saved") : "Preview"}
             </button>
           </div>
         </div>
 
         <div className="flex min-w-0 flex-wrap items-center gap-2 border-t border-white/[0.04] px-2 py-1 text-[10px] uppercase tracking-[0.12em] text-[var(--tf-text-muted)]">
-          <span>{isDirty ? "Unsaved" : "Saved"}</span>
+          <span>{canEditText ? (isDirty ? "Unsaved" : "Saved") : "Preview"}</span>
           <span>{dirtyOpenFiles.length} unsaved</span>
           <span className={activeFileErrorCount > 0 ? "text-[#f1a29d]" : ""}>
             {activeFileErrorCount} error{activeFileErrorCount === 1 ? "" : "s"}
@@ -1608,73 +1975,119 @@ export default function Editor() {
 
       <div className="min-h-0 flex-1 bg-[#17191d]">
         {hasActiveFile ? (
-          <MonacoEditor
-            height="100%"
-            language={editorLanguage}
-            path={activeFile}
-            saveViewState
-            beforeMount={registerEditorLanguages}
-            onMount={(editor, nextMonaco) => {
-              editorRef.current = editor;
-              setMonaco(nextMonaco);
-              const position = editor.getPosition();
+          isPreviewFile ? (
+            <div className="flex h-full flex-col">
+              <div className="flex items-center justify-between border-b border-[var(--tf-border)] bg-[rgba(255,255,255,0.02)] px-4 py-2">
+                <div className="text-[10px] uppercase tracking-[0.16em] text-[var(--tf-text-muted)]">
+                  {renderPreviewLabel(activeFile)} preview
+                </div>
+                <a
+                  href={rawFileUrl}
+                  target="_blank"
+                  rel="noreferrer"
+                  className="rounded-lg border border-[var(--tf-border)] bg-white/[0.03] px-2 py-1 text-[10px] font-medium text-[var(--tf-text)] transition hover:border-[var(--tf-border-strong)] hover:bg-white/[0.06]"
+                >
+                  Open raw
+                </a>
+              </div>
+              <div className="min-h-0 flex-1 overflow-auto p-4">
+                {activePreviewKind === "pdf" ? (
+                  <iframe
+                    key={rawFileUrl}
+                    src={rawFileUrl}
+                    title={activeFile}
+                    className="h-full w-full rounded-[14px] border border-[var(--tf-border)] bg-white"
+                  />
+                ) : (
+                  <div className="flex h-full items-center justify-center">
+                    <img
+                      key={rawFileUrl}
+                      src={rawFileUrl}
+                      alt={activeFile}
+                      className="max-h-full max-w-full rounded-[14px] border border-[var(--tf-border)] bg-[rgba(255,255,255,0.02)] object-contain shadow-[0_18px_48px_rgba(0,0,0,0.3)]"
+                    />
+                  </div>
+                )}
+              </div>
+            </div>
+          ) : (
+            <MonacoEditor
+              height="100%"
+              language={editorLanguage}
+              path={activeFile}
+              saveViewState
+              beforeMount={registerEditorLanguages}
+              onMount={(editor, nextMonaco) => {
+                editorRef.current = editor;
+                setMonaco(nextMonaco);
+                const position = editor.getPosition();
 
-              if (position) {
-                setCursorPosition({
-                  column: position.column,
-                  line: position.lineNumber,
-                });
-              }
+                if (position) {
+                  setCursorPosition({
+                    column: position.column,
+                    line: position.lineNumber,
+                  });
+                }
 
-              editor.onDidChangeCursorPosition((event) => {
-                setCursorPosition({
-                  column: event.position.column,
-                  line: event.position.lineNumber,
+                editor.onDidChangeCursorPosition((event) => {
+                  setCursorPosition({
+                    column: event.position.column,
+                    line: event.position.lineNumber,
+                  });
+                  schedulePersistCurrentEditorViewState();
                 });
-              });
-            }}
-            theme="texforge-nocturne"
-            defaultValue={content}
-            onChange={(value, event) => {
-              if (!applyingExternalContentRef.current) {
-                setContent(
-                  value ?? "",
-                  event.changes.map((change) => ({
-                    range: {
-                      endColumn: change.range.endColumn,
-                      endLineNumber: change.range.endLineNumber,
-                      startColumn: change.range.startColumn,
-                      startLineNumber: change.range.startLineNumber,
-                    },
-                    text: change.text,
-                  }))
-                );
-              }
-            }}
-            options={{
-              quickSuggestions: {
-                comments: false,
-                other: true,
-                strings: true,
-              },
-              minimap: { enabled: false },
-              fontFamily:
-                '"JetBrains Mono", "SFMono-Regular", Consolas, "Liberation Mono", Menlo, monospace',
-              fontSize: 15,
-              lineHeight: 24,
-              padding: { top: 18 },
-              smoothScrolling: true,
-              wordWrap: "bounded",
-              scrollBeyondLastLine: false,
-              overviewRulerBorder: false,
-              renderLineHighlight: "gutter",
-              glyphMargin: true,
-              snippetSuggestions: "top",
-              suggestOnTriggerCharacters: true,
-              tabSize: 2,
-              wordBasedSuggestions: wordSuggestionsEnabled ? "currentDocument" : "off",
-            }}
-          />
+                editor.onDidScrollChange(() => {
+                  schedulePersistCurrentEditorViewState();
+                });
+                editor.onDidBlurEditorText(() => {
+                  persistCurrentEditorViewState();
+                });
+              }}
+              theme="texforge-nocturne"
+              defaultValue={content}
+              onChange={(value, event) => {
+                if (!applyingExternalContentRef.current) {
+                  setContent(
+                    value ?? "",
+                    event.changes.map((change) => ({
+                      range: {
+                        endColumn: change.range.endColumn,
+                        endLineNumber: change.range.endLineNumber,
+                        startColumn: change.range.startColumn,
+                        startLineNumber: change.range.startLineNumber,
+                      },
+                      text: change.text,
+                    }))
+                  );
+                }
+
+                schedulePersistCurrentEditorViewState();
+              }}
+              options={{
+                quickSuggestions: {
+                  comments: false,
+                  other: true,
+                  strings: true,
+                },
+                minimap: { enabled: false },
+                fontFamily:
+                  '"JetBrains Mono", "SFMono-Regular", Consolas, "Liberation Mono", Menlo, monospace',
+                fontSize: 15,
+                lineHeight: 24,
+                padding: { top: 18 },
+                smoothScrolling: true,
+                wordWrap: "bounded",
+                scrollBeyondLastLine: false,
+                overviewRulerBorder: false,
+                renderLineHighlight: "gutter",
+                glyphMargin: true,
+                snippetSuggestions: "top",
+                suggestOnTriggerCharacters: true,
+                tabSize: 2,
+                wordBasedSuggestions: wordSuggestionsEnabled ? "currentDocument" : "off",
+              }}
+            />
+          )
         ) : (
           <div className="flex h-full items-center justify-center px-6 text-center">
             <div className="max-w-sm">
@@ -1682,8 +2095,8 @@ export default function Editor() {
                 No file selected
               </div>
               <p className="mt-3 text-sm leading-6 text-[var(--tf-text-soft)]">
-                Open a `.tex`, `.bib`, or project file from the workspace tree to
-                start editing.
+                Open a `.tex`, `.bib`, `.pdf`, or image file from the workspace tree
+                to edit or inspect it.
               </p>
             </div>
           </div>

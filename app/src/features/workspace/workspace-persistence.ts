@@ -3,14 +3,17 @@ export const RECENT_WORKSPACES_STORAGE_KEY = "texforge.recent-workspaces";
 export const EXPANDED_DIRECTORIES_STORAGE_KEY = "texforge.expanded-directories";
 export const SIDEBAR_TAB_STORAGE_KEY = "texforge.sidebar-tab";
 export const PDF_PREVIEW_STATE_STORAGE_KEY = "texforge.pdf-preview-state";
+export const PANEL_COLLAPSE_STORAGE_KEY = "texforge.panel-collapse-state";
 export const WORD_SUGGESTIONS_STORAGE_KEY = "texforge.editor.word-suggestions";
 export const CITATION_PREVIEW_LIMIT_STORAGE_KEY = "texforge.citations.preview-limit";
 export const ZOTERO_PREVIEW_LIMIT_STORAGE_KEY = "texforge.zotero.preview-limit";
+export const EDITOR_SESSION_STORAGE_KEY = "texforge.editor-session-state";
+export const EDITOR_VIEW_STATE_STORAGE_KEY = "texforge.editor-view-state";
 
 export const PANEL_LAYOUT_STORAGE_KEYS = {
   horizontal: "texforge-shell-horizontal",
   vertical: "texforge-shell-vertical",
-  workbench: "texforge-shell-workbench",
+  workbench: "texforge-shell-workbench-v4",
 } as const;
 
 export type PersistenceRule = {
@@ -34,7 +37,7 @@ export const PERSISTENCE_RULES: PersistenceRule[] = [
   },
   {
     detail:
-      "Panel sizes, explorer tab, expanded folders, PDF view state, recent projects, auto compile, and editor word suggestions stay on this browser only.",
+      "Panel sizes, collapsed panels, explorer tab, expanded folders, open tabs, active file, editor cursor/scroll position, PDF view state, recent projects, auto compile, and editor word suggestions stay on this browser only.",
     label: "Workbench preferences",
     scope: "browser local storage",
   },
@@ -50,4 +53,8 @@ export function describeGitIdentityPersistence(scope: "global" | "local") {
   return scope === "local"
     ? "Saved in this repository and carried with the project."
     : "Saved for the current container user and may reset after a rebuild.";
+}
+
+export function normalizeWorkspaceStorageKey(workspacePath: string) {
+  return workspacePath || "__root__";
 }

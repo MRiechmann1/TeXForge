@@ -43,6 +43,7 @@ import {
   isAutoCompilePendingState,
   isEditableFile,
   isGeneratedFile,
+  isPreviewableWorkspacePath,
   normalizeClientPath,
   pickCompileTarget,
   pickNextOpenFile,
@@ -76,8 +77,10 @@ import {
 } from "@/features/workspace/git-remote-auth";
 import {
   CITATION_PREVIEW_LIMIT_STORAGE_KEY,
+  EDITOR_SESSION_STORAGE_KEY,
   WORD_SUGGESTIONS_STORAGE_KEY,
   ZOTERO_PREVIEW_LIMIT_STORAGE_KEY,
+  normalizeWorkspaceStorageKey,
 } from "@/features/workspace/workspace-persistence";
 import { runDocumentLifecycleFlow } from "@/features/workspace/workspace-regression-flows";
 import {
@@ -116,6 +119,11 @@ import {
 
 const REVIEW_THREADS_STORAGE_KEY = "texforge.review-threads";
 const REVIEW_THREADS_PATH = ".texforge/reviews/threads.json";
+
+type StoredEditorWorkspaceSession = {
+  activeFile: string;
+  openFiles: string[];
+};
 
 function readStoredWordSuggestionsPreference() {
   if (typeof window === "undefined") {
@@ -834,10 +842,6 @@ function transformReviewThreadsForContentChanges(
   };
 }
 
-function normalizeWorkspaceStorageKey(workspacePath: string) {
-  return workspacePath || "__root__";
-}
-
 function parseStoredReviewThreads(value: unknown) {
   if (typeof value !== "object" || value === null) {
     return [] as ReviewThread[];
@@ -984,6 +988,65 @@ function readStoredReviewThreads() {
   }
 }
 
+function parseStoredEditorWorkspaceSession(
+  value: unknown
+): StoredEditorWorkspaceSession | null {
+  if (typeof value !== "object" || value === null) {
+    return null;
+  }
+
+  const record = value as Partial<StoredEditorWorkspaceSession> & {
+    activeFile?: unknown;
+    openFiles?: unknown;
+  };
+
+  return {
+    activeFile:
+      typeof record.activeFile === "string" ? normalizeClientPath(record.activeFile) : "",
+    openFiles: Array.isArray(record.openFiles)
+      ? record.openFiles
+          .filter((entry): entry is string => typeof entry === "string")
+          .map((entry) => normalizeClientPath(entry))
+          .filter(Boolean)
+      : [],
+  };
+}
+
+function readStoredEditorWorkspaceSessions() {
+  if (typeof window === "undefined") {
+    return {} as Record<string, StoredEditorWorkspaceSession>;
+  }
+
+  try {
+    const rawValue = window.localStorage.getItem(EDITOR_SESSION_STORAGE_KEY);
+
+    if (!rawValue) {
+      return {};
+    }
+
+    const parsedValue = JSON.parse(rawValue) as unknown;
+
+    if (typeof parsedValue !== "object" || parsedValue === null) {
+      return {};
+    }
+
+    return Object.fromEntries(
+      Object.entries(parsedValue)
+        .map(([workspaceKey, value]) => {
+          const parsedSession = parseStoredEditorWorkspaceSession(value);
+          return parsedSession ? [workspaceKey, parsedSession] : null;
+        })
+        .filter(
+          (
+            entry
+          ): entry is [string, StoredEditorWorkspaceSession] => Array.isArray(entry)
+        )
+    );
+  } catch {
+    return {};
+  }
+}
+
 export function WorkspaceProvider({ children }: { children: ReactNode }) {
   const [entries, setEntries] = useState<WorkspaceEntry[]>([]);
   const [workspacePath, setWorkspacePath] = useState("");
@@ -1062,6 +1125,7 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
   const [wordSuggestionsEnabled, setWordSuggestionsEnabledState] = useState(true);
   const [citationPreviewLimit, setCitationPreviewLimitState] = useState(6);
   const [zoteroPreviewLimit, setZoteroPreviewLimitState] = useState(6);
+  const suspendEditorSessionPersistenceRef = useRef(true);
 
   const activeSession = activeFile ? fileSessions[activeFile] : undefined;
   const content = activeSession?.content ?? "";
@@ -2264,6 +2328,20 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
       return false;
     }
 
+    if (isPreviewableWorkspacePath(normalizedPath)) {
+      setFileSessions((currentSessions) => {
+        if (!forceReload && currentSessions[normalizedPath]?.isLoaded) {
+          return currentSessions;
+        }
+
+        return {
+          ...currentSessions,
+          [normalizedPath]: createLoadedSession(""),
+        };
+      });
+      return true;
+    }
+
     if (!forceReload && fileSessions[normalizedPath]?.isLoaded) {
       return true;
     }
@@ -2485,45 +2563,85 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
   async function loadCurrentWorkspace(
     workspaceCatalog?: WorkspaceCatalog
   ) {
-    const nextProject = await refreshProjectConfig();
-    const nextEntries = await refreshFiles();
-    const currentWorkspace =
-      workspaceCatalog?.projects.find(
-        (workspace) => workspace.path === workspaceCatalog.activeWorkspace.path
-      ) ??
-      workspaces.find((workspace) => workspace.path === workspacePath) ??
-      null;
-    const preferredCompileTarget = pickCompileTarget(
-      nextProject.compileTargets,
-      currentWorkspace?.mainFile ?? nextProject.config.mainFile,
-      nextProject.config.mainFile
-    );
-    const preferredFile = currentWorkspace?.mainFile ?? preferredCompileTarget;
-    const initialFile = nextEntries.find(
-      (entry) => entry.kind === "file" && entry.path === preferredFile
-    );
+    suspendEditorSessionPersistenceRef.current = true;
+    try {
+      const nextProject = await refreshProjectConfig();
+      const nextEntries = await refreshFiles();
+      const nextWorkspacePath =
+        workspaceCatalog?.activeWorkspace.path ?? workspacePath;
+      const nextWorkspaceStorageKey = normalizeWorkspaceStorageKey(nextWorkspacePath);
+      const currentWorkspace =
+        workspaceCatalog?.projects.find(
+          (workspace) => workspace.path === workspaceCatalog.activeWorkspace.path
+        ) ??
+        workspaces.find((workspace) => workspace.path === workspacePath) ??
+        null;
+      const preferredCompileTarget = pickCompileTarget(
+        nextProject.compileTargets,
+        currentWorkspace?.mainFile ?? nextProject.config.mainFile,
+        nextProject.config.mainFile
+      );
+      const preferredFile = currentWorkspace?.mainFile ?? preferredCompileTarget;
+      const initialFile = nextEntries.find(
+        (entry) => entry.kind === "file" && entry.path === preferredFile
+      );
+      const availableFilePaths = new Set(
+        nextEntries
+          .filter((entry): entry is WorkspaceFile => entry.kind === "file")
+          .map((entry) => entry.path)
+      );
+      const storedSession =
+        readStoredEditorWorkspaceSessions()[nextWorkspaceStorageKey] ?? null;
+      const restoredOpenFiles = (
+        storedSession?.openFiles.length
+          ? storedSession.openFiles
+          : initialFile?.kind === "file"
+            ? [initialFile.path]
+            : []
+      ).filter((filePath, index, collection) => {
+        return (
+          availableFilePaths.has(filePath) &&
+          collection.indexOf(filePath) === index
+        );
+      });
+      const restoredActiveFile =
+        storedSession?.activeFile &&
+        availableFilePaths.has(storedSession.activeFile)
+          ? storedSession.activeFile
+          : "";
+      const nextOpenFiles =
+        restoredActiveFile && !restoredOpenFiles.includes(restoredActiveFile)
+          ? [...restoredOpenFiles, restoredActiveFile]
+          : restoredOpenFiles;
+      const nextActiveFile =
+        restoredActiveFile && nextOpenFiles.includes(restoredActiveFile)
+          ? restoredActiveFile
+          : nextOpenFiles[0] ?? "";
 
-    setCompileTargetState(preferredCompileTarget);
-    setPreviewPdfFile(
-      derivePdfPathForTarget(nextProject.config, preferredCompileTarget)
-    );
-    await refreshGitRepository();
-    await refreshBibliographyIndex();
-    await refreshReviewThreads();
+      setCompileTargetState(preferredCompileTarget);
+      setPreviewPdfFile(
+        derivePdfPathForTarget(nextProject.config, preferredCompileTarget)
+      );
+      await refreshGitRepository();
+      await refreshBibliographyIndex();
+      await refreshReviewThreads();
 
-    if (currentWorkspace) {
-      rememberRecentWorkspace(currentWorkspace);
+      if (currentWorkspace) {
+        rememberRecentWorkspace(currentWorkspace);
+      }
+
+      if (nextActiveFile) {
+        setActiveFile(nextActiveFile);
+        setOpenFiles(nextOpenFiles);
+        await ensureFileLoaded(nextActiveFile, true);
+        return;
+      }
+
+      setActiveFile("");
+      setOpenFiles([]);
+    } finally {
+      suspendEditorSessionPersistenceRef.current = false;
     }
-
-    if (initialFile?.kind === "file") {
-      setActiveFile(initialFile.path);
-      setOpenFiles([initialFile.path]);
-      await ensureFileLoaded(initialFile.path, true);
-      return;
-    }
-
-    setActiveFile("");
-    setOpenFiles([]);
   }
 
   async function switchWorkspace(nextWorkspacePath: string) {
@@ -2553,6 +2671,7 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
       const data = await readJsonOrThrow<WorkspaceCatalogResponse>(response);
       const workspaceCatalog = parseWorkspaceCatalog(data.catalog);
 
+      suspendEditorSessionPersistenceRef.current = true;
       setWorkspacePath(workspaceCatalog.activeWorkspace.path);
       setMountedProjectsRoot(workspaceCatalog.mountedProjectsRoot);
       setWorkspaces(workspaceCatalog.projects);
@@ -4111,49 +4230,67 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
     }
   }
 
-  async function closeActiveFile(filePath: string) {
-    const normalizedPath = normalizeClientPath(filePath);
-    const session = fileSessions[normalizedPath];
+  async function closeOpenFiles(filePaths: string[]) {
+    const normalizedPaths = Array.from(
+      new Set(filePaths.map((filePath) => normalizeClientPath(filePath)).filter(Boolean))
+    ).filter((filePath) => openFiles.includes(filePath));
 
-    if (!normalizedPath || openFiles.length <= 1) {
-      return;
+    if (normalizedPaths.length === 0) {
+      return false;
     }
 
+    const dirtyPaths = normalizedPaths.filter((filePath) => {
+      const session = fileSessions[filePath];
+      return session?.isLoaded && session.content !== session.savedContent;
+    });
+
     if (
-      session?.isLoaded &&
-      session.content !== session.savedContent &&
+      dirtyPaths.length > 0 &&
       !(await requestConfirmation({
         confirmLabel: "Close",
         danger: true,
-        message: "Unsaved changes in this tab will be lost.",
-        title: `Close ${normalizedPath}?`,
+        message:
+          dirtyPaths.length === 1
+            ? `Unsaved changes in ${dirtyPaths[0]} will be lost.`
+            : `Unsaved changes in ${dirtyPaths.length} tabs will be lost.`,
+        title:
+          dirtyPaths.length === 1
+            ? `Close ${dirtyPaths[0]}?`
+            : `Close ${dirtyPaths.length} tabs?`,
       }))
     ) {
-      return;
+      return false;
     }
 
-    const nextActivePath =
-      activeFile === normalizedPath
-        ? pickNextOpenFile(openFiles, normalizedPath)
-        : activeFile;
     const nextOpenFiles = openFiles.filter(
-      (currentFile) => currentFile !== normalizedPath
+      (currentFile) => !normalizedPaths.includes(currentFile)
     );
+    const nextActivePath = normalizedPaths.includes(activeFile)
+      ? nextOpenFiles[0] ?? ""
+      : activeFile;
 
     setOpenFiles(nextOpenFiles);
     setFileSessions((currentSessions) => {
       const nextSessions = { ...currentSessions };
-      delete nextSessions[normalizedPath];
+
+      normalizedPaths.forEach((filePath) => {
+        delete nextSessions[filePath];
+      });
+
       return nextSessions;
     });
 
-    if (activeFile === normalizedPath && nextActivePath) {
-      setActiveFile(nextActivePath);
+    setActiveFile(nextActivePath);
 
-      if (!fileSessions[nextActivePath]?.isLoaded) {
-        await ensureFileLoaded(nextActivePath);
-      }
+    if (nextActivePath && !fileSessions[nextActivePath]?.isLoaded) {
+      await ensureFileLoaded(nextActivePath);
     }
+
+    return true;
+  }
+
+  async function closeActiveFile(filePath: string) {
+    await closeOpenFiles([filePath]);
   }
 
   function updateContent(value: string, changes?: EditorContentChange[]) {
@@ -4209,6 +4346,7 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
 
   const bootstrapWorkspace = useEffectEvent(() => {
     void (async () => {
+      suspendEditorSessionPersistenceRef.current = true;
       setAutoCompileEnabledState(readStoredAutoCompilePreference());
       setWordSuggestionsEnabledState(readStoredWordSuggestionsPreference());
       setCitationPreviewLimitState(
@@ -4329,6 +4467,28 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
   ]);
 
   useEffect(() => {
+    if (typeof window === "undefined") {
+      return;
+    }
+
+    if (suspendEditorSessionPersistenceRef.current) {
+      return;
+    }
+
+    try {
+      const currentSessions = readStoredEditorWorkspaceSessions();
+      currentSessions[workspaceStorageKey] = {
+        activeFile,
+        openFiles,
+      };
+      window.localStorage.setItem(
+        EDITOR_SESSION_STORAGE_KEY,
+        JSON.stringify(currentSessions)
+      );
+    } catch {}
+  }, [activeFile, openFiles, workspaceStorageKey]);
+
+  useEffect(() => {
     if (
       !bibliography.watch.enabled ||
       bibliography.watch.exportPaths.length === 0 ||
@@ -4426,6 +4586,7 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
       closeGitDiff: () =>
         setGitDiff({ diff: null, error: null, isLoading: false }),
       closeActiveFile,
+      closeOpenFiles,
       closeCommandPalette: () => {
         setCommandPaletteOpen(false);
         setCommandPaletteMode("all");

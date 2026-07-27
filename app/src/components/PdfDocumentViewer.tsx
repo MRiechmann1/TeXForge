@@ -27,6 +27,7 @@ type PdfDocumentViewerProps = {
 
 type ViewerState =
   | { kind: "loading" }
+  | { kind: "compact"; message: string }
   | { kind: "missing"; message: string }
   | { kind: "error"; message: string }
   | { kind: "ready"; pageCount: number };
@@ -48,6 +49,9 @@ type SearchResult = {
 const MIN_ZOOM = 0.45;
 const MAX_ZOOM = 2.6;
 const MIN_RENDER_PIXEL_RATIO = 2;
+const MIN_RENDER_VIEWPORT_HEIGHT = 220;
+const MIN_RENDER_VIEWPORT_WIDTH = 260;
+const RESIZE_CHANGE_THRESHOLD = 2;
 const ZOOM_STEP = 0.15;
 
 type StoredPreviewState = {
@@ -210,6 +214,7 @@ export default function PdfDocumentViewer({
   );
   const scrollRef = useRef<HTMLDivElement | null>(null);
   const hostRef = useRef<HTMLDivElement | null>(null);
+  const resizeFrameRef = useRef<number | null>(null);
   const currentPageRef = useRef(initialPreviewState.currentPage);
   const onPreviewClickRef = useRef(onPreviewClick);
   const pageMetricsRef = useRef<
@@ -262,6 +267,11 @@ export default function PdfDocumentViewer({
   const activeSearchResult =
     searchResults.length > 0 ? searchResults[resolvedSearchIndex] : null;
   const hadReadyDocumentRef = useRef(false);
+  const isViewportTooSmall =
+    viewportSize.width > 0 &&
+    viewportSize.height > 0 &&
+    (viewportSize.width < MIN_RENDER_VIEWPORT_WIDTH ||
+      viewportSize.height < MIN_RENDER_VIEWPORT_HEIGHT);
 
   useEffect(() => {
     currentPageRef.current = currentPage;
@@ -298,9 +308,29 @@ export default function PdfDocumentViewer({
         return;
       }
 
-      setViewportSize({
+      const nextViewportSize = {
         height: Math.max(0, Math.floor(nextBox.height)),
         width: Math.max(0, Math.floor(nextBox.width)),
+      };
+
+      if (resizeFrameRef.current !== null) {
+        window.cancelAnimationFrame(resizeFrameRef.current);
+      }
+
+      resizeFrameRef.current = window.requestAnimationFrame(() => {
+        setViewportSize((currentValue) => {
+          if (
+            Math.abs(currentValue.width - nextViewportSize.width) <
+              RESIZE_CHANGE_THRESHOLD &&
+            Math.abs(currentValue.height - nextViewportSize.height) <
+              RESIZE_CHANGE_THRESHOLD
+          ) {
+            return currentValue;
+          }
+
+          return nextViewportSize;
+        });
+        resizeFrameRef.current = null;
       });
     });
 
@@ -311,7 +341,13 @@ export default function PdfDocumentViewer({
       width: Math.max(0, Math.floor(nextRect.width)),
     });
 
-    return () => observer.disconnect();
+    return () => {
+      observer.disconnect();
+      if (resizeFrameRef.current !== null) {
+        window.cancelAnimationFrame(resizeFrameRef.current);
+        resizeFrameRef.current = null;
+      }
+    };
   }, []);
 
   useEffect(() => {
@@ -476,6 +512,17 @@ export default function PdfDocumentViewer({
       return;
     }
 
+    if (isViewportTooSmall) {
+      pageMetrics.clear();
+      host.innerHTML = "";
+      setSearchIndex([]);
+      setViewerState({
+        kind: "compact",
+        message: "Expand the preview panel to continue rendering the PDF.",
+      });
+      return;
+    }
+
     let disposed = false;
     let loadingTask: PdfLoadingTask | null = null;
     const renderTasks: Array<{ cancel: () => void; promise: Promise<unknown> }> = [];
@@ -545,8 +592,8 @@ export default function PdfDocumentViewer({
         const nextSearchIndex: SearchIndexEntry[] = [];
         setViewerState({ kind: "ready", pageCount: nextPageCount });
 
-        const availableWidth = Math.max(320, viewportSize.width - 48);
-        const availableHeight = Math.max(280, viewportSize.height - 88);
+        const availableWidth = Math.max(180, viewportSize.width - 48);
+        const availableHeight = Math.max(180, viewportSize.height - 88);
 
         for (let pageNumber = 1; pageNumber <= nextPageCount; pageNumber += 1) {
           const page = await pdfDocument.getPage(pageNumber);
@@ -739,6 +786,7 @@ export default function PdfDocumentViewer({
     };
   }, [
     fitMode,
+    isViewportTooSmall,
     missingLabel,
     pdfUrl,
     viewportSize.height,
@@ -974,6 +1022,8 @@ export default function PdfDocumentViewer({
               <div className="text-[10px] uppercase tracking-[0.24em] text-[var(--tf-text-muted)]">
                 {viewerState.kind === "loading"
                   ? "Loading preview"
+                  : viewerState.kind === "compact"
+                    ? "Preview too small"
                   : viewerState.kind === "missing"
                     ? "Preview unavailable"
                     : "Preview error"}
@@ -981,6 +1031,8 @@ export default function PdfDocumentViewer({
               <div className="mt-3 text-sm leading-6 text-[#3d4652]">
                 {viewerState.kind === "loading"
                   ? "Rendering the latest PDF output with PDF.js."
+                  : viewerState.kind === "compact"
+                    ? viewerState.message
                   : viewerState.message}
               </div>
             </div>

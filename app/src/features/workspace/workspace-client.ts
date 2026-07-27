@@ -30,6 +30,40 @@ export function normalizeClientPath(inputPath: string) {
   return inputPath.trim().replaceAll("\\", "/").replace(/^\/+/, "");
 }
 
+const PREVIEWABLE_FILE_EXTENSIONS = new Set([
+  ".gif",
+  ".jpeg",
+  ".jpg",
+  ".pdf",
+  ".png",
+  ".svg",
+  ".webp",
+]);
+
+export function isPreviewableWorkspacePath(filePath: string) {
+  const normalizedPath = normalizeClientPath(filePath).toLowerCase();
+  const extension =
+    normalizedPath.lastIndexOf(".") >= 0
+      ? normalizedPath.slice(normalizedPath.lastIndexOf("."))
+      : "";
+
+  return PREVIEWABLE_FILE_EXTENSIONS.has(extension);
+}
+
+export function getWorkspacePreviewKind(filePath: string) {
+  const normalizedPath = normalizeClientPath(filePath).toLowerCase();
+
+  if (normalizedPath.endsWith(".pdf")) {
+    return "pdf" as const;
+  }
+
+  if (isPreviewableWorkspacePath(normalizedPath)) {
+    return "image" as const;
+  }
+
+  return "text" as const;
+}
+
 export function pickCompileTarget(
   compileTargets: string[],
   preferredTarget: string | null | undefined,

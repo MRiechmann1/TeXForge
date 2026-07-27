@@ -52,7 +52,7 @@ button {
 
 .tf-resize-handle {
   position: relative;
-  overflow: hidden;
+  overflow: visible;
   border: 1px solid rgba(255, 255, 255, 0.04);
   background:
     linear-gradient(180deg, rgba(255, 255, 255, 0.02), rgba(255, 255, 255, 0.01)),
@@ -76,6 +76,10 @@ button {
 
 .tf-resize-handle-vertical::after {
   inset: 1px 10px;
+}
+
+.tf-resize-toggle {
+  backdrop-filter: blur(10px);
 }
 
 input,

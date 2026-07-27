@@ -6,14 +6,37 @@ import { NextResponse } from "next/server";
 import { WORKSPACE_ROOT } from "@/lib/server/workspace";
 
 const execFileAsync = promisify(execFile);
+const TOOL_CHECK_CACHE_TTL_MS = 5 * 60 * 1000;
+
+type ToolCheckCacheEntry = {
+  checkedAt: number;
+  ok: boolean;
+};
+
+const toolCheckCache = new Map<string, ToolCheckCacheEntry>();
 
 async function isCommandAvailable(command: string, args: string[]) {
+  const cacheKey = `${command} ${args.join(" ")}`;
+  const cachedEntry = toolCheckCache.get(cacheKey);
+
+  if (cachedEntry && Date.now() - cachedEntry.checkedAt < TOOL_CHECK_CACHE_TTL_MS) {
+    return cachedEntry.ok;
+  }
+
+  let ok = false;
+
   try {
     await execFileAsync(command, args, { timeout: 5000 });
-    return true;
+    ok = true;
   } catch {
-    return false;
+    ok = false;
   }
+  toolCheckCache.set(cacheKey, {
+    checkedAt: Date.now(),
+    ok,
+  });
+
+  return ok;
 }
 
 export async function GET() {

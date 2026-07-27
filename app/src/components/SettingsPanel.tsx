@@ -473,6 +473,49 @@ export default function SettingsPanel() {
       .sort((left, right) => left.path.localeCompare(right.path));
     let betterBibtexExportPaths =
       project.config.bibliography.zotero.betterBibtexExportPaths;
+    let libraryId = project.config.bibliography.zotero.libraryId;
+    let libraryLabel = project.config.bibliography.zotero.libraryLabel;
+    let libraryType = project.config.bibliography.zotero.libraryType;
+    const apiKeyInput = await requestTextInput({
+      confirmLabel: "Next",
+      defaultValue: project.config.bibliography.zotero.apiKey ?? "",
+      placeholder: "Zotero web API key",
+      title: "Zotero API key",
+    });
+
+    if (apiKeyInput === null) {
+      return;
+    }
+
+    if (apiKeyInput.trim()) {
+      const libraries = await discoverZoteroLibraries();
+      const selectedLibrary = await requestChoice<string>({
+        choices: libraries.map((library) => ({
+          label: `${library.label} (${library.type})`,
+          value: `${library.type}:${library.id}`,
+        })),
+        title: "Zotero live library",
+      });
+
+      if (selectedLibrary === null) {
+        return;
+      }
+
+      const selectedLibraryRecord =
+        libraries.find(
+          (library) => `${library.type}:${library.id}` === selectedLibrary
+        ) ?? null;
+
+      if (selectedLibraryRecord) {
+        libraryId = selectedLibraryRecord.id;
+        libraryLabel = selectedLibraryRecord.label;
+        libraryType = selectedLibraryRecord.type;
+      }
+    } else {
+      libraryId = null;
+      libraryLabel = null;
+      libraryType = "user";
+    }
 
     if (bibliographyFiles.length > 0) {
       const selectedBibFile = await requestChoice<string>({
@@ -511,21 +554,23 @@ export default function SettingsPanel() {
         .filter(Boolean);
     }
 
-    const libraryLabel = await requestTextInput({
+    const libraryLabelInput = await requestTextInput({
       confirmLabel: "Save",
-      defaultValue: project.config.bibliography.zotero.libraryLabel ?? "",
+      defaultValue: libraryLabel ?? "",
       placeholder: "My Zotero Library",
       title: "Zotero library label",
     });
 
-    if (libraryLabel === null) {
+    if (libraryLabelInput === null) {
       return;
     }
 
     void updateProjectZoteroSettings({
-      ...project.config.bibliography.zotero,
+      apiKey: apiKeyInput.trim() || null,
       betterBibtexExportPaths,
-      libraryLabel: libraryLabel.trim() || null,
+      libraryId,
+      libraryLabel: libraryLabelInput.trim() || libraryLabel || null,
+      libraryType,
     });
   }
 
@@ -744,6 +789,18 @@ export default function SettingsPanel() {
             }
             label="Zotero library"
             value={project.config.bibliography.zotero.libraryLabel ?? "Not set"}
+          />
+          <SettingsRow
+            label="Zotero library id"
+            value={project.config.bibliography.zotero.libraryId ?? "Not set"}
+          />
+          <SettingsRow
+            label="Zotero API key"
+            value={
+              project.config.bibliography.zotero.apiKey
+                ? "Configured"
+                : "Not set"
+            }
           />
           <SettingsRow
             action={

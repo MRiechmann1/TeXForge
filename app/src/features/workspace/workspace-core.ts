@@ -216,6 +216,7 @@ export type WorkspaceContextValue = {
     clearGitWorkflowNotice: () => void;
     clearHighlightedReviewThread: () => void;
     closeActiveFile: (filePath: string) => Promise<void>;
+    closeOpenFiles: (filePaths: string[]) => Promise<boolean>;
     closeCommandPalette: () => void;
     closeProjectSwitcher: () => void;
     closeSettings: () => void;
