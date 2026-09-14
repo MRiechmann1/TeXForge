@@ -17,8 +17,8 @@ describe("latex readable export", () => {
     );
 
     expect(output).toContain("### Methods\n[label: sec:methods]");
-    expect(output).toContain("[citations: knuth1984, lamport1994]");
-    expect(output).toContain("Equation [equation: eq:model]");
+    expect(output).toContain("[citet: knuth1984, lamport1994]");
+    expect(output).toContain("Equation&nbsp;[equation: eq:model]");
     expect(output).toContain("the appendix [reference: sec:appendix]");
     expect(output).toContain("[references: fig:one, tab:two]");
     expect(output).toContain("[bibliography resource: references.bib]");
@@ -80,9 +80,10 @@ describe("latex readable export", () => {
     expect(output).toContain("Author: Ada Writer");
     expect(output).toContain("## Abstract\nA short abstract.");
     expect(output).toContain("## Citation Keys\nalpha2026");
+    expect(output).toContain("## Citation Usage\n- cite: alpha2026");
     expect(output).toContain("## Labels\nsec:intro");
     expect(output).toContain("## Bibliography Sources\nreferences");
     expect(output).toContain("### Intro");
-    expect(output).toContain("[citation: alpha2026]");
+    expect(output).toContain("[cite: alpha2026]");
   });
 });

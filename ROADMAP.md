@@ -244,8 +244,11 @@ If you want the fastest path from "better-looking demo" to "credible alpha", bui
 2. load from git repo (online) -> test
 3. Check for supporting in merge conflict handling
 4. Review comments: start work -> working
+5. 
 
 ## Errors
 
 1.  reveal in explorer
+2.  export -> comments: also store citep and citet
+3.  import from llm, plain text, md (marked region and entire file)
 

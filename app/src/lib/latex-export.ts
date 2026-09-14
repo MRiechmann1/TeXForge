@@ -66,7 +66,7 @@ const REFERENCE_COMMANDS: Array<[string, string, string]> = [
 ];
 
 const CITATION_PATTERN = new RegExp(
-  `\\\\(?:${CITATION_COMMANDS.join("|")})\\*?(?:\\[[^\\]]*\\]){0,2}\\{([^{}]*)\\}`,
+  `\\\\(${CITATION_COMMANDS.join("|")})(\\*?)(?:\\[[^\\]]*\\]){0,2}\\{([^{}]*)\\}`,
   "g"
 );
 
@@ -78,7 +78,6 @@ const SYMBOL_REPLACEMENTS: Array<[RegExp, string]> = [
   [/\\\$/g, "$"],
   [/\\\{/g, "{"],
   [/\\\}/g, "}"],
-  [/~+/g, " "],
   [/``/g, '"'],
   [/''/g, '"'],
   [/---/g, "-"],
@@ -120,6 +119,7 @@ export function createReadableLatexExport(
     output = output.replace(pattern, replacement);
   }
 
+  output = replaceNonBreakingSpaces(output, markdown);
   output = restoreProtectedBlocks(output, protectedBlocks);
 
   return cleanupExportWhitespace(output);
@@ -459,8 +459,8 @@ function replaceInlineCommands(value: string, markdown: boolean) {
     .replace(/\\hyperref\[([^\]]*)\]\{([^{}]*)\}/g, (_, key: string, text: string) =>
       `${text} ${createPlaceholder("reference", "references", key)}`
     )
-    .replace(CITATION_PATTERN, (_, keys: string) =>
-      createPlaceholder("citation", "citations", keys)
+    .replace(CITATION_PATTERN, (_, command: string, starred: string, keys: string) =>
+      createCitationPlaceholder(command, starred, keys)
     );
 
   output = replaceReferenceCommands(output);
@@ -518,6 +518,30 @@ function createPlaceholder(singular: string, plural: string, rawKeys: string) {
   return `[${keys.length === 1 ? singular : plural}: ${keys.join(", ")}]`;
 }
 
+function createCitationPlaceholder(
+  command: string,
+  starred: string,
+  rawKeys: string
+) {
+  const keys = rawKeys
+    .split(",")
+    .map((key) => key.trim())
+    .filter(Boolean);
+
+  if (keys.length === 0) {
+    return `[${command}${starred || ""}]`;
+  }
+
+  return `[${command}${starred || ""}: ${keys.join(", ")}]`;
+}
+
+function replaceNonBreakingSpaces(value: string, markdown: boolean) {
+  return value.replace(/(^|[^\\])(~+)/g, (_, prefix: string, tildes: string) => {
+    const replacement = markdown ? "&nbsp;".repeat(tildes.length) : tildes;
+    return `${prefix}${replacement}`;
+  });
+}
+
 function normalizeExportConfig(
   exportConfig?: Partial<TexforgeExportConfig>
 ): TexforgeExportConfig {
@@ -536,6 +560,7 @@ function readLlmMetadata(
     source,
     CITATION_PATTERN
   );
+  const citationUsages = readCitationUsages(source);
   const labels = readCommandKeys(source, /\\label\{([^{}]*)\}/g);
   const bibliographyResources = [
     ...readCommandKeys(source, /\\addbibresource(?:\[[^\]]*\])?\{([^{}]*)\}/g),
@@ -553,6 +578,7 @@ function readLlmMetadata(
     author: readSingleCommandValue(source, "author"),
     bibliographyResources,
     citations,
+    citationUsages,
     date: readSingleCommandValue(source, "date"),
     filePath: options?.filePath?.trim() || null,
     labels,
@@ -598,6 +624,14 @@ function renderLlmMetadata(metadata: ReturnType<typeof readLlmMetadata>) {
     lines.push("", "## Citation Keys", metadata.citations.join(", "));
   }
 
+  if (metadata.citationUsages.length > 0) {
+    lines.push(
+      "",
+      "## Citation Usage",
+      ...metadata.citationUsages.map((usage) => `- ${usage}`)
+    );
+  }
+
   if (metadata.labels.length > 0) {
     lines.push("", "## Labels", metadata.labels.join(", "));
   }
@@ -631,7 +665,9 @@ function readCommandKeys(source: string, pattern: RegExp) {
 
   pattern.lastIndex = 0;
   while ((match = pattern.exec(source)) !== null) {
-    for (const key of match[1].split(",")) {
+    const rawKeys = match[match.length - 1] ?? "";
+
+    for (const key of rawKeys.split(",")) {
       const trimmedKey = key.trim();
 
       if (trimmedKey) {
@@ -641,6 +677,34 @@ function readCommandKeys(source: string, pattern: RegExp) {
   }
 
   return [...keys].sort((left, right) => left.localeCompare(right));
+}
+
+function readCitationUsages(source: string) {
+  const usages = new Set<string>();
+  let match: RegExpExecArray | null;
+
+  CITATION_PATTERN.lastIndex = 0;
+  while ((match = CITATION_PATTERN.exec(source)) !== null) {
+    const command = match[1]?.trim();
+    const starred = match[2] ?? "";
+    const rawKeys = match[3] ?? "";
+    const keys = rawKeys
+      .split(",")
+      .map((key) => key.trim())
+      .filter(Boolean);
+
+    if (!command) {
+      continue;
+    }
+
+    usages.add(
+      keys.length > 0
+        ? `${command}${starred}: ${keys.join(", ")}`
+        : `${command}${starred}`
+    );
+  }
+
+  return [...usages].sort((left, right) => left.localeCompare(right));
 }
 
 function cleanupLlmWhitespace(value: string) {
