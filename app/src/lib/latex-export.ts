@@ -5,8 +5,30 @@ import {
 } from "@/lib/project/config";
 
 export type LatexExportFormat = "markdown" | "plain";
+export type LatexExportSourceRange = {
+  endColumn: number;
+  endLine: number;
+  startColumn: number;
+  startLine: number;
+};
+export type LatexExportReviewThread = {
+  author: string;
+  body: string;
+  comments: Array<{
+    author: string;
+    body: string;
+  }>;
+  id: string;
+  line: number | null;
+  range: LatexExportSourceRange | null;
+  status: "open" | "resolved" | "working";
+  title: string;
+};
 export type LatexExportOptions = {
   exportConfig?: Partial<TexforgeExportConfig>;
+  preparedReviewMarkers?: LatexReviewExportMarker[];
+  reviewThreads?: LatexExportReviewThread[];
+  sourceRange?: LatexExportSourceRange;
 };
 export type LlmLatexExportOptions = LatexExportOptions & {
   filePath?: string;
@@ -92,7 +114,13 @@ export function createReadableLatexExport(
   const markdown = format === "markdown";
   const exportConfig = normalizeExportConfig(options?.exportConfig);
   const protectedBlocks: string[] = [];
-  let output = normalizeLineEndings(source);
+  const reviewExport = prepareLatexReviewExport(
+    normalizeLineEndings(source),
+    format,
+    exportConfig.includeReviewComments ? options?.reviewThreads ?? [] : [],
+    options?.sourceRange
+  );
+  let output = reviewExport.source;
 
   output = handleLatexComments(output, exportConfig.comments);
   output = output
@@ -122,7 +150,11 @@ export function createReadableLatexExport(
   output = replaceNonBreakingSpaces(output, markdown);
   output = restoreProtectedBlocks(output, protectedBlocks);
 
-  return cleanupExportWhitespace(output);
+  return restoreReviewExportMarkers(
+    cleanupExportWhitespace(output),
+    [...(options?.preparedReviewMarkers ?? []), ...reviewExport.markers],
+    format
+  );
 }
 
 export function createExportFileName(filePath: string, format: LatexExportFormat) {
@@ -147,6 +179,9 @@ export function createLlmLatexExport(
       ...options?.exportConfig,
       comments: options?.exportConfig?.comments ?? "remove",
     },
+    reviewThreads: options?.reviewThreads,
+    preparedReviewMarkers: options?.preparedReviewMarkers,
+    sourceRange: options?.sourceRange,
   });
   const compactContent = cleanupLlmWhitespace(readableContent);
 
@@ -158,7 +193,7 @@ export function createLlmLatexExport(
   const metadataBlock = renderLlmMetadata(metadata);
 
   return metadataBlock
-    ? `${metadataBlock}\n\n${compactContent}\n`
+    ? `${metadataBlock}\n\n<!-- TEXFORGE CONTENT START -->\n\n${compactContent}\n\n<!-- TEXFORGE CONTENT END -->\n`
     : `${compactContent}\n`;
 }
 
@@ -171,6 +206,226 @@ export function createLlmExportFileName(filePath: string) {
 
 function normalizeLineEndings(value: string) {
   return value.replace(/\r\n?/g, "\n");
+}
+
+export type LatexReviewExportMarker = {
+  replacement: string;
+  token: string;
+};
+
+export function prepareLatexReviewExport(
+  source: string,
+  format: LatexExportFormat,
+  reviewThreads: LatexExportReviewThread[],
+  requestedRange?: LatexExportSourceRange,
+  namespace = "local"
+) {
+  if (reviewThreads.length === 0) {
+    return { markers: [] as LatexReviewExportMarker[], source };
+  }
+
+  const sourceRange = requestedRange ?? createFullSourceRange(source);
+  const insertions = new Map<number, Array<{ order: number; value: string }>>();
+  const markers: LatexReviewExportMarker[] = [];
+  const markerNamespace = namespace.replace(/[^A-Za-z0-9]/g, "") || "local";
+
+  reviewThreads.forEach((thread, threadIndex) => {
+    if (thread.line === null && thread.range === null) {
+      return;
+    }
+
+    const threadRange = thread.range ?? {
+      endColumn: Number.MAX_SAFE_INTEGER,
+      endLine: thread.line ?? 1,
+      startColumn: 1,
+      startLine: thread.line ?? 1,
+    };
+    const overlapStart = maxSourcePosition(threadRange, sourceRange);
+    const overlapEnd = minSourcePosition(
+      {
+        endColumn: threadRange.endColumn,
+        endLine: threadRange.endLine,
+        startColumn: threadRange.endColumn,
+        startLine: threadRange.endLine,
+      },
+      {
+        endColumn: sourceRange.endColumn,
+        endLine: sourceRange.endLine,
+        startColumn: sourceRange.endColumn,
+        startLine: sourceRange.endLine,
+      }
+    );
+
+    if (compareSourcePositions(overlapStart, overlapEnd) >= 0) {
+      return;
+    }
+
+    const startOffset = sourcePositionToOffset(source, sourceRange, overlapStart);
+    const endOffset = sourcePositionToOffset(source, sourceRange, overlapEnd);
+    const startToken = `@@TEXFORGEREVIEWSTART${markerNamespace}${threadIndex}TOKEN@@`;
+    const endToken = `@@TEXFORGEREVIEWEND${markerNamespace}${threadIndex}TOKEN@@`;
+
+    markers.push(
+      {
+        replacement: renderReviewStartMarker(),
+        token: startToken,
+      },
+      {
+        replacement: renderReviewEndMarker(thread),
+        token: endToken,
+      }
+    );
+    addReviewInsertion(insertions, startOffset, {
+      order: 1,
+      value: startToken,
+    });
+    addReviewInsertion(insertions, endOffset, {
+      order: 0,
+      value: endToken,
+    });
+  });
+
+  let annotatedSource = source;
+  const insertionOffsets = [...insertions.keys()].sort((left, right) => right - left);
+
+  for (const offset of insertionOffsets) {
+    const insertion = (insertions.get(offset) ?? [])
+      .sort((left, right) => left.order - right.order)
+      .map((entry) => entry.value)
+      .join("");
+    annotatedSource = `${annotatedSource.slice(0, offset)}${insertion}${annotatedSource.slice(offset)}`;
+  }
+
+  return { markers, source: annotatedSource };
+}
+
+function createFullSourceRange(source: string): LatexExportSourceRange {
+  const lines = source.split("\n");
+
+  return {
+    endColumn: (lines.at(-1)?.length ?? 0) + 1,
+    endLine: lines.length,
+    startColumn: 1,
+    startLine: 1,
+  };
+}
+
+function compareSourcePositions(
+  left: { startColumn: number; startLine: number },
+  right: { startColumn: number; startLine: number }
+) {
+  return left.startLine === right.startLine
+    ? left.startColumn - right.startColumn
+    : left.startLine - right.startLine;
+}
+
+function maxSourcePosition(
+  left: LatexExportSourceRange,
+  right: LatexExportSourceRange
+) {
+  const leftStart = {
+    startColumn: left.startColumn,
+    startLine: left.startLine,
+  };
+  const rightStart = {
+    startColumn: right.startColumn,
+    startLine: right.startLine,
+  };
+
+  return compareSourcePositions(leftStart, rightStart) >= 0 ? leftStart : rightStart;
+}
+
+function minSourcePosition(
+  left: LatexExportSourceRange,
+  right: LatexExportSourceRange
+) {
+  const leftStart = {
+    startColumn: left.startColumn,
+    startLine: left.startLine,
+  };
+  const rightStart = {
+    startColumn: right.startColumn,
+    startLine: right.startLine,
+  };
+
+  return compareSourcePositions(leftStart, rightStart) <= 0 ? leftStart : rightStart;
+}
+
+function sourcePositionToOffset(
+  source: string,
+  sourceRange: LatexExportSourceRange,
+  position: { startColumn: number; startLine: number }
+) {
+  const lines = source.split("\n");
+  const localLine = Math.max(
+    0,
+    Math.min(lines.length - 1, position.startLine - sourceRange.startLine)
+  );
+  const lineStartColumn = localLine === 0 ? sourceRange.startColumn : 1;
+  const localColumn = Math.max(
+    0,
+    Math.min(
+      lines[localLine]?.length ?? 0,
+      position.startColumn - lineStartColumn
+    )
+  );
+  let offset = localColumn;
+
+  for (let lineIndex = 0; lineIndex < localLine; lineIndex += 1) {
+    offset += (lines[lineIndex]?.length ?? 0) + 1;
+  }
+
+  return offset;
+}
+
+function addReviewInsertion(
+  insertions: Map<number, Array<{ order: number; value: string }>>,
+  offset: number,
+  insertion: { order: number; value: string }
+) {
+  insertions.set(offset, [...(insertions.get(offset) ?? []), insertion]);
+}
+
+function renderReviewStartMarker() {
+  return "<review>";
+}
+
+function renderReviewEndMarker(thread: LatexExportReviewThread) {
+  const replies = thread.comments.length > 0
+    ? `; replies: ${thread.comments
+        .map(
+          (comment) =>
+            `${compactReviewText(comment.author)}: ${compactReviewText(comment.body)}`
+        )
+        .join(" | ")}`
+    : "";
+
+  return `</review>[Comment by ${compactReviewText(thread.author)}: ${compactReviewText(thread.body)}; status: ${thread.status}${replies}]`;
+}
+
+function compactReviewText(value: string) {
+  return value.replace(/\s+/g, " ").replaceAll("]", ")").trim();
+}
+
+function restoreReviewExportMarkers(
+  value: string,
+  markers: LatexReviewExportMarker[],
+  format: LatexExportFormat
+) {
+  if (markers.length === 0) {
+    return value;
+  }
+
+  const output = markers.reduce(
+    (output, marker) => output.replaceAll(marker.token, marker.replacement),
+    value
+  );
+  const explanation =
+    "TeXForge review notation: <review>text</review>[Comment by author: comment; status: status].";
+
+  return format === "markdown"
+    ? `<!-- ${explanation} -->\n\n${output}`
+    : `${explanation}\n\n${output}`;
 }
 
 function stripLatexComments(value: string) {

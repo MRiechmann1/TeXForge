@@ -159,6 +159,11 @@ const EXPORT_HANDLING_LABELS: Record<LatexExportHandlingMode, string> = {
   simplify: "Simplify",
 };
 
+type ExportHandlingKey = Exclude<
+  keyof TexforgeExportConfig,
+  "includeReviewComments"
+>;
+
 export default function SettingsPanel() {
   const {
     autoCompileEnabled,
@@ -403,7 +408,7 @@ export default function SettingsPanel() {
   }
 
   function updateExportHandling(
-    key: keyof TexforgeExportConfig,
+    key: ExportHandlingKey,
     mode: LatexExportHandlingMode
   ) {
     void updateProjectSettings({
@@ -414,7 +419,7 @@ export default function SettingsPanel() {
     });
   }
 
-  function renderExportHandlingSelect(key: keyof TexforgeExportConfig) {
+  function renderExportHandlingSelect(key: ExportHandlingKey) {
     return (
       <select
         value={project.config.export[key]}
@@ -630,6 +635,27 @@ export default function SettingsPanel() {
     if (settingsSection === "export") {
       return (
         <>
+          <SettingsRow
+            action={
+              <ToggleButton
+                enabled={project.config.export.includeReviewComments}
+                onChange={(includeReviewComments) =>
+                  void updateProjectSettings({
+                    export: {
+                      ...project.config.export,
+                      includeReviewComments,
+                    },
+                  })
+                }
+              />
+            }
+            label="Review comments"
+            value={
+              project.config.export.includeReviewComments
+                ? "Included with annotated text"
+                : "Excluded"
+            }
+          />
           <SettingsRow
             action={renderExportHandlingSelect("figures")}
             label="Figures"

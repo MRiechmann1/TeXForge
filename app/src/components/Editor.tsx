@@ -25,7 +25,12 @@ import {
   createLlmLatexExport,
   createReadableLatexExport,
   type LatexExportFormat,
+  type LatexExportSourceRange,
 } from "@/lib/latex-export";
+import {
+  createLatexImport,
+  type LatexImportFormat,
+} from "@/lib/latex-import";
 import type {
   BibliographyEntry,
   CompileDiagnostic,
@@ -1177,13 +1182,17 @@ export default function Editor() {
         return;
       }
 
-      const selectedText = readSelectedEditorText();
+      const selectionExport = readSelectedEditorText();
 
-      if (!selectedText) {
+      if (!selectionExport) {
         return;
       }
 
-      const exportedContent = readSelectionExport(selectedText, format);
+      const exportedContent = readSelectionExport(
+        selectionExport.source,
+        format,
+        selectionExport.sourceRange
+      );
 
       try {
         await navigator.clipboard.writeText(exportedContent);
@@ -1203,13 +1212,16 @@ export default function Editor() {
       return;
     }
 
-    const selectedText = readSelectedEditorText();
+    const selectionExport = readSelectedEditorText();
 
-    if (!selectedText) {
+    if (!selectionExport) {
       return;
     }
 
-    const exportedContent = readSelectionLlmExport(selectedText);
+    const exportedContent = readSelectionLlmExport(
+      selectionExport.source,
+      selectionExport.sourceRange
+    );
 
     try {
       await navigator.clipboard.writeText(exportedContent);
@@ -1218,6 +1230,59 @@ export default function Editor() {
       showExportStatus("Clipboard unavailable");
     }
   });
+
+  const importClipboardToEditor = useEffectEvent(
+    async (format: LatexImportFormat) => {
+      const editor = editorRef.current;
+      const model = editor?.getModel();
+      const selection = editor?.getSelection();
+
+      if (!editor || !model || !selection) {
+        return;
+      }
+
+      let clipboardContent = "";
+
+      try {
+        clipboardContent = await navigator.clipboard.readText();
+      } catch {
+        showExportStatus("Clipboard unavailable");
+        return;
+      }
+
+      if (!clipboardContent.trim()) {
+        showExportStatus("Clipboard is empty");
+        return;
+      }
+
+      const latex = createLatexImport(clipboardContent, format);
+
+      if (!latex) {
+        showExportStatus("No importable text found");
+        return;
+      }
+
+      const startOffset = model.getOffsetAt(selection.getStartPosition());
+      editor.pushUndoStop();
+      editor.executeEdits(`texforge-import-${format}`, [
+        {
+          forceMoveMarkers: true,
+          range: selection,
+          text: latex,
+        },
+      ]);
+      editor.pushUndoStop();
+      editor.setPosition(model.getPositionAt(startOffset + latex.length));
+      editor.focus();
+      showExportStatus(
+        format === "markdown"
+          ? "Imported Markdown as LaTeX"
+          : format === "llm"
+            ? "Imported LLM text as LaTeX"
+            : "Imported plain text as LaTeX"
+      );
+    }
+  );
 
   useEffect(() => {
     const editor = editorRef.current;
@@ -1318,6 +1383,33 @@ export default function Editor() {
         await copySelectedEditorLlmExport();
       },
     });
+    const importMarkdownActionDisposable = editor.addAction({
+      contextMenuGroupId: "9_cutcopypaste",
+      contextMenuOrder: 3.1,
+      id: "texforge-import-markdown",
+      label: "Import Markdown from clipboard",
+      run: async () => {
+        await importClipboardToEditor("markdown");
+      },
+    });
+    const importPlainActionDisposable = editor.addAction({
+      contextMenuGroupId: "9_cutcopypaste",
+      contextMenuOrder: 3.2,
+      id: "texforge-import-plain",
+      label: "Import plain text from clipboard",
+      run: async () => {
+        await importClipboardToEditor("plain");
+      },
+    });
+    const importLlmActionDisposable = editor.addAction({
+      contextMenuGroupId: "9_cutcopypaste",
+      contextMenuOrder: 3.3,
+      id: "texforge-import-llm",
+      label: "Import LLM text from clipboard",
+      run: async () => {
+        await importClipboardToEditor("llm");
+      },
+    });
 
     return () => {
       mouseDownDisposable.dispose();
@@ -1325,8 +1417,11 @@ export default function Editor() {
       exportSelectionMarkdownActionDisposable.dispose();
       exportSelectionPlainActionDisposable.dispose();
       exportSelectionLlmActionDisposable.dispose();
+      importMarkdownActionDisposable.dispose();
+      importPlainActionDisposable.dispose();
+      importLlmActionDisposable.dispose();
     };
-  }, [activeFileReviewThreads, copySelectedEditorExport, copySelectedEditorLlmExport, highlightReviewThread, monaco]);
+  }, [activeFileReviewThreads, highlightReviewThread, monaco]);
 
   useEffect(() => {
     if (!monaco) {
@@ -1608,12 +1703,19 @@ export default function Editor() {
   function readExport(format: LatexExportFormat) {
     return createReadableLatexExport(content, format, {
       exportConfig: project.config.export,
+      reviewThreads: activeFileReviewThreads,
     });
   }
 
-  function readSelectionExport(source: string, format: LatexExportFormat) {
+  function readSelectionExport(
+    source: string,
+    format: LatexExportFormat,
+    sourceRange: LatexExportSourceRange
+  ) {
     return createReadableLatexExport(source, format, {
       exportConfig: project.config.export,
+      reviewThreads: activeFileReviewThreads,
+      sourceRange,
     });
   }
 
@@ -1622,15 +1724,21 @@ export default function Editor() {
       exportConfig: project.config.export,
       filePath: activeFile,
       projectName: project.config.projectName,
+      reviewThreads: activeFileReviewThreads,
     });
   }
 
-  function readSelectionLlmExport(source: string) {
+  function readSelectionLlmExport(
+    source: string,
+    sourceRange: LatexExportSourceRange
+  ) {
     return createLlmLatexExport(source, {
       exportConfig: project.config.export,
       filePath: activeFile,
       includeMetadata: false,
       projectName: project.config.projectName,
+      reviewThreads: activeFileReviewThreads,
+      sourceRange,
     });
   }
 
@@ -1645,7 +1753,20 @@ export default function Editor() {
     }
 
     const selectedText = model.getValueInRange(selection);
-    return selectedText.trim().length > 0 ? selectedText : null;
+
+    if (!selectedText.trim()) {
+      return null;
+    }
+
+    return {
+      source: selectedText,
+      sourceRange: {
+        endColumn: selection.endColumn,
+        endLine: selection.endLineNumber,
+        startColumn: selection.startColumn,
+        startLine: selection.startLineNumber,
+      },
+    };
   }
 
   function showExportStatus(message: string) {

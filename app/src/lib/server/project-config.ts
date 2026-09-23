@@ -378,6 +378,10 @@ function readExportConfig(
         "export.figures",
         ["placeholder", "preserve", "remove", "simplify"]
       ) ?? DEFAULT_TEXFORGE_CONFIG.export.figures,
+    includeReviewComments:
+      typeof exportObject?.includeReviewComments === "boolean"
+        ? exportObject.includeReviewComments
+        : DEFAULT_TEXFORGE_CONFIG.export.includeReviewComments,
     tables:
       readOptionalLiteral<LatexExportHandlingMode>(
         exportObject?.tables,

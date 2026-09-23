@@ -1,4 +1,7 @@
-import type { TexforgeZoteroConfig } from "@/lib/project/config";
+import {
+  DEFAULT_TEXFORGE_CONFIG,
+  type TexforgeZoteroConfig,
+} from "@/lib/project/config";
 import type {
   BibliographyIndex,
   GitRepositoryState,
@@ -63,6 +66,7 @@ export const DEFAULT_PROJECT_CONFIG: ProjectConfigState = {
       pdfFile: "main.pdf",
       timeoutMs: 30000,
     },
+    export: { ...DEFAULT_TEXFORGE_CONFIG.export },
     mainFile: "main.tex",
     projectName: "TeXForge Project",
     schemaVersion: 1,

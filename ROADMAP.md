@@ -251,4 +251,5 @@ If you want the fastest path from "better-looking demo" to "credible alpha", bui
 1.  reveal in explorer
 2.  export -> comments: also store citep and citet
 3.  import from llm, plain text, md (marked region and entire file)
+4.  Removing text and perssing strg z destroys comment anchors and add comments double
 

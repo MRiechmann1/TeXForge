@@ -89,6 +89,10 @@ function readExportSettings(value: unknown) {
   const input = value as Record<keyof TexforgeExportConfig, unknown>;
   const settings: Partial<TexforgeExportConfig> = {};
 
+  if (typeof input.includeReviewComments === "boolean") {
+    settings.includeReviewComments = input.includeReviewComments;
+  }
+
   for (const key of ["codeBlocks", "comments", "equations", "figures", "tables"] as const) {
     const mode = readOptionalExportMode(input[key]);
 

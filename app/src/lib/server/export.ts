@@ -5,7 +5,10 @@ import { GENERATED_EXTENSIONS } from "@/features/workspace/workspace-defaults";
 import {
   createLlmLatexExport,
   createReadableLatexExport,
+  prepareLatexReviewExport,
+  type LatexExportReviewThread,
   type LatexExportFormat,
+  type LatexReviewExportMarker,
 } from "@/lib/latex-export";
 import type { TexforgeExportConfig } from "@/lib/project/config";
 import { listWorkspaceEntries, resolveWorkspacePath } from "@/lib/server/workspace";
@@ -163,15 +166,25 @@ export async function createProjectReadableExport(options: {
   projectLabel: string;
   workspaceRoot: string;
 }) {
+  const reviewThreads = options.exportConfig?.includeReviewComments
+    ? await readProjectReviewThreads(options.workspaceRoot)
+    : [];
+  const preparedReviewMarkers: LatexReviewExportMarker[] = [];
   const expandedSource = await expandProjectLatexSource({
     filePath: options.mainFile,
+    format: options.format,
+    preparedReviewMarkers,
+    reviewThreads,
     stack: [],
     workspaceRoot: options.workspaceRoot,
   });
   const exportedContent = createReadableLatexExport(
     expandedSource,
     options.format,
-    { exportConfig: options.exportConfig }
+    {
+      exportConfig: options.exportConfig,
+      preparedReviewMarkers,
+    }
   );
 
   if (options.format === "plain") {
@@ -188,13 +201,20 @@ export async function createProjectLlmBundle(options: {
   projectLabel: string;
   workspaceRoot: string;
 }) {
+  const reviewThreads = options.exportConfig?.includeReviewComments
+    ? await readProjectReviewThreads(options.workspaceRoot)
+    : [];
   const sources = await collectProjectLatexSources({
     filePath: options.mainFile,
     stack: [],
     workspaceRoot: options.workspaceRoot,
   });
+  const preparedReviewMarkers: LatexReviewExportMarker[] = [];
   const expandedContentSource = await expandProjectLatexSource({
     filePath: options.mainFile,
+    format: "markdown",
+    preparedReviewMarkers,
+    reviewThreads,
     stack: [],
     workspaceRoot: options.workspaceRoot,
   });
@@ -205,6 +225,7 @@ export async function createProjectLlmBundle(options: {
     exportConfig: options.exportConfig,
     filePath: options.mainFile,
     includeMetadata: false,
+    preparedReviewMarkers,
     projectName: options.projectLabel,
   });
   const zipRoot = `${sanitizeDownloadName(options.projectLabel)}-llm`;
@@ -408,6 +429,9 @@ function readCommandKeys(source: string, pattern: RegExp) {
 
 async function expandProjectLatexSource(options: {
   filePath: string;
+  format?: LatexExportFormat;
+  preparedReviewMarkers?: LatexReviewExportMarker[];
+  reviewThreads?: ProjectReviewThread[];
   stack: string[];
   workspaceRoot: string;
 }): Promise<string> {
@@ -421,9 +445,20 @@ async function expandProjectLatexSource(options: {
     workspaceRoot: options.workspaceRoot,
   });
   const rawContent = await readFile(resolvedPath, "utf8");
+  const preparedReviewExport = prepareLatexReviewExport(
+    rawContent,
+    options.format ?? "markdown",
+    (options.reviewThreads ?? []).filter(
+      (thread) => thread.path === normalizedFilePath
+    ),
+    undefined,
+    normalizedFilePath
+  );
+  options.preparedReviewMarkers?.push(...preparedReviewExport.markers);
+  const annotatedContent = preparedReviewExport.source;
   const nextStack = [...options.stack, normalizedFilePath];
   const expandedLines = await Promise.all(
-    rawContent.split(/\r?\n/).map(async (line) => {
+    annotatedContent.split(/\r?\n/).map(async (line) => {
       const include = readLatexInclude(line);
 
       if (!include) {
@@ -438,6 +473,9 @@ async function expandProjectLatexSource(options: {
       try {
         const includedContent = await expandProjectLatexSource({
           filePath: includedFilePath,
+          format: options.format,
+          preparedReviewMarkers: options.preparedReviewMarkers,
+          reviewThreads: options.reviewThreads,
           stack: nextStack,
           workspaceRoot: options.workspaceRoot,
         });
@@ -450,6 +488,110 @@ async function expandProjectLatexSource(options: {
   );
 
   return expandedLines.join("\n");
+}
+
+type ProjectReviewThread = LatexExportReviewThread & { path: string };
+
+async function readProjectReviewThreads(
+  workspaceRoot: string
+): Promise<ProjectReviewThread[]> {
+  try {
+    const { resolvedPath } = resolveWorkspacePath(
+      ".texforge/reviews/threads.json",
+      { workspaceRoot }
+    );
+    const stored = JSON.parse(await readFile(resolvedPath, "utf8")) as {
+      threads?: unknown;
+    };
+
+    if (!Array.isArray(stored.threads)) {
+      return [];
+    }
+
+    return stored.threads.flatMap((entry) => {
+      if (!isReviewExportRecord(entry)) {
+        return [];
+      }
+
+      return [{
+        author: entry.author,
+        body: entry.body,
+        comments: entry.comments.flatMap((comment) =>
+          isReviewCommentRecord(comment)
+            ? [{ author: comment.author, body: comment.body }]
+            : []
+        ),
+        id: entry.id,
+        line: typeof entry.line === "number" ? entry.line : null,
+        path: entry.path,
+        range: isReviewRangeRecord(entry.range) ? entry.range : null,
+        status:
+          entry.status === "resolved" || entry.status === "working"
+            ? entry.status
+            : "open",
+        title: entry.title,
+      } satisfies ProjectReviewThread];
+    });
+  } catch {
+    return [];
+  }
+}
+
+function isReviewExportRecord(value: unknown): value is {
+  author: string;
+  body: string;
+  comments: unknown[];
+  id: string;
+  line?: unknown;
+  path: string;
+  range?: unknown;
+  status?: unknown;
+  title: string;
+} {
+  if (typeof value !== "object" || value === null) {
+    return false;
+  }
+
+  const record = value as Record<string, unknown>;
+  return (
+    typeof record.author === "string" &&
+    typeof record.body === "string" &&
+    Array.isArray(record.comments) &&
+    typeof record.id === "string" &&
+    typeof record.path === "string" &&
+    typeof record.title === "string"
+  );
+}
+
+function isReviewCommentRecord(value: unknown): value is {
+  author: string;
+  body: string;
+} {
+  if (typeof value !== "object" || value === null) {
+    return false;
+  }
+
+  const record = value as Record<string, unknown>;
+  return typeof record.author === "string" && typeof record.body === "string";
+}
+
+function isReviewRangeRecord(value: unknown): value is {
+  endColumn: number;
+  endLine: number;
+  startColumn: number;
+  startLine: number;
+} {
+  if (typeof value !== "object" || value === null) {
+    return false;
+  }
+
+  const record = value as Record<string, unknown>;
+  return (
+    typeof record.endColumn === "number" &&
+    typeof record.endLine === "number" &&
+    typeof record.startColumn === "number" &&
+    typeof record.startLine === "number"
+  );
 }
 
 function readLatexInclude(line: string) {

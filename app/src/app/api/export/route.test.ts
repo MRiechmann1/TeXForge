@@ -166,8 +166,62 @@ describe("export route integration", () => {
     expect(text).toContain("llm-export-llm/raw-source-appendix.md");
     expect(text).toContain("1. main.tex");
     expect(text).toContain("2. chapters/intro.tex");
-    expect(text).toContain("Included text with [citation: alpha2026].");
+    expect(text).toContain("Included text with [cite: alpha2026].");
     expect(text).toContain("alpha2026");
     expect(text).toContain("sec:intro");
+  });
+
+  test("includes review comments from expanded project sources when enabled", async () => {
+    const workspaceRoot = await createWorkspace({
+      ".texforge/reviews/threads.json": JSON.stringify({
+        schemaVersion: 4,
+        threads: [
+          {
+            author: "Reviewer",
+            body: "Clarify the included claim.",
+            comments: [],
+            id: "included-review",
+            line: 1,
+            path: "chapters/intro.tex",
+            range: {
+              endColumn: 20,
+              endLine: 1,
+              startColumn: 1,
+              startLine: 1,
+            },
+            status: "open",
+            title: "Clarification",
+          },
+        ],
+      }),
+      "chapters/intro.tex": "Included paragraph.\n",
+      "main.tex":
+        "\\documentclass{article}\n\\begin{document}\n\\input{chapters/intro}\n\\end{document}\n",
+      "texforge.json": JSON.stringify({
+        schemaVersion: 1,
+        projectName: "Reviewed Export",
+        mainFile: "main.tex",
+        bibliography: { sources: [] },
+        build: {
+          latexmkArgs: ["-pdf", "-interaction=nonstopmode", "-halt-on-error"],
+          pdfFile: "main.pdf",
+          timeoutMs: 30000,
+        },
+        export: { includeReviewComments: true },
+      }),
+    });
+
+    setWorkspaceRoot(workspaceRoot);
+    const route = await importRouteModule<ExportRouteModule>(
+      new URL("./route.ts", import.meta.url)
+    );
+
+    const response = await route.GET(getRequest("/api/export?mode=markdown"));
+    const body = await response.text();
+
+    expect(response.status).toBe(200);
+    expect(body).toContain(
+      "<review>Included paragraph.</review>[Comment by Reviewer: Clarify the included claim.; status: open]"
+    );
   });
 });

@@ -13,6 +13,7 @@ export type TexforgeExportConfig = {
   comments: LatexExportHandlingMode;
   equations: LatexExportHandlingMode;
   figures: LatexExportHandlingMode;
+  includeReviewComments: boolean;
   tables: LatexExportHandlingMode;
 };
 
@@ -72,6 +73,7 @@ export const DEFAULT_TEXFORGE_CONFIG: TexforgeConfig = {
     comments: "remove",
     equations: "simplify",
     figures: "placeholder",
+    includeReviewComments: false,
     tables: "simplify",
   },
   mainFile: "main.tex",

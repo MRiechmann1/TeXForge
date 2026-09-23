@@ -85,5 +85,84 @@ describe("latex readable export", () => {
     expect(output).toContain("## Bibliography Sources\nreferences");
     expect(output).toContain("### Intro");
     expect(output).toContain("[cite: alpha2026]");
+    expect(output).toContain("<!-- TEXFORGE CONTENT START -->");
+    expect(output).toContain("<!-- TEXFORGE CONTENT END -->");
+  });
+
+  test("embeds review comments around the matching exported text", () => {
+    const output = createReadableLatexExport(
+      ["Before text.", "A reviewed passage.", "After text."].join("\n"),
+      "markdown",
+      {
+        exportConfig: { includeReviewComments: true },
+        reviewThreads: [
+          {
+            author: "Reviewer",
+            body: "Please clarify this passage.",
+            comments: [{ author: "Author", body: "Updated in the next pass." }],
+            id: "review-1",
+            line: 2,
+            range: {
+              endColumn: 11,
+              endLine: 2,
+              startColumn: 3,
+              startLine: 2,
+            },
+            status: "working",
+            title: "Clarify",
+          },
+        ],
+      }
+    );
+
+    expect(output).toContain("TeXForge review notation:");
+    expect(output).toContain("<review>reviewed</review>");
+    expect(output).toContain(
+      "[Comment by Reviewer: Please clarify this passage.; status: working; replies: Author: Updated in the next pass.]"
+    );
+  });
+
+  test("only exports review comments overlapping a selection", () => {
+    const output = createReadableLatexExport("reviewed", "plain", {
+      exportConfig: { includeReviewComments: true },
+      reviewThreads: [
+        {
+          author: "Reviewer",
+          body: "Selection note",
+          comments: [],
+          id: "inside",
+          line: 4,
+          range: {
+            endColumn: 13,
+            endLine: 4,
+            startColumn: 5,
+            startLine: 4,
+          },
+          status: "open",
+          title: "Inside",
+        },
+        {
+          author: "Reviewer",
+          body: "Outside note",
+          comments: [],
+          id: "outside",
+          line: 8,
+          range: null,
+          status: "open",
+          title: "Outside",
+        },
+      ],
+      sourceRange: {
+        endColumn: 13,
+        endLine: 4,
+        startColumn: 5,
+        startLine: 4,
+      },
+    });
+
+    expect(output).toContain("<review>reviewed</review>");
+    expect(output).toContain("Selection note");
+    expect(output).not.toContain("outside");
+    expect(output).not.toContain("Outside note");
   });
 });

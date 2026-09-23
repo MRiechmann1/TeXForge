@@ -174,6 +174,7 @@ describe("project route integration", () => {
           comments: "preserve",
           equations: "placeholder",
           figures: "remove",
+          includeReviewComments: true,
         },
       })
     );
@@ -183,6 +184,7 @@ describe("project route integration", () => {
           comments: string;
           equations: string;
           figures: string;
+          includeReviewComments: boolean;
           tables: string;
         };
       };
@@ -194,6 +196,7 @@ describe("project route integration", () => {
     expect(body.config.export.comments).toBe("preserve");
     expect(body.config.export.equations).toBe("placeholder");
     expect(body.config.export.figures).toBe("remove");
+    expect(body.config.export.includeReviewComments).toBe(true);
     expect(body.config.export.tables).toBe("simplify");
     await expect(readWorkspaceFile(workspaceRoot, "texforge.json")).resolves.toContain(
       '"export"'

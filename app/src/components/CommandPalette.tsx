@@ -335,6 +335,7 @@ function PaletteDialog({ mode }: { mode: CommandPaletteMode }) {
     openFiles,
     project,
     recentWorkspaces,
+    reviewThreads,
     sourceFiles,
     workspacePath,
     workspaces,
@@ -714,6 +715,9 @@ function PaletteDialog({ mode }: { mode: CommandPaletteMode }) {
           void copyTextToClipboard(
             createReadableLatexExport(content, "markdown", {
               exportConfig: project.config.export,
+              reviewThreads: reviewThreads.filter(
+                (thread) => thread.path === activeFile && thread.line !== null
+              ),
             })
           );
         },
@@ -734,6 +738,9 @@ function PaletteDialog({ mode }: { mode: CommandPaletteMode }) {
           void copyTextToClipboard(
             createReadableLatexExport(content, "plain", {
               exportConfig: project.config.export,
+              reviewThreads: reviewThreads.filter(
+                (thread) => thread.path === activeFile && thread.line !== null
+              ),
             })
           );
         },
@@ -756,6 +763,9 @@ function PaletteDialog({ mode }: { mode: CommandPaletteMode }) {
               exportConfig: project.config.export,
               filePath: activeFile,
               projectName: project.config.projectName,
+              reviewThreads: reviewThreads.filter(
+                (thread) => thread.path === activeFile && thread.line !== null
+              ),
             })
           );
         },
@@ -1145,6 +1155,7 @@ function PaletteDialog({ mode }: { mode: CommandPaletteMode }) {
     pushGitRepository,
     requestChoice,
     requestTextInput,
+    reviewThreads,
     refreshBibliographyIndex,
     refreshFiles,
     refreshGitRepository,
