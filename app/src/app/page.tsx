@@ -47,9 +47,9 @@ const HORIZONTAL_PANEL_IDS = ["sidebar", "editor", "preview"];
 const VERTICAL_PANEL_IDS = ["sidebar", "editor", "preview"];
 const WORKBENCH_PANEL_IDS = ["content", "console"];
 const DEFAULT_HORIZONTAL_LAYOUT: PanelLayoutState = {
-  editor: 43,
-  preview: 39,
-  sidebar: 18,
+  editor: 40,
+  preview: 38,
+  sidebar: 22,
 };
 const DEFAULT_VERTICAL_LAYOUT: PanelLayoutState = {
   editor: 40,
@@ -216,7 +216,8 @@ function usePersistedPanelLayout(
     });
   }, [fallback, storageKey]);
 
-  function onLayoutChanged(nextLayout: Layout, meta: LayoutChangedMeta) {
+  function onLayoutChanged(nextLayout: Layout, _meta: LayoutChangedMeta) {
+    void _meta;
     if (!isPanelLayout(nextLayout, panelIds)) {
       return;
     }
@@ -302,28 +303,29 @@ function WorkspaceShell() {
     closeCommandPalette();
   });
 
-  const updateCollapsedPanelState = useEffectEvent(
-    (panelId: CollapsiblePanelId, isCollapsed: boolean) => {
-      if (!collapsedPanelsHydrated) {
-        return;
+  function updateCollapsedPanelState(
+    panelId: CollapsiblePanelId,
+    isCollapsed: boolean
+  ) {
+    if (!collapsedPanelsHydrated) {
+      return;
+    }
+
+    setCollapsedPanels((currentValue) => {
+      if (currentValue[panelId] === isCollapsed) {
+        return currentValue;
       }
 
-      setCollapsedPanels((currentValue) => {
-        if (currentValue[panelId] === isCollapsed) {
-          return currentValue;
-        }
+      const nextValue = {
+        ...currentValue,
+        [panelId]: isCollapsed,
+      };
+      writePersistedCollapsedPanels(nextValue);
+      return nextValue;
+    });
+  }
 
-        const nextValue = {
-          ...currentValue,
-          [panelId]: isCollapsed,
-        };
-        writePersistedCollapsedPanels(nextValue);
-        return nextValue;
-      });
-    }
-  );
-
-  const togglePanelCollapse = useEffectEvent((panelId: CollapsiblePanelId) => {
+  function togglePanelCollapse(panelId: CollapsiblePanelId) {
     const panelRef =
       panelId === "sidebar"
         ? sidebarPanelRef
@@ -351,11 +353,14 @@ function WorkspaceShell() {
       writePersistedCollapsedPanels(nextValue);
       return nextValue;
     });
-  });
+  }
 
   useEffect(() => {
-    setCollapsedPanels(readPersistedCollapsedPanels());
-    setCollapsedPanelsHydrated(true);
+    const hydrateCollapsedPanels = () => {
+      setCollapsedPanels(readPersistedCollapsedPanels());
+      setCollapsedPanelsHydrated(true);
+    };
+    queueMicrotask(hydrateCollapsedPanels);
   }, []);
 
   useEffect(() => {
@@ -479,8 +484,8 @@ function WorkspaceShell() {
                   <Panel
                     id="sidebar"
                     panelRef={sidebarPanelRef}
-                    defaultSize={isCompactLayout ? "20%" : "18%"}
-                    minSize={isCompactLayout ? "10%" : "8%"}
+                    defaultSize={isCompactLayout ? "20%" : "22%"}
+                    minSize={isCompactLayout ? "10%" : "14%"}
                     collapsible
                     collapsedSize="0%"
                     onResize={(panelSize) => {
@@ -522,7 +527,7 @@ function WorkspaceShell() {
 
                   <Panel
                     id="editor"
-                    defaultSize={isCompactLayout ? "40%" : "43%"}
+                    defaultSize={isCompactLayout ? "40%" : "40%"}
                     minSize={isCompactLayout ? "12%" : "10%"}
                     className="min-h-0"
                   >
@@ -558,7 +563,7 @@ function WorkspaceShell() {
                   <Panel
                     id="preview"
                     panelRef={previewPanelRef}
-                    defaultSize={isCompactLayout ? "40%" : "39%"}
+                    defaultSize={isCompactLayout ? "40%" : "38%"}
                     minSize={isCompactLayout ? "12%" : "10%"}
                     collapsible
                     collapsedSize="0%"

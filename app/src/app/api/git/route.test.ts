@@ -359,9 +359,9 @@ describe("git route integration", () => {
 
     expect(response.status).toBe(200);
     expect(body.ok).toBe(true);
-    expect(await readFile(`${workspaceRoot}/main.tex`, "utf8")).toBe(
-      "Committed main\n"
-    );
+    expect(
+      (await readFile(`${workspaceRoot}/main.tex`, "utf8")).replaceAll("\r\n", "\n")
+    ).toBe("Committed main\n");
     expect(body.safetySnapshotPath).toMatch(/^\.git\/texforge-safety\/.+\.json$/);
 
     const safetySnapshotMetadata = JSON.parse(
@@ -447,10 +447,12 @@ describe("git route integration", () => {
     expect(response.status).toBe(200);
     expect(body.ok).toBe(true);
     expect(body.safetySnapshotRef).toMatch(/^stash@\{\d+\}$/);
-    expect(await readFile(`${workspaceRoot}/main.tex`, "utf8")).toBe("First main\n");
-    expect(await readFile(`${workspaceRoot}/notes.txt`, "utf8")).toBe(
-      "First notes\n"
-    );
+    expect(
+      (await readFile(`${workspaceRoot}/main.tex`, "utf8")).replaceAll("\r\n", "\n")
+    ).toBe("First main\n");
+    expect(
+      (await readFile(`${workspaceRoot}/notes.txt`, "utf8")).replaceAll("\r\n", "\n")
+    ).toBe("First notes\n");
 
     const stashFiles = execFileSync(
       "git",

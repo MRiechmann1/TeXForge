@@ -31,17 +31,62 @@ export const EDITABLE_EXTENSIONS = new Set([
   ".txt",
 ]);
 
-export const GENERATED_EXTENSIONS = new Set([
+export const LATEX_INTERMEDIATE_SUFFIXES = [
   ".aux",
   ".bbl",
+  ".bbl-save-error",
   ".bcf",
+  ".bcf-save-error",
   ".blg",
+  ".brf",
+  ".dvi",
   ".fdb_latexmk",
   ".fls",
+  ".glg",
+  ".glo",
+  ".gls",
+  ".glsdefs",
+  ".acn",
+  ".acr",
+  ".alg",
+  ".idx",
+  ".ilg",
+  ".ind",
+  ".ist",
+  ".loa",
+  ".lof",
   ".log",
+  ".lol",
+  ".los",
+  ".lot",
+  ".nav",
+  ".nlg",
+  ".nlo",
+  ".nls",
   ".out",
-  ".pdf",
+  ".run.xml",
+  ".slg",
+  ".slo",
+  ".sls",
+  ".snm",
+  ".synctex(busy)",
   ".synctex.gz",
+  ".tdo",
+  ".thm",
+  ".toc",
+  ".vrb",
+  ".xdv",
+  ".xdy",
+] as const;
+
+export function isLatexIntermediateFile(filePath: string) {
+  const normalized = filePath.toLowerCase();
+  return LATEX_INTERMEDIATE_SUFFIXES.some((suffix) => normalized.endsWith(suffix));
+}
+
+export const GENERATED_EXTENSIONS = new Set([
+  ".pdf",
+  ...LATEX_INTERMEDIATE_SUFFIXES,
 ]);
 
 export const AUTO_COMPILE_DEBOUNCE_MS = 1200;
@@ -56,12 +101,17 @@ export const DEFAULT_PROJECT_CONFIG: ProjectConfigState = {
       zotero: {
         apiKey: null,
         betterBibtexExportPaths: [],
+        hasApiKey: false,
         libraryId: null,
         libraryLabel: null,
         libraryType: "user",
       },
     },
     build: {
+      bibliography: "auto",
+      engine: "pdflatex",
+      glossaries: "auto",
+      index: "auto",
       latexmkArgs: ["-pdf", "-interaction=nonstopmode", "-halt-on-error"],
       pdfFile: "main.pdf",
       timeoutMs: 30000,
@@ -180,14 +230,16 @@ export function deriveZoteroSyncIssues(
 ) {
   const issues: ZoteroSyncState["issues"] = [];
 
-  if (config.apiKey && !config.libraryId) {
+  const hasApiKey = Boolean(config.hasApiKey || config.apiKey);
+
+  if (hasApiKey && !config.libraryId) {
     issues.push({
       message: "A Zotero API key is configured, but no live Zotero library is selected yet.",
       severity: "warning",
     });
   }
 
-  if (!config.apiKey && config.libraryId) {
+  if (!hasApiKey && config.libraryId) {
     issues.push({
       message: "A Zotero library is selected, but the Zotero API key is missing.",
       severity: "warning",
@@ -280,6 +332,7 @@ export function parseWorkspaceCatalog(value: unknown): WorkspaceCatalog {
       path: activeWorkspace.path,
     },
     mountedProjectsRoot: {
+      canRevealInFileManager: mountedProjectsRoot.canRevealInFileManager === true,
       name: mountedProjectsRoot.name,
     },
     projects: entry.projects

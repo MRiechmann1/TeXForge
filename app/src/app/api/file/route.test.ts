@@ -419,4 +419,38 @@ describe("file route integration", () => {
     expect(body.ok).toBe(false);
     expect(body.code).toBe("INVALID_QUERY");
   });
+
+  test("blocks direct access to .git internals and sandboxes raw SVG previews", async () => {
+    const workspaceRoot = await createWorkspace({
+      ".git/config": "[core]\n",
+      "figures/diagram.svg": "<svg xmlns='http://www.w3.org/2000/svg'></svg>",
+      "main.tex": "\\documentclass{article}\n",
+    });
+
+    setWorkspaceRoot(workspaceRoot);
+    const route = await importRouteModule<FileRouteModule>(
+      new URL("./route.ts", import.meta.url)
+    );
+
+    const gitReadResponse = await route.GET(
+      getRequest("/api/file?path=.git%2Fconfig")
+    );
+    expect(gitReadResponse.status).toBe(403);
+
+    const gitWriteResponse = await route.POST(
+      jsonRequest("POST", "/api/file", {
+        content: "malicious",
+        path: ".git/hooks/pre-commit",
+      })
+    );
+    expect(gitWriteResponse.status).toBe(403);
+
+    const svgResponse = await route.GET(
+      getRequest("/api/file?mode=raw&path=figures%2Fdiagram.svg")
+    );
+    expect(svgResponse.status).toBe(200);
+    expect(svgResponse.headers.get("Content-Type")).toBe("image/svg+xml");
+    expect(svgResponse.headers.get("Content-Security-Policy")).toBe("sandbox");
+    expect(svgResponse.headers.get("X-Content-Type-Options")).toBe("nosniff");
+  });
 });

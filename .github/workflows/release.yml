@@ -1,0 +1,185 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - "v*"
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Release version tag (e.g. v1.0.0)"
+        required: true
+        default: "v1.0.0"
+
+permissions:
+  contents: write
+  packages: write
+
+jobs:
+  build-desktop:
+    name: Build Desktop (${{ matrix.os }})
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: windows-latest
+            platform: win
+            dist_cmd: dist:win
+          - os: macos-latest
+            platform: mac
+            dist_cmd: dist:mac
+          - os: ubuntu-latest
+            platform: linux
+            dist_cmd: dist:linux
+
+    runs-on: ${{ matrix.os }}
+
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v4
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+
+      - name: Resolve release version
+        id: version
+        shell: bash
+        run: |
+          RAW_TAG="${{ inputs.tag || github.ref_name }}"
+          CLEAN_VERSION="${RAW_TAG#v}"
+          echo "tag=${RAW_TAG}" >> "$GITHUB_OUTPUT"
+          echo "version=${CLEAN_VERSION}" >> "$GITHUB_OUTPUT"
+
+      - name: Build Next.js standalone app
+        working-directory: app
+        run: |
+          npm ci
+          npm run build
+
+      - name: Install desktop dependencies and run desktop tests
+        working-directory: desktop
+        run: |
+          npm ci
+          npm test
+
+      - name: Sync version and package desktop artifacts
+        working-directory: desktop
+        env:
+          CSC_IDENTITY_AUTO_DISCOVERY: "false"
+        run: |
+          npm version "${{ steps.version.outputs.version }}" --no-git-tag-version --allow-same-version
+          npm run ${{ matrix.dist_cmd }}
+
+      - name: Collect release files
+        shell: bash
+        run: |
+          mkdir -p release-files
+          find desktop/dist -maxdepth 1 -type f \( \
+            -name "*.exe" -o \
+            -name "*.dmg" -o \
+            -name "*.zip" -o \
+            -name "*.AppImage" -o \
+            -name "*.tar.gz" \
+          \) -exec cp {} release-files/ \;
+          ls -lh release-files
+
+      - name: Upload desktop artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: desktop-${{ matrix.platform }}
+          path: release-files/*
+          if-no-files-found: error
+
+  publish-docker:
+    name: Build & Push Docker Image (GHCR)
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v4
+
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@v3
+
+      - name: Log in to GitHub Container Registry
+        uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Extract Docker metadata
+        id: meta
+        uses: docker/metadata-action@v5
+        with:
+          images: ghcr.io/${{ github.repository }}
+          tags: |
+            type=semver,pattern={{version}}
+            type=semver,pattern={{major}}.{{minor}}
+            type=raw,value=latest,enable=${{ startsWith(github.ref, 'refs/tags/v') }}
+
+      - name: Build and push production image
+        uses: docker/build-push-action@v6
+        with:
+          context: ./app
+          file: ./app/Dockerfile
+          target: prod
+          push: true
+          tags: ${{ steps.meta.outputs.tags }}
+          labels: ${{ steps.meta.outputs.labels }}
+          cache-from: type=gha
+          cache-to: type=gha,mode=max
+
+  publish-release:
+    name: Publish GitHub Release
+    needs: [build-desktop, publish-docker]
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v4
+
+      - name: Download all desktop artifacts
+        uses: actions/download-artifact@v4
+        with:
+          path: downloaded-artifacts
+
+      - name: Flatten artifacts and compute SHA256SUMS
+        shell: bash
+        run: |
+          mkdir -p release-assets
+          find downloaded-artifacts -type f -exec cp {} release-assets/ \;
+          (cd release-assets && sha256sum * > SHA256SUMS.txt)
+          ls -lh release-assets
+
+      - name: Resolve tag name
+        id: release_tag
+        shell: bash
+        run: |
+          TAG="${{ inputs.tag || github.ref_name }}"
+          echo "tag=${TAG}" >> "$GITHUB_OUTPUT"
+          echo "docker_tag=${TAG#v}" >> "$GITHUB_OUTPUT"
+          echo "repo_lower=$(echo '${{ github.repository }}' | tr '[:upper:]' '[:lower:]')" >> "$GITHUB_OUTPUT"
+
+      - name: Create GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ steps.release_tag.outputs.tag }}
+          name: "TeXForge ${{ steps.release_tag.outputs.tag }}"
+          generate_release_notes: true
+          body: |
+            ### Downloads
+
+            - **Windows**: `TeXForge-*-win-x64.exe` (Installer) or `TeXForge-*-win-x64.zip` (Portable)
+            - **macOS**: `TeXForge-*-mac-arm64.dmg` / `.zip` (Apple Silicon) or `TeXForge-*-mac-x64.dmg` / `.zip` (Intel)
+            - **Linux**: `TeXForge-*-linux-x64.AppImage` or `.tar.gz`
+            - **Docker (Full TeX Live included)**:
+              ```bash
+              docker pull ghcr.io/${{ steps.release_tag.outputs.repo_lower }}:${{ steps.release_tag.outputs.docker_tag }}
+              docker run -p 127.0.0.1:3000:3000 -v "$(pwd)/workspace:/workspace" ghcr.io/${{ steps.release_tag.outputs.repo_lower }}:${{ steps.release_tag.outputs.docker_tag }}
+              ```
+
+            > **LaTeX on Desktop**: TeXForge automatically detects existing TeX Live, MiKTeX, or MacTeX installations. If none is found, the built-in setup assistant can download and install the full TeX distribution (Full TeX Live on Windows/Linux, Full MacTeX on macOS).
+          files: release-assets/*

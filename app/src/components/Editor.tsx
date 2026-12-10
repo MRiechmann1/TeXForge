@@ -9,8 +9,16 @@ import {
   type ComponentProps,
   type WheelEvent,
 } from "react";
-import MonacoEditor from "@monaco-editor/react";
+import MonacoEditor, { loader as monacoLoader } from "@monaco-editor/react";
 import type * as MonacoNamespace from "monaco-editor";
+
+if (typeof window !== "undefined") {
+  monacoLoader.config({
+    paths: {
+      vs: "/monaco/vs",
+    },
+  });
+}
 
 import type { ReviewThreadRange } from "@/features/workspace/workspace-core";
 import { useWorkspace } from "@/features/workspace/WorkspaceProvider";
@@ -57,61 +65,201 @@ type WorkspaceLabel = {
 };
 
 type WorkspaceAssistIndex = {
+  customCommands: WorkspaceLabel[];
+  glossaryKeys: WorkspaceLabel[];
   labels: WorkspaceLabel[];
 };
 
 type StoredEditorViewStateMap = Record<string, Record<string, unknown>>;
 
 const LATEX_COMMAND_COMPLETIONS: LatexCompletion[] = [
+  // Document structure & metadata
+  { label: "\\documentclass", insertText: "\\documentclass[${1:11pt}]{${2:article}}", detail: "Define document class", kind: "class" },
+  { label: "\\usepackage", insertText: "\\usepackage{${1:package}}", detail: "Load package", kind: "command" },
+  { label: "\\title", insertText: "\\title{${1:Document title}}", detail: "Set document title", kind: "command" },
   { label: "\\author", insertText: "\\author{${1:Author Name}}", detail: "Set document author", kind: "command" },
-  { label: "\\begin", insertText: "\\begin{${1:environment}}\n\t${0}\n\\end{$1}", detail: "Insert environment block", kind: "command" },
-  { label: "\\caption", insertText: "\\caption{${1:Caption}}", detail: "Figure or table caption", kind: "command" },
-  { label: "\\chapter", insertText: "\\chapter{${1:Chapter title}}", detail: "Chapter heading", kind: "command" },
-  { label: "\\cite", insertText: "\\cite{${1:key}}", detail: "Insert citation", kind: "command" },
-  { label: "\\documentclass", insertText: "\\documentclass{${1:article}}", detail: "Define document class", kind: "class" },
-  { label: "\\emph", insertText: "\\emph{${1:text}}", detail: "Emphasize text", kind: "command" },
-  { label: "\\end", insertText: "\\end{${1:environment}}", detail: "Close environment", kind: "command" },
-  { label: "\\eqref", insertText: "\\eqref{${1:eq:label}}", detail: "Reference equation", kind: "command" },
-  { label: "\\footnote", insertText: "\\footnote{${1:Footnote}}", detail: "Insert footnote", kind: "command" },
-  { label: "\\frac", insertText: "\\frac{${1:numerator}}{${2:denominator}}", detail: "Fraction", kind: "function" },
-  { label: "\\include", insertText: "\\include{${1:chapter-file}}", detail: "Include external .tex file", kind: "command" },
-  { label: "\\includegraphics", insertText: "\\includegraphics[width=${1:\\textwidth}]{${2:figure}}", detail: "Insert graphic", kind: "command" },
-  { label: "\\input", insertText: "\\input{${1:section-file}}", detail: "Input external .tex file", kind: "command" },
-  { label: "\\item", insertText: "\\item ${1:item text}", detail: "List item", kind: "command" },
-  { label: "\\label", insertText: "\\label{${1:key}}", detail: "Create label", kind: "command" },
+  { label: "\\date", insertText: "\\date{${1:\\today}}", detail: "Set document date", kind: "command" },
   { label: "\\maketitle", insertText: "\\maketitle", detail: "Render title block", kind: "command" },
-  { label: "\\paragraph", insertText: "\\paragraph{${1:Heading}}", detail: "Paragraph heading", kind: "command" },
+  { label: "\\tableofcontents", insertText: "\\tableofcontents", detail: "Insert table of contents", kind: "command" },
+  { label: "\\listoffigures", insertText: "\\listoffigures", detail: "Insert list of figures", kind: "command" },
+  { label: "\\listoftables", insertText: "\\listoftables", detail: "Insert list of tables", kind: "command" },
   { label: "\\part", insertText: "\\part{${1:Part title}}", detail: "Part heading", kind: "command" },
-  { label: "\\ref", insertText: "\\ref{${1:label}}", detail: "Reference label", kind: "command" },
+  { label: "\\chapter", insertText: "\\chapter{${1:Chapter title}}", detail: "Chapter heading", kind: "command" },
   { label: "\\section", insertText: "\\section{${1:Section title}}", detail: "Section heading", kind: "command" },
   { label: "\\subsection", insertText: "\\subsection{${1:Subsection title}}", detail: "Subsection heading", kind: "command" },
   { label: "\\subsubsection", insertText: "\\subsubsection{${1:Subsubsection title}}", detail: "Subsubsection heading", kind: "command" },
-  { label: "\\tableofcontents", insertText: "\\tableofcontents", detail: "Insert table of contents", kind: "command" },
+  { label: "\\paragraph", insertText: "\\paragraph{${1:Heading}}", detail: "Paragraph heading", kind: "command" },
+  { label: "\\subparagraph", insertText: "\\subparagraph{${1:Heading}}", detail: "Subparagraph heading", kind: "command" },
+  { label: "\\appendix", insertText: "\\appendix", detail: "Start appendix sections", kind: "command" },
+  { label: "\\begin", insertText: "\\begin{${1:environment}}\n\t${0}\n\\end{$1}", detail: "Insert environment block", kind: "command" },
+  { label: "\\end", insertText: "\\end{${1:environment}}", detail: "Close environment", kind: "command" },
+  { label: "\\input", insertText: "\\input{${1:section-file}}", detail: "Input external .tex file", kind: "command" },
+  { label: "\\include", insertText: "\\include{${1:chapter-file}}", detail: "Include external .tex file", kind: "command" },
+  { label: "\\newcommand", insertText: "\\newcommand{\\${1:cmd}}[${2:1}]{${3:definition}}", detail: "Define new macro", kind: "command" },
+  { label: "\\renewcommand", insertText: "\\renewcommand{\\${1:cmd}}{${2:definition}}", detail: "Redefine macro", kind: "command" },
+  { label: "\\DeclareMathOperator", insertText: "\\DeclareMathOperator{\\${1:op}}{${2:Op}}", detail: "Define math operator", kind: "command" },
+
+  // Cross-references & labels
+  { label: "\\label", insertText: "\\label{${1:key}}", detail: "Create label", kind: "command" },
+  { label: "\\ref", insertText: "\\ref{${1:label}}", detail: "Reference label", kind: "command" },
+  { label: "\\eqref", insertText: "\\eqref{${1:eq:label}}", detail: "Reference equation", kind: "command" },
+  { label: "\\autoref", insertText: "\\autoref{${1:label}}", detail: "Auto-prefixed reference (hyperref)", kind: "command" },
+  { label: "\\cref", insertText: "\\cref{${1:label}}", detail: "Clever reference (cleveref)", kind: "command" },
+  { label: "\\Cref", insertText: "\\Cref{${1:label}}", detail: "Capitalized clever reference", kind: "command" },
+  { label: "\\pageref", insertText: "\\pageref{${1:label}}", detail: "Reference page number", kind: "command" },
+  { label: "\\nameref", insertText: "\\nameref{${1:label}}", detail: "Reference section title", kind: "command" },
+
+  // Citations & bibliography
+  { label: "\\cite", insertText: "\\cite{${1:key}}", detail: "Insert citation", kind: "command" },
+  { label: "\\parencite", insertText: "\\parencite{${1:key}}", detail: "Parenthetical citation (biblatex)", kind: "command" },
+  { label: "\\textcite", insertText: "\\textcite{${1:key}}", detail: "In-text citation (biblatex)", kind: "command" },
+  { label: "\\autocite", insertText: "\\autocite{${1:key}}", detail: "Automatic citation (biblatex)", kind: "command" },
+  { label: "\\footcite", insertText: "\\footcite{${1:key}}", detail: "Footnote citation (biblatex)", kind: "command" },
+  { label: "\\nocite", insertText: "\\nocite{${1:*}}", detail: "Include entry without inline citation", kind: "command" },
+  { label: "\\addbibresource", insertText: "\\addbibresource{${1:references.bib}}", detail: "Attach BibLaTeX file", kind: "command" },
+  { label: "\\bibliography", insertText: "\\bibliography{${1:references}}", detail: "Attach BibTeX bibliography", kind: "command" },
+  { label: "\\printbibliography", insertText: "\\printbibliography", detail: "Render BibLaTeX bibliography", kind: "command" },
+
+  // Glossaries & acronyms
+  { label: "\\makeglossaries", insertText: "\\makeglossaries", detail: "Initialize glossaries package", kind: "command" },
+  { label: "\\printglossaries", insertText: "\\printglossaries", detail: "Print all glossaries and acronyms", kind: "command" },
+  { label: "\\printglossary", insertText: "\\printglossary[type=${1:acronym}]", detail: "Print specific glossary", kind: "command" },
+  { label: "\\newglossaryentry", insertText: "\\newglossaryentry{${1:key}}{\n\tname=${2:Name},\n\tdescription={${3:Description}}\n}", detail: "Define glossary entry", kind: "command" },
+  { label: "\\newacronym", insertText: "\\newacronym{${1:key}}{${2:SHORT}}{${3:Long Form}}", detail: "Define acronym", kind: "command" },
+  { label: "\\gls", insertText: "\\gls{${1:key}}", detail: "Reference glossary/acronym entry", kind: "command" },
+  { label: "\\glspl", insertText: "\\glspl{${1:key}}", detail: "Plural glossary/acronym entry", kind: "command" },
+  { label: "\\Gls", insertText: "\\Gls{${1:key}}", detail: "Capitalized glossary entry", kind: "command" },
+  { label: "\\acrshort", insertText: "\\acrshort{${1:key}}", detail: "Short acronym form", kind: "command" },
+  { label: "\\acrlong", insertText: "\\acrlong{${1:key}}", detail: "Long acronym form", kind: "command" },
+  { label: "\\acrfull", insertText: "\\acrfull{${1:key}}", detail: "Full acronym form", kind: "command" },
+
+  // Formatting, links, layout, floats & tables
   { label: "\\textbf", insertText: "\\textbf{${1:text}}", detail: "Bold text", kind: "command" },
   { label: "\\textit", insertText: "\\textit{${1:text}}", detail: "Italic text", kind: "command" },
   { label: "\\texttt", insertText: "\\texttt{${1:text}}", detail: "Monospace text", kind: "command" },
-  { label: "\\title", insertText: "\\title{${1:Document title}}", detail: "Set document title", kind: "command" },
-  { label: "\\usepackage", insertText: "\\usepackage{${1:package}}", detail: "Load package", kind: "command" },
+  { label: "\\textsc", insertText: "\\textsc{${1:text}}", detail: "Small caps text", kind: "command" },
+  { label: "\\emph", insertText: "\\emph{${1:text}}", detail: "Emphasize text", kind: "command" },
+  { label: "\\underline", insertText: "\\underline{${1:text}}", detail: "Underlined text", kind: "command" },
+  { label: "\\textcolor", insertText: "\\textcolor{${1:color}}{${2:text}}", detail: "Colored text", kind: "command" },
+  { label: "\\footnote", insertText: "\\footnote{${1:Footnote}}", detail: "Insert footnote", kind: "command" },
+  { label: "\\url", insertText: "\\url{${1:https://}}", detail: "Format URL (hyperref)", kind: "command" },
+  { label: "\\href", insertText: "\\href{${1:https://}}{${2:label}}", detail: "Hyperlink with text (hyperref)", kind: "command" },
+  { label: "\\item", insertText: "\\item ${1:item text}", detail: "List item", kind: "command" },
+  { label: "\\caption", insertText: "\\caption{${1:Caption}}", detail: "Figure or table caption", kind: "command" },
+  { label: "\\centering", insertText: "\\centering", detail: "Center float content", kind: "command" },
+  { label: "\\includegraphics", insertText: "\\includegraphics[width=${1:0.8\\linewidth}]{${2:figure}}", detail: "Insert graphic", kind: "command" },
+  { label: "\\toprule", insertText: "\\toprule", detail: "Top table rule (booktabs)", kind: "command" },
+  { label: "\\midrule", insertText: "\\midrule", detail: "Middle table rule (booktabs)", kind: "command" },
+  { label: "\\bottomrule", insertText: "\\bottomrule", detail: "Bottom table rule (booktabs)", kind: "command" },
+  { label: "\\multicolumn", insertText: "\\multicolumn{${1:2}}{${2:c}}{${3:text}}", detail: "Span table columns", kind: "command" },
+  { label: "\\multirow", insertText: "\\multirow{${1:2}}{${2:*}}{${3:text}}", detail: "Span table rows", kind: "command" },
+  { label: "\\newpage", insertText: "\\newpage", detail: "Start new page", kind: "command" },
+  { label: "\\clearpage", insertText: "\\clearpage", detail: "Flush floats and start new page", kind: "command" },
+  { label: "\\noindent", insertText: "\\noindent ", detail: "Suppress paragraph indentation", kind: "command" },
+  { label: "\\vspace", insertText: "\\vspace{${1:1em}}", detail: "Vertical space", kind: "command" },
+  { label: "\\hspace", insertText: "\\hspace{${1:1em}}", detail: "Horizontal space", kind: "command" },
+
+  // Math, operators, Greek & units
+  { label: "\\frac", insertText: "\\frac{${1:numerator}}{${2:denominator}}", detail: "Fraction", kind: "function" },
+  { label: "\\dfrac", insertText: "\\dfrac{${1:numerator}}{${2:denominator}}", detail: "Display-style fraction", kind: "function" },
+  { label: "\\sqrt", insertText: "\\sqrt{${1:x}}", detail: "Square root", kind: "function" },
+  { label: "\\sum", insertText: "\\sum_{${1:i=1}}^{${2:n}} ", detail: "Summation", kind: "function" },
+  { label: "\\prod", insertText: "\\prod_{${1:i=1}}^{${2:n}} ", detail: "Product", kind: "function" },
+  { label: "\\int", insertText: "\\int_{${1:a}}^{${2:b}} ${3:f(x)}\\,\\mathrm{d}x", detail: "Integral", kind: "function" },
+  { label: "\\lim", insertText: "\\lim_{${1:x \\to \\infty}} ", detail: "Limit", kind: "function" },
+  { label: "\\text", insertText: "\\text{${1:text}}", detail: "Text inside math mode", kind: "function" },
+  { label: "\\mathrm", insertText: "\\mathrm{${1:x}}", detail: "Roman math font", kind: "function" },
+  { label: "\\mathbf", insertText: "\\mathbf{${1:x}}", detail: "Bold math font", kind: "function" },
+  { label: "\\mathcal", insertText: "\\mathcal{${1:X}}", detail: "Calligraphic math font", kind: "function" },
+  { label: "\\mathbb", insertText: "\\mathbb{${1:R}}", detail: "Blackboard bold math font", kind: "function" },
+  { label: "\\left", insertText: "\\left(${1:expr}\\right)", detail: "Auto-sized delimiters", kind: "function" },
+  { label: "\\vec", insertText: "\\vec{${1:v}}", detail: "Vector accent", kind: "function" },
+  { label: "\\hat", insertText: "\\hat{${1:x}}", detail: "Hat accent", kind: "function" },
+  { label: "\\bar", insertText: "\\bar{${1:x}}", detail: "Bar accent", kind: "function" },
+  { label: "\\cdot", insertText: "\\cdot", detail: "Multiplication dot", kind: "function" },
+  { label: "\\times", insertText: "\\times", detail: "Cross / times operator", kind: "function" },
+  { label: "\\leq", insertText: "\\leq", detail: "Less than or equal", kind: "function" },
+  { label: "\\geq", insertText: "\\geq", detail: "Greater than or equal", kind: "function" },
+  { label: "\\neq", insertText: "\\neq", detail: "Not equal", kind: "function" },
+  { label: "\\approx", insertText: "\\approx", detail: "Approximately equal", kind: "function" },
+  { label: "\\infty", insertText: "\\infty", detail: "Infinity symbol", kind: "function" },
+  { label: "\\partial", insertText: "\\partial", detail: "Partial derivative", kind: "function" },
+  { label: "\\nabla", insertText: "\\nabla", detail: "Nabla / gradient", kind: "function" },
+  { label: "\\forall", insertText: "\\forall", detail: "Universal quantifier", kind: "function" },
+  { label: "\\exists", insertText: "\\exists", detail: "Existential quantifier", kind: "function" },
+  { label: "\\in", insertText: "\\in", detail: "Element of", kind: "function" },
+  { label: "\\to", insertText: "\\to", detail: "Right arrow", kind: "function" },
+  { label: "\\Rightarrow", insertText: "\\Rightarrow", detail: "Implies arrow", kind: "function" },
+  { label: "\\Leftrightarrow", insertText: "\\Leftrightarrow", detail: "If and only if arrow", kind: "function" },
+  { label: "\\alpha", insertText: "\\alpha", detail: "Greek alpha", kind: "function" },
+  { label: "\\beta", insertText: "\\beta", detail: "Greek beta", kind: "function" },
+  { label: "\\gamma", insertText: "\\gamma", detail: "Greek gamma", kind: "function" },
+  { label: "\\delta", insertText: "\\delta", detail: "Greek delta", kind: "function" },
+  { label: "\\epsilon", insertText: "\\epsilon", detail: "Greek epsilon", kind: "function" },
+  { label: "\\varepsilon", insertText: "\\varepsilon", detail: "Greek varepsilon", kind: "function" },
+  { label: "\\theta", insertText: "\\theta", detail: "Greek theta", kind: "function" },
+  { label: "\\lambda", insertText: "\\lambda", detail: "Greek lambda", kind: "function" },
+  { label: "\\mu", insertText: "\\mu", detail: "Greek mu", kind: "function" },
+  { label: "\\pi", insertText: "\\pi", detail: "Greek pi", kind: "function" },
+  { label: "\\sigma", insertText: "\\sigma", detail: "Greek sigma", kind: "function" },
+  { label: "\\tau", insertText: "\\tau", detail: "Greek tau", kind: "function" },
+  { label: "\\varphi", insertText: "\\varphi", detail: "Greek varphi", kind: "function" },
+  { label: "\\omega", insertText: "\\omega", detail: "Greek omega", kind: "function" },
+  { label: "\\Delta", insertText: "\\Delta", detail: "Uppercase Delta", kind: "function" },
+  { label: "\\Sigma", insertText: "\\Sigma", detail: "Uppercase Sigma", kind: "function" },
+  { label: "\\Omega", insertText: "\\Omega", detail: "Uppercase Omega", kind: "function" },
+  { label: "\\qty", insertText: "\\qty{${1:value}}{${2:\\unit}}", detail: "SI quantity (siunitx v3)", kind: "function" },
+  { label: "\\SI", insertText: "\\SI{${1:value}}{${2:\\unit}}", detail: "SI quantity (siunitx)", kind: "function" },
+  { label: "\\num", insertText: "\\num{${1:1.23e4}}", detail: "Formatted number (siunitx)", kind: "function" },
 ];
 
 const LATEX_ENVIRONMENT_COMPLETIONS: LatexCompletion[] = [
   { label: "abstract", insertText: "abstract", detail: "Abstract environment", kind: "environment" },
-  { label: "align", insertText: "align", detail: "Aligned equations", kind: "environment" },
+  { label: "algorithm", insertText: "algorithm", detail: "Algorithm float", kind: "environment" },
+  { label: "algorithmic", insertText: "algorithmic", detail: "Algorithm pseudocode", kind: "environment" },
+  { label: "align", insertText: "align", detail: "Numbered aligned equations", kind: "environment" },
+  { label: "align*", insertText: "align*", detail: "Unnumbered aligned equations", kind: "environment" },
   { label: "array", insertText: "array", detail: "Math array", kind: "environment" },
+  { label: "block", insertText: "block", detail: "Beamer block", kind: "environment" },
+  { label: "bmatrix", insertText: "bmatrix", detail: "Bracketed matrix", kind: "environment" },
+  { label: "cases", insertText: "cases", detail: "Piecewise math cases", kind: "environment" },
   { label: "center", insertText: "center", detail: "Centered content", kind: "environment" },
+  { label: "columns", insertText: "columns", detail: "Beamer columns container", kind: "environment" },
+  { label: "column", insertText: "column", detail: "Beamer column", kind: "environment" },
+  { label: "corollary", insertText: "corollary", detail: "Corollary environment", kind: "environment" },
+  { label: "definition", insertText: "definition", detail: "Definition environment", kind: "environment" },
   { label: "description", insertText: "description", detail: "Description list", kind: "environment" },
   { label: "enumerate", insertText: "enumerate", detail: "Numbered list", kind: "environment" },
-  { label: "equation", insertText: "equation", detail: "Equation block", kind: "environment" },
+  { label: "equation", insertText: "equation", detail: "Numbered equation block", kind: "environment" },
+  { label: "equation*", insertText: "equation*", detail: "Unnumbered equation block", kind: "environment" },
+  { label: "example", insertText: "example", detail: "Example environment", kind: "environment" },
   { label: "figure", insertText: "figure", detail: "Figure float", kind: "environment" },
+  { label: "figure*", insertText: "figure*", detail: "Two-column figure float", kind: "environment" },
+  { label: "frame", insertText: "frame", detail: "Beamer slide frame", kind: "environment" },
+  { label: "gather", insertText: "gather", detail: "Centered multi-line equations", kind: "environment" },
   { label: "itemize", insertText: "itemize", detail: "Bullet list", kind: "environment" },
+  { label: "lemma", insertText: "lemma", detail: "Lemma environment", kind: "environment" },
+  { label: "longtable", insertText: "longtable", detail: "Multi-page table", kind: "environment" },
+  { label: "lstlisting", insertText: "lstlisting", detail: "Source code listing", kind: "environment" },
   { label: "matrix", insertText: "matrix", detail: "Matrix environment", kind: "environment" },
   { label: "minipage", insertText: "minipage", detail: "Minipage environment", kind: "environment" },
+  { label: "minted", insertText: "minted", detail: "Syntax-highlighted code block", kind: "environment" },
+  { label: "multline", insertText: "multline", detail: "Wrapped long equation", kind: "environment" },
+  { label: "pmatrix", insertText: "pmatrix", detail: "Parenthesized matrix", kind: "environment" },
+  { label: "proof", insertText: "proof", detail: "Proof environment (amsthm)", kind: "environment" },
+  { label: "proposition", insertText: "proposition", detail: "Proposition environment", kind: "environment" },
   { label: "quote", insertText: "quote", detail: "Quote block", kind: "environment" },
+  { label: "remark", insertText: "remark", detail: "Remark environment", kind: "environment" },
+  { label: "split", insertText: "split", detail: "Split equation alignment", kind: "environment" },
+  { label: "subfigure", insertText: "subfigure", detail: "Subfigure (subcaption)", kind: "environment" },
   { label: "table", insertText: "table", detail: "Table float", kind: "environment" },
+  { label: "table*", insertText: "table*", detail: "Two-column table float", kind: "environment" },
   { label: "tabular", insertText: "tabular", detail: "Tabular layout", kind: "environment" },
+  { label: "tabularx", insertText: "tabularx", detail: "Auto-width tabular layout", kind: "environment" },
   { label: "thebibliography", insertText: "thebibliography", detail: "Manual bibliography", kind: "environment" },
   { label: "theorem", insertText: "theorem", detail: "Theorem environment", kind: "environment" },
   { label: "tikzpicture", insertText: "tikzpicture", detail: "TikZ drawing", kind: "environment" },
+  { label: "titlepage", insertText: "titlepage", detail: "Custom title page", kind: "environment" },
   { label: "verbatim", insertText: "verbatim", detail: "Verbatim block", kind: "environment" },
 ];
 
@@ -197,6 +345,48 @@ function extractLabelsFromText(content: string, path: string) {
   }
 
   return labels;
+}
+
+function extractGlossaryKeysFromText(content: string, path: string) {
+  const keys: WorkspaceLabel[] = [];
+  const seen = new Set<string>();
+  const pattern =
+    /\\(?:(?:long)?newglossaryentry|newacronym|newabbreviation|newdualentry)(?:\[[^\]]*\])*\{([^}]+)\}/g;
+  let match: RegExpExecArray | null = null;
+
+  while ((match = pattern.exec(content)) !== null) {
+    const value = match[1]?.trim();
+
+    if (!value || seen.has(value)) {
+      continue;
+    }
+
+    seen.add(value);
+    keys.push({ path, value });
+  }
+
+  return keys;
+}
+
+function extractCustomCommandsFromText(content: string, path: string) {
+  const commands: WorkspaceLabel[] = [];
+  const seen = new Set<string>();
+  const pattern =
+    /\\(?:(?:re|provide)?newcommand\*?|DeclareMathOperator\*?)\s*\{?(\\[A-Za-z@]+)\}?/g;
+  let match: RegExpExecArray | null = null;
+
+  while ((match = pattern.exec(content)) !== null) {
+    const value = match[1]?.trim();
+
+    if (!value || seen.has(value)) {
+      continue;
+    }
+
+    seen.add(value);
+    commands.push({ path, value });
+  }
+
+  return commands;
 }
 
 function getTexIncludeTargets(
@@ -730,12 +920,16 @@ export default function Editor() {
     y: number;
   } | null>(null);
   const [workspaceAssistIndex, setWorkspaceAssistIndex] = useState<WorkspaceAssistIndex>({
+    customCommands: [],
+    glossaryKeys: [],
     labels: [],
   });
   const activeFileRef = useRef(activeFile);
   const bibliographyEntriesRef = useRef(bibliography.entries);
   const contentRef = useRef(content);
   const filesRef = useRef(files);
+  const workspaceCustomCommandsRef = useRef<WorkspaceLabel[]>([]);
+  const workspaceGlossaryKeysRef = useRef<WorkspaceLabel[]>([]);
   const workspaceLabelsRef = useRef<WorkspaceLabel[]>([]);
   const zoteroItemsRef = useRef(zotero.items);
   const zoteroSearchCacheRef = useRef(new Map<string, ZoteroRemoteItem[]>());
@@ -840,13 +1034,17 @@ export default function Editor() {
     activeFileRef.current = activeFile;
   }, [activeFile]);
 
+  const persistViewStateOnCleanup = useEffectEvent(() => {
+    persistCurrentEditorViewState();
+  });
+
   useEffect(() => {
     return () => {
       if (persistViewStateTimeoutRef.current !== null) {
         window.clearTimeout(persistViewStateTimeoutRef.current);
       }
 
-      persistCurrentEditorViewState();
+      persistViewStateOnCleanup();
     };
   }, [workspaceStorageKey]);
 
@@ -951,7 +1149,9 @@ export default function Editor() {
 
   useEffect(() => {
     workspaceLabelsRef.current = workspaceAssistIndex.labels;
-  }, [workspaceAssistIndex.labels]);
+    workspaceGlossaryKeysRef.current = workspaceAssistIndex.glossaryKeys;
+    workspaceCustomCommandsRef.current = workspaceAssistIndex.customCommands;
+  }, [workspaceAssistIndex]);
 
   useEffect(() => {
     let cancelled = false;
@@ -964,7 +1164,7 @@ export default function Editor() {
           body: JSON.stringify({ action: "workspace-index" }),
         });
         const data = (await response.json().catch(() => null)) as
-          | { index?: WorkspaceAssistIndex; ok?: boolean }
+          | { index?: Partial<WorkspaceAssistIndex>; ok?: boolean }
           | null;
 
         if (cancelled || !response.ok || !data?.index) {
@@ -972,6 +1172,12 @@ export default function Editor() {
         }
 
         setWorkspaceAssistIndex({
+          customCommands: Array.isArray(data.index.customCommands)
+            ? data.index.customCommands
+            : [],
+          glossaryKeys: Array.isArray(data.index.glossaryKeys)
+            ? data.index.glossaryKeys
+            : [],
           labels: Array.isArray(data.index.labels) ? data.index.labels : [],
         });
       } catch {}
@@ -1598,11 +1804,12 @@ export default function Editor() {
           }
 
           const referenceMatch = linePrefix.match(
-            /\\(?:auto)?(?:eq)?ref\{([^}]*)$/
+            /\\(?:auto|eq|page|name|v|full|[cC])?ref\*?\{([^}]*)$/
           );
 
           if (referenceMatch) {
-            const typedLabel = referenceMatch[1] ?? "";
+            const rawRefQuery = referenceMatch[1] ?? "";
+            const typedLabel = rawRefQuery.split(",").at(-1)?.trimStart() ?? "";
             const normalizedQuery = normalizeLookupValue(typedLabel);
             const localLabels = extractLabelsFromText(
               contentRef.current,
@@ -1623,7 +1830,7 @@ export default function Editor() {
                     : normalizeLookupValue(label.value).includes(normalizedQuery)
                 )
                 .sort((left, right) => left.value.localeCompare(right.value))
-                .slice(0, 24)
+                .slice(0, 32)
                 .map((label) => ({
                   detail: label.path,
                   documentation: {
@@ -1637,6 +1844,55 @@ export default function Editor() {
                     endColumn: position.column,
                     endLineNumber: position.lineNumber,
                     startColumn: position.column - typedLabel.length,
+                    startLineNumber: position.lineNumber,
+                  },
+                })),
+            };
+          }
+
+          const glossaryMatch = linePrefix.match(
+            /\\(?:[gG]ls(?:pl)?|acr(?:short|long|full)|ac(?:s|l|f|p)?)\*?(?:\[[^\]]*\])*\{([^}]*)$/
+          );
+
+          if (glossaryMatch) {
+            const typedKey = glossaryMatch[1] ?? "";
+            const normalizedQuery = normalizeLookupValue(typedKey);
+            const localKeys = extractGlossaryKeysFromText(
+              contentRef.current,
+              activeFileRef.current
+            );
+            const allKeys = [
+              ...workspaceGlossaryKeysRef.current,
+              ...localKeys,
+            ].filter(
+              (entry, index, collection) =>
+                collection.findIndex(
+                  (candidate) => candidate.value === entry.value
+                ) === index
+            );
+
+            return {
+              suggestions: allKeys
+                .filter((entry) =>
+                  normalizedQuery.length === 0
+                    ? true
+                    : normalizeLookupValue(entry.value).includes(normalizedQuery)
+                )
+                .sort((left, right) => left.value.localeCompare(right.value))
+                .slice(0, 32)
+                .map((entry) => ({
+                  detail: `Glossary / Acronym · ${entry.path}`,
+                  documentation: {
+                    isTrusted: true as const,
+                    value: `Defined in \`${entry.path}\``,
+                  },
+                  insertText: entry.value,
+                  kind: monaco.languages.CompletionItemKind.Constant,
+                  label: entry.value,
+                  range: {
+                    endColumn: position.column,
+                    endLineNumber: position.lineNumber,
+                    startColumn: position.column - typedKey.length,
                     startLineNumber: position.lineNumber,
                   },
                 })),
@@ -1683,6 +1939,52 @@ export default function Editor() {
                     endColumn: position.column,
                     endLineNumber: position.lineNumber,
                     startColumn: position.column - typedPath.length,
+                    startLineNumber: position.lineNumber,
+                  },
+                })),
+            };
+          }
+
+          const customCommandMatch = linePrefix.match(/\\[a-zA-Z@]+$/);
+          if (customCommandMatch) {
+            const commandPrefix = customCommandMatch[0].toLowerCase();
+            const builtInSet = new Set(
+              LATEX_COMMAND_COMPLETIONS.map((item) => item.label.toLowerCase())
+            );
+            const localCommands = extractCustomCommandsFromText(
+              contentRef.current,
+              activeFileRef.current
+            );
+            const allCustomCommands = [
+              ...workspaceCustomCommandsRef.current,
+              ...localCommands,
+            ].filter(
+              (entry, index, collection) =>
+                !builtInSet.has(entry.value.toLowerCase()) &&
+                collection.findIndex(
+                  (candidate) => candidate.value === entry.value
+                ) === index
+            );
+
+            return {
+              suggestions: allCustomCommands
+                .filter((entry) =>
+                  entry.value.toLowerCase().startsWith(commandPrefix)
+                )
+                .slice(0, 20)
+                .map((entry) => ({
+                  detail: `Project macro · ${entry.path}`,
+                  documentation: {
+                    isTrusted: true as const,
+                    value: `Custom command defined in \`${entry.path}\``,
+                  },
+                  insertText: entry.value,
+                  kind: monaco.languages.CompletionItemKind.Function,
+                  label: entry.value,
+                  range: {
+                    endColumn: position.column,
+                    endLineNumber: position.lineNumber,
+                    startColumn: position.column - customCommandMatch[0].length,
                     startLineNumber: position.lineNumber,
                   },
                 })),
@@ -1911,7 +2213,7 @@ export default function Editor() {
           <div
             ref={tabListRef}
             onWheel={handleTabWheel}
-            className="flex min-w-0 flex-1 gap-1 overflow-auto"
+            className="flex min-w-0 flex-1 items-center gap-1 overflow-x-auto overflow-y-hidden pb-0.5"
           >
             {openTabs.map((file) => {
               const active = file.path === activeFile;
@@ -2005,7 +2307,7 @@ export default function Editor() {
                 disabled={!canEditText || isLoading}
                 className="rounded-lg border border-[var(--tf-border)] bg-white/[0.03] px-2 py-1 text-[10px] font-medium text-[var(--tf-text)] transition hover:border-[var(--tf-border-strong)] hover:bg-white/[0.06] disabled:cursor-default disabled:opacity-60"
               >
-                Export
+                File export
               </button>
 
               {isExportMenuOpen ? (
@@ -2080,16 +2382,26 @@ export default function Editor() {
           </div>
         </div>
 
-        <div className="flex min-w-0 flex-wrap items-center gap-2 border-t border-white/[0.04] px-2 py-1 text-[10px] uppercase tracking-[0.12em] text-[var(--tf-text-muted)]">
-          <span>{canEditText ? (isDirty ? "Unsaved" : "Saved") : "Preview"}</span>
-          <span>{dirtyOpenFiles.length} unsaved</span>
-          <span className={activeFileErrorCount > 0 ? "text-[#f1a29d]" : ""}>
-            {activeFileErrorCount} error{activeFileErrorCount === 1 ? "" : "s"}
+        <div className="flex min-w-0 flex-wrap items-center gap-2.5 border-t border-white/[0.04] px-2.5 py-1 text-[10px] uppercase tracking-[0.12em] text-[var(--tf-text-muted)]">
+          <span className={isDirty ? "text-[#f3bf80]" : ""}>
+            {canEditText ? (isDirty ? "Unsaved changes" : "Saved") : "Preview"}
           </span>
-          <span className={activeFileWarningCount > 0 ? "text-[#f3bf80]" : ""}>
-            {activeFileWarningCount} warning{activeFileWarningCount === 1 ? "" : "s"}
-          </span>
-          <span className="truncate">Last saved {lastSavedLabel}</span>
+          {dirtyOpenFiles.length > 1 ? (
+            <span>{dirtyOpenFiles.length} unsaved tabs</span>
+          ) : null}
+          {activeFileErrorCount > 0 ? (
+            <span className="text-[#f1a29d]">
+              {activeFileErrorCount} error{activeFileErrorCount === 1 ? "" : "s"}
+            </span>
+          ) : null}
+          {activeFileWarningCount > 0 ? (
+            <span className="text-[#f3bf80]">
+              {activeFileWarningCount} warning{activeFileWarningCount === 1 ? "" : "s"}
+            </span>
+          ) : null}
+          {lastSavedLabel && lastSavedLabel !== "Not yet" ? (
+            <span className="truncate">Saved {lastSavedLabel}</span>
+          ) : null}
           {exportStatus ? <span className="text-[#b7d6ff]">{exportStatus}</span> : null}
         </div>
       </div>
@@ -2121,6 +2433,7 @@ export default function Editor() {
                   />
                 ) : (
                   <div className="flex h-full items-center justify-center">
+                    {/* eslint-disable-next-line @next/next/no-img-element */}
                     <img
                       key={rawFileUrl}
                       src={rawFileUrl}

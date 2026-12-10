@@ -169,3 +169,31 @@ select {
   background: rgba(183, 189, 200, 0.72);
   box-shadow: 0 0 8px rgba(183, 189, 200, 0.18);
 }
+
+.tf-pdf-text-layer {
+  --min-font-size: 1;
+  --text-scale-factor: calc(var(--total-scale-factor, 1) * var(--min-font-size));
+  --min-font-size-inv: calc(1 / var(--min-font-size));
+  position: absolute;
+  inset: 0;
+  overflow: clip;
+  line-height: 1;
+  text-align: initial;
+  cursor: text;
+  user-select: text;
+  -webkit-user-select: text;
+  forced-color-adjust: none;
+  transform-origin: 0 0;
+}
+
+.tf-pdf-text-layer :is(span, br) {
+  position: absolute;
+  color: transparent;
+  white-space: pre;
+  transform-origin: 0% 0%;
+  cursor: text;
+}
+
+.tf-pdf-text-layer ::selection {
+  background: rgba(91, 140, 214, 0.28);
+}

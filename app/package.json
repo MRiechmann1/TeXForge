@@ -1,11 +1,17 @@
 {
-  "name": "app",
-  "version": "0.1.0",
+  "name": "texforge",
+  "version": "1.0.0",
+  "description": "Local-first, browser-based LaTeX workbench with Git, bibliography, Zotero, SyncTeX, and review workflows.",
   "private": true,
   "scripts": {
+    "prepare:monaco": "node scripts/copy-monaco.mjs",
+    "postinstall": "node scripts/copy-monaco.mjs",
+    "predev": "node scripts/copy-monaco.mjs",
+    "prebuild": "node scripts/copy-monaco.mjs",
     "dev": "next dev",
     "build": "next build",
     "start": "next start",
+    "start:standalone": "node scripts/start-standalone.mjs",
     "lint": "eslint",
     "test": "vitest run",
     "typecheck": "tsc --noEmit"

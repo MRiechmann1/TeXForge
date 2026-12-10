@@ -2,15 +2,15 @@ services:
   texforge:
     build:
       context: ./app
-      target: dev
+      target: prod
     ports:
-      - "3000:3000"
+      - "127.0.0.1:${TEXFORGE_PORT:-3000}:3000"
     volumes:
       - ./workspace:/workspace
-      - ./app:/app
-      - /app/node_modules
     environment:
       WORKSPACE_DIR: /workspace
+      HOME: /workspace/.texforge/home
+    restart: unless-stopped
     healthcheck:
       test:
         [

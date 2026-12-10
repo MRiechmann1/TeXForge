@@ -4,8 +4,9 @@ import { createContext, useContext } from "react";
 import type { GitRemoteAuthMode } from "@/features/workspace/git-remote-auth";
 
 import type {
-  TexforgeExportConfig,
+  TexforgeBuildConfig,
   TexforgeConfig,
+  TexforgeExportConfig,
   TexforgeZoteroConfig,
 } from "@/lib/project/config";
 import type {
@@ -39,17 +40,15 @@ export type DocumentLifecyclePhase =
 export type DocumentLifecycleSource =
   | "auto-compile"
   | "manual-compile"
+  | "rebuild-compile"
   | "retry-compile"
   | "save";
 export type CommandPaletteMode = "all" | "citations" | "files";
 export type SettingsSection =
   | "project"
   | "editor"
-  | "export"
-  | "preview"
   | "bibliography"
-  | "git"
-  | "review";
+  | "git";
 
 export type FileSession = {
   content: string;
@@ -186,6 +185,7 @@ export type WorkspaceContextValue = {
   previewPdfFile: string;
   recentWorkspaces: WorkspaceProject[];
   reviewThreads: ReviewThread[];
+  showBuildFiles: boolean;
   sourceFiles: WorkspaceFile[];
   mountedProjectsRoot: MountedProjectsRoot;
   workspacePath: string;
@@ -208,6 +208,7 @@ export type WorkspaceContextValue = {
     previewJumpTarget: PreviewJumpTarget | null;
   };
   actions: {
+    abortGitMerge: () => Promise<boolean>;
     cancelCompile: () => Promise<boolean>;
     clearPendingCitationInsert: (id: number) => void;
     closeGitDiff: () => void;
@@ -220,7 +221,8 @@ export type WorkspaceContextValue = {
     closeCommandPalette: () => void;
     closeProjectSwitcher: () => void;
     closeSettings: () => void;
-    compileProject: () => Promise<void>;
+    compileProject: (options?: { clean?: boolean }) => Promise<void>;
+    rebuildProject: () => Promise<void>;
     commitGitChanges: (message: string) => Promise<boolean>;
     createReviewThread: (input: {
       body: string;
@@ -239,6 +241,9 @@ export type WorkspaceContextValue = {
     }) => Promise<boolean>;
     discoverZoteroLibraries: () => Promise<ZoteroRemoteLibrary[]>;
     importWorkspaceProject: (input: {
+      archiveFile?: File | null;
+      folderEntries?: Array<{ file: File; path: string }>;
+      mode?: "folder" | "workspace" | "zip";
       path: string;
       projectName?: string;
     }) => Promise<boolean>;
@@ -313,6 +318,7 @@ export type WorkspaceContextValue = {
     requestTextInput: (input: {
       confirmLabel?: string;
       defaultValue?: string;
+      inputType?: "password" | "text";
       message?: string;
       placeholder?: string;
       title: string;
@@ -334,6 +340,7 @@ export type WorkspaceContextValue = {
       nextWorkspacePath: string
     ) => Promise<boolean>;
     renameEntry: (entryPath: string, nextPath: string) => Promise<boolean>;
+    revealFolderInFileManager: (projectPath?: string) => Promise<boolean>;
     revealPreviewPositionInSource: (location: {
       page: number;
       x: number;
@@ -371,6 +378,7 @@ export type WorkspaceContextValue = {
     switchWorkspace: (workspacePath: string) => Promise<boolean>;
     setContent: (value: string, changes?: EditorContentChange[]) => void;
     setSettingsSection: (section: SettingsSection) => void;
+    setShowBuildFiles: (enabled: boolean) => void;
     setWordSuggestionsEnabled: (enabled: boolean) => void;
     setZoteroPreviewLimit: (limit: number) => void;
     toggleCommandPalette: () => void;
@@ -388,13 +396,19 @@ export type WorkspaceContextValue = {
       title: string;
     }) => Promise<boolean>;
     updateProjectSettings: (input: {
+      build?: Partial<
+        Pick<
+          TexforgeBuildConfig,
+          "bibliography" | "engine" | "glossaries" | "index" | "timeoutMs"
+        >
+      >;
       export?: Partial<TexforgeExportConfig>;
       mainFile?: string;
       pdfFile?: string;
       projectName?: string;
     }) => Promise<boolean>;
     updateProjectZoteroSettings: (
-      input: TexforgeZoteroConfig
+      input: TexforgeZoteroConfig & { preserveExistingApiKey?: boolean }
     ) => Promise<boolean>;
   };
 };
@@ -461,6 +475,7 @@ export type AppDialogRequest =
       confirmLabel?: string;
       defaultValue?: string;
       id: number;
+      inputType?: "password" | "text";
       kind: "input";
       message?: string;
       placeholder?: string;

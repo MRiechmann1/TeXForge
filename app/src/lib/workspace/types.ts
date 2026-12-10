@@ -26,6 +26,8 @@ export type WorkspaceSearchMatch = {
 export type CompileDiagnosticSeverity = "error" | "warning";
 
 export type CompileDiagnostic = {
+  detail?: string | null;
+  hint?: string | null;
   line: number | null;
   message: string;
   path: string | null;
@@ -161,6 +163,7 @@ export type WorkspaceProject = {
 };
 
 export type MountedProjectsRoot = {
+  canRevealInFileManager?: boolean;
   name: string;
 };
 
@@ -220,7 +223,9 @@ export type GitRepositoryState = {
   branches: GitBranch[];
   commits: GitCommit[];
   hasGit: boolean;
+  hasMergeConflict?: boolean;
   identityConfigured: boolean;
+  isMerging?: boolean;
   isRepository: boolean;
   remotes: string[];
   stagedChanges: GitFileChange[];

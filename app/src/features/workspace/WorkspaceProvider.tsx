@@ -78,6 +78,7 @@ import {
 import {
   CITATION_PREVIEW_LIMIT_STORAGE_KEY,
   EDITOR_SESSION_STORAGE_KEY,
+  SHOW_BUILD_FILES_STORAGE_KEY,
   WORD_SUGGESTIONS_STORAGE_KEY,
   ZOTERO_PREVIEW_LIMIT_STORAGE_KEY,
   normalizeWorkspaceStorageKey,
@@ -140,6 +141,18 @@ function readStoredWordSuggestionsPreference() {
     return rawValue === "true";
   } catch {
     return true;
+  }
+}
+
+function readStoredShowBuildFilesPreference() {
+  if (typeof window === "undefined") {
+    return false;
+  }
+
+  try {
+    return window.localStorage.getItem(SHOW_BUILD_FILES_STORAGE_KEY) === "true";
+  } catch {
+    return false;
   }
 }
 
@@ -231,7 +244,7 @@ function normalizeReviewRangeForContent(
   return normalizedRange;
 }
 
-function createReviewThreadAnchor(
+export function createReviewThreadAnchor(
   content: string,
   line: number | null | undefined,
   range?: ReviewThreadRange | null
@@ -793,7 +806,7 @@ function transformReviewLineByChange(line: number, change: EditorContentChange) 
   return transformReviewPositionAfterChange(linePosition, change).line;
 }
 
-function transformReviewThreadsForContentChanges(
+export function transformReviewThreadsForContentChanges(
   threads: ReviewThread[],
   filePath: string,
   content: string,
@@ -807,17 +820,31 @@ function transformReviewThreadsForContentChanges(
     }
 
     const relocatedRange = relocateReviewThreadRange(content, thread);
-    const nextRange = thread.range
-      ? relocatedRange ??
-        normalizeReviewRangeForContent(
+    const transformedRange = thread.range
+      ? normalizeReviewRangeForContent(
           content,
           changes.reduce(transformReviewRangeByChange, thread.range)
         )
       : null;
+    const isCollapsedRange =
+      transformedRange !== null &&
+      transformedRange.startLine === transformedRange.endLine &&
+      transformedRange.startColumn >= transformedRange.endColumn;
+    const nextRange = thread.range ? relocatedRange ?? transformedRange : null;
     const nextLine = nextRange
       ? nextRange.startLine
       : changes.reduce(transformReviewLineByChange, thread.line);
-    const nextAnchor = createReviewThreadAnchor(content, nextLine, nextRange);
+    const computedAnchor = createReviewThreadAnchor(content, nextLine, nextRange);
+    const hasOriginalExcerpt =
+      normalizeReviewAnchorText(thread.anchor?.excerpt).length > 0;
+    const computedExcerpt = normalizeReviewAnchorText(computedAnchor?.excerpt);
+    const shouldPreserveOriginalAnchor =
+      hasOriginalExcerpt &&
+      !relocatedRange &&
+      (isCollapsedRange || computedExcerpt.length === 0);
+    const nextAnchor = shouldPreserveOriginalAnchor
+      ? thread.anchor
+      : computedAnchor ?? thread.anchor;
 
     if (
       nextLine === thread.line &&
@@ -1123,9 +1150,11 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
   const [appDialogRequest, setAppDialogRequest] =
     useState<AppDialogRequest | null>(null);
   const [wordSuggestionsEnabled, setWordSuggestionsEnabledState] = useState(true);
+  const [showBuildFiles, setShowBuildFilesState] = useState(false);
   const [citationPreviewLimit, setCitationPreviewLimitState] = useState(6);
   const [zoteroPreviewLimit, setZoteroPreviewLimitState] = useState(6);
   const suspendEditorSessionPersistenceRef = useRef(true);
+  const hasBootstrappedRef = useRef(false);
 
   const activeSession = activeFile ? fileSessions[activeFile] : undefined;
   const content = activeSession?.content ?? "";
@@ -1203,6 +1232,7 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
   function requestTextInput(input: {
     confirmLabel?: string;
     defaultValue?: string;
+    inputType?: "password" | "text";
     message?: string;
     placeholder?: string;
     title: string;
@@ -1642,16 +1672,8 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
   async function updateStoredReviewThreads(
     updater: (currentThreads: ReviewThread[]) => ReviewThread[]
   ) {
-    let nextThreads = reviewThreadsRef.current;
-    setReviewThreads((currentThreads) => {
-      const currentThreadState =
-        currentThreads === reviewThreadsRef.current
-          ? currentThreads
-          : reviewThreadsRef.current;
-      nextThreads = updater(currentThreadState);
-      reviewThreadsRef.current = nextThreads;
-      return nextThreads;
-    });
+    const nextThreads = updater(reviewThreadsRef.current);
+    commitReviewThreadsState(nextThreads);
 
     try {
       await persistReviewThreads(nextThreads);
@@ -1913,7 +1935,9 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
     }
   }
 
-  async function updateProjectZoteroSettings(input: TexforgeZoteroConfig) {
+  async function updateProjectZoteroSettings(
+    input: TexforgeZoteroConfig & { preserveExistingApiKey?: boolean }
+  ) {
     try {
       const response = await fetch("/api/project", {
         method: "POST",
@@ -1981,6 +2005,12 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
   }
 
   async function updateProjectSettings(input: {
+    build?: Partial<
+      Pick<
+        TexforgeConfig["build"],
+        "bibliography" | "engine" | "glossaries" | "index" | "timeoutMs"
+      >
+    >;
     export?: Partial<TexforgeConfig["export"]>;
     mainFile?: string;
     pdfFile?: string;
@@ -1992,6 +2022,7 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
           action: "update-project-settings",
+          build: input.build,
           export: input.export,
           mainFile: input.mainFile,
           pdfFile: input.pdfFile,
@@ -2761,13 +2792,30 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
   }
 
   async function importWorkspaceProject(input: {
+    archiveFile?: File | null;
+    folderEntries?: Array<{ file: File; path: string }>;
+    mode?: "folder" | "workspace" | "zip";
     path: string;
     projectName?: string;
   }) {
     const normalizedWorkspacePath = normalizeClientPath(input.path);
+    const importMode = input.mode ?? "workspace";
 
     if (!normalizedWorkspacePath) {
       setLog("A project path is required.");
+      return false;
+    }
+
+    if (importMode === "zip" && !input.archiveFile) {
+      setLog("Select a ZIP archive to import.");
+      return false;
+    }
+
+    if (
+      importMode === "folder" &&
+      (!input.folderEntries || input.folderEntries.length === 0)
+    ) {
+      setLog("Select a local folder to import.");
       return false;
     }
 
@@ -2783,15 +2831,45 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
     }
 
     try {
-      const response = await fetch("/api/workspace", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          action: "import",
-          path: normalizedWorkspacePath,
-          projectName: input.projectName,
-        }),
-      });
+      const response =
+        importMode === "zip"
+          ? await fetch("/api/workspace", {
+              method: "POST",
+              body: (() => {
+                const formData = new FormData();
+                formData.set("action", "import");
+                formData.set("importMode", "zip");
+                formData.set("path", normalizedWorkspacePath);
+                formData.set("projectName", input.projectName ?? "");
+                formData.set("archiveFile", input.archiveFile as File);
+                return formData;
+              })(),
+            })
+          : importMode === "folder"
+            ? await fetch("/api/workspace", {
+                method: "POST",
+                body: (() => {
+                  const formData = new FormData();
+                  formData.set("action", "import");
+                  formData.set("importMode", "folder");
+                  formData.set("path", normalizedWorkspacePath);
+                  formData.set("projectName", input.projectName ?? "");
+                  for (const entry of input.folderEntries ?? []) {
+                    formData.append("files", entry.file);
+                    formData.append("paths", entry.path);
+                  }
+                  return formData;
+                })(),
+              })
+            : await fetch("/api/workspace", {
+                method: "POST",
+                headers: { "Content-Type": "application/json" },
+                body: JSON.stringify({
+                  action: "import",
+                  path: normalizedWorkspacePath,
+                  projectName: input.projectName,
+                }),
+              });
       const data = await readJsonOrThrow<WorkspaceCatalogResponse>(response);
       const workspaceCatalog = parseWorkspaceCatalog(data.catalog);
 
@@ -3141,6 +3219,28 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
     }
   }
 
+  async function revealFolderInFileManager(projectPath = "") {
+    try {
+      const response = await fetch("/api/workspace", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          action: "reveal-folder",
+          path: normalizeClientPath(projectPath),
+        }),
+      });
+      await readJsonOrThrow<{ ok: boolean }>(response);
+      return true;
+    } catch (error) {
+      setLog(
+        error instanceof Error
+          ? error.message
+          : "Unable to open folder in file manager."
+      );
+      return false;
+    }
+  }
+
   async function renameWorkspaceProject(
     currentWorkspacePath: string,
     nextWorkspacePath: string
@@ -3306,6 +3406,7 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
   }
 
   async function runCompileLifecycle(input: {
+    clean?: boolean;
     source: DocumentLifecycleSource;
     activeFileSave?: {
       filePath: string;
@@ -3383,7 +3484,10 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
         const response = await fetch("/api/compile", {
           method: "POST",
           headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ target: compileTarget }),
+          body: JSON.stringify({
+            clean: input.clean === true,
+            target: compileTarget,
+          }),
         });
 
         return readJsonOrThrow<CompileResponse>(response);
@@ -3398,9 +3502,17 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
     return result.ok;
   }
 
-  async function compileProject() {
+  async function compileProject(options?: { clean?: boolean }) {
     await runCompileLifecycle({
-      source: "manual-compile",
+      clean: options?.clean === true,
+      source: options?.clean ? "rebuild-compile" : "manual-compile",
+    });
+  }
+
+  async function rebuildProject() {
+    await runCompileLifecycle({
+      clean: true,
+      source: "rebuild-compile",
     });
   }
 
@@ -3719,6 +3831,25 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
     );
   }
 
+  async function abortGitMerge() {
+    if (
+      !(await requestConfirmation({
+        confirmLabel: "Abort merge",
+        danger: true,
+        message: "Abort the in-progress merge and restore the pre-merge state?",
+        title: "Abort Git merge?",
+      }))
+    ) {
+      return false;
+    }
+
+    return runGitMutation(
+      { action: "abort-merge" },
+      "Merge aborted.",
+      { rehydrateActiveFile: true }
+    );
+  }
+
   async function fetchGitRepository() {
     return runGitMutation(
       { action: "fetch" },
@@ -3896,6 +4027,17 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
     try {
       window.localStorage.setItem(
         WORD_SUGGESTIONS_STORAGE_KEY,
+        String(enabled)
+      );
+    } catch {}
+  }
+
+  function setShowBuildFiles(enabled: boolean) {
+    setShowBuildFilesState(enabled);
+
+    try {
+      window.localStorage.setItem(
+        SHOW_BUILD_FILES_STORAGE_KEY,
         String(enabled)
       );
     } catch {}
@@ -4314,34 +4456,25 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
       };
     });
 
-    setReviewThreads((currentThreads) => {
-      const currentThreadState =
-        currentThreads === reviewThreadsRef.current
-          ? currentThreads
-          : reviewThreadsRef.current;
-      const relocatedThreads =
-        changes && changes.length > 0
-          ? transformReviewThreadsForContentChanges(
-              currentThreadState,
-              activeFile,
-              value,
-              changes
-            )
-          : relocateReviewThreadsForPathContent(
-              currentThreadState,
-              activeFile,
-              value
-            );
+    const currentThreadState = reviewThreadsRef.current;
+    const relocatedThreads =
+      changes && changes.length > 0
+        ? transformReviewThreadsForContentChanges(
+            currentThreadState,
+            activeFile,
+            value,
+            changes
+          )
+        : relocateReviewThreadsForPathContent(
+            currentThreadState,
+            activeFile,
+            value
+          );
 
-      if (!relocatedThreads.changed) {
-        reviewThreadsRef.current = currentThreadState;
-        return currentThreadState;
-      }
-
-      reviewThreadsRef.current = relocatedThreads.threads;
+    if (relocatedThreads.changed) {
       dirtyReviewAnchorPathsRef.current.add(activeFile);
-      return relocatedThreads.threads;
-    });
+      commitReviewThreadsState(relocatedThreads.threads);
+    }
   }
 
   const bootstrapWorkspace = useEffectEvent(() => {
@@ -4349,6 +4482,7 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
       suspendEditorSessionPersistenceRef.current = true;
       setAutoCompileEnabledState(readStoredAutoCompilePreference());
       setWordSuggestionsEnabledState(readStoredWordSuggestionsPreference());
+      setShowBuildFilesState(readStoredShowBuildFilesPreference());
       setCitationPreviewLimitState(
         readStoredNumberPreference(CITATION_PREVIEW_LIMIT_STORAGE_KEY, 6, [
           4,
@@ -4420,10 +4554,31 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
   });
 
   useEffect(() => {
+    if (hasBootstrappedRef.current) {
+      return;
+    }
+
+    hasBootstrappedRef.current = true;
     queueMicrotask(() => {
       bootstrapWorkspace();
     });
   }, []);
+
+  useEffect(() => {
+    if (dirtyOpenFiles.length === 0) {
+      return;
+    }
+
+    const handleBeforeUnload = (event: BeforeUnloadEvent) => {
+      event.preventDefault();
+      event.returnValue = "";
+    };
+
+    window.addEventListener("beforeunload", handleBeforeUnload);
+    return () => {
+      window.removeEventListener("beforeunload", handleBeforeUnload);
+    };
+  }, [dirtyOpenFiles.length]);
 
   useEffect(() => {
     const mediaQuery = window.matchMedia("(max-width: 1024px)");
@@ -4544,6 +4699,7 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
     previewPdfFile,
     recentWorkspaces,
     reviewThreads,
+    showBuildFiles,
     sourceFiles,
     workspacePath,
     workspaces,
@@ -4565,6 +4721,7 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
       previewJumpTarget,
     },
     actions: {
+      abortGitMerge,
       cancelCompile,
       clearPendingCitationInsert: (id) =>
         setPendingCitationInsert((currentRequest) =>
@@ -4594,6 +4751,7 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
       closeProjectSwitcher: () => setProjectSwitcherOpen(false),
       closeSettings: () => setSettingsOpen(false),
       compileProject,
+      rebuildProject,
       commitGitChanges,
       configureGitIdentity,
       connectGitRemote,
@@ -4639,6 +4797,7 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
       refreshWorkspaces,
       renameWorkspaceProject,
       renameEntry,
+      revealFolderInFileManager,
       revealPreviewPositionInSource,
       revealSourceInPreview,
       restoreGitFileFromHistory,
@@ -4657,6 +4816,7 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
       setCompileTarget,
       setContent: updateContent,
       setSettingsSection,
+      setShowBuildFiles,
       setWordSuggestionsEnabled,
       setZoteroPreviewLimit,
       switchWorkspace,

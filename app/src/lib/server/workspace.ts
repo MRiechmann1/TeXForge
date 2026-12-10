@@ -1,5 +1,17 @@
-import { execFile as execFileCallback } from "child_process";
-import { mkdir, mkdtemp, readFile, readdir, rename, rm, stat, writeFile } from "fs/promises";
+import { execFile as execFileCallback, spawn } from "child_process";
+import { existsSync } from "fs";
+import {
+  lstat,
+  mkdir,
+  mkdtemp,
+  readFile,
+  readdir,
+  realpath,
+  rename,
+  rm,
+  stat,
+  writeFile,
+} from "fs/promises";
 import path from "path";
 import type { NextRequest } from "next/server";
 import os from "os";
@@ -22,10 +34,27 @@ import type {
   WorkspaceSearchMatch,
 } from "@/lib/workspace/types";
 
-export const WORKSPACE_ROOT = process.env.WORKSPACE_DIR ?? "/workspace";
+function resolveDefaultWorkspaceRoot() {
+  if (process.env.WORKSPACE_DIR) {
+    return process.env.WORKSPACE_DIR;
+  }
+
+  if (process.platform !== "win32" && existsSync("/workspace")) {
+    return "/workspace";
+  }
+
+  return path.join(os.homedir(), "TeXForge", "workspace");
+}
+
+export const WORKSPACE_ROOT = resolveDefaultWorkspaceRoot();
 export const DEFAULT_MAIN_TEX = "main.tex";
 export const DEFAULT_PDF = "main.pdf";
 export const ACTIVE_WORKSPACE_COOKIE = "texforge-workspace";
+export const MAX_ARCHIVE_UPLOAD_BYTES = 100 * 1024 * 1024;
+export const MAX_ARCHIVE_ENTRIES = 5000;
+export const MAX_ARCHIVE_UNCOMPRESSED_BYTES = 250 * 1024 * 1024;
+const GIT_CLONE_TIMEOUT_MS = 60000;
+const FORBIDDEN_GIT_PROTOCOLS = /^(?:ext|fd)::/i;
 const SEARCHABLE_EXTENSIONS = new Set([
   ".bib",
   ".cls",
@@ -170,6 +199,115 @@ export function resolveWorkspacePath(
   };
 }
 
+export function assertEditableWorkspacePath(inputPath: string) {
+  const normalizedPath = normalizeWorkspacePath(inputPath);
+  const segments = normalizedPath.split("/").filter(Boolean);
+
+  if (
+    segments.some((segment) => segment === ".git") ||
+    segments[0] === WORKSPACE_ARCHIVE_DIRECTORY ||
+    normalizedPath === `${INTERNAL_WORKSPACE_DIRECTORY}/secrets.json` ||
+    normalizedPath === `${INTERNAL_WORKSPACE_DIRECTORY}/${WORKSPACE_REGISTRY_FILE}`
+  ) {
+    throw new RouteError(
+      "Direct access to internal repository or TeXForge system files is not allowed.",
+      {
+        code: "PROTECTED_PATH",
+        status: 403,
+      }
+    );
+  }
+
+  return normalizedPath;
+}
+
+export async function assertSafeRealPathWithinRoot(
+  targetPath: string,
+  workspaceRoot = WORKSPACE_ROOT
+) {
+  let realRoot: string;
+
+  try {
+    realRoot = await realpath(workspaceRoot);
+  } catch {
+    realRoot = path.resolve(workspaceRoot);
+  }
+
+  let candidate = path.resolve(targetPath);
+
+  while (true) {
+    try {
+      const realCandidate = await realpath(candidate);
+      const relative = path.relative(realRoot, realCandidate);
+
+      if (relative.startsWith("..") || path.isAbsolute(relative)) {
+        throw new RouteError(
+          "Workspace path escapes the mounted workspace via a symbolic link.",
+          {
+            code: "INVALID_PATH",
+            status: 403,
+          }
+        );
+      }
+
+      return realCandidate;
+    } catch (error) {
+      if (error instanceof RouteError) {
+        throw error;
+      }
+
+      const parent = path.dirname(candidate);
+
+      if (parent === candidate) {
+        return targetPath;
+      }
+
+      candidate = parent;
+    }
+  }
+}
+
+export function assertSafeGitRemoteUrl(remoteUrl: string) {
+  const trimmed = remoteUrl.trim();
+
+  if (!trimmed) {
+    throw new RouteError("A remote repository URL is required.", {
+      code: "MISSING_REMOTE_URL",
+      status: 400,
+    });
+  }
+
+  if (
+    trimmed.startsWith("-") ||
+    /[\r\n\0]/.test(trimmed) ||
+    FORBIDDEN_GIT_PROTOCOLS.test(trimmed)
+  ) {
+    throw new RouteError("The remote repository URL is invalid or uses a blocked protocol.", {
+      code: "INVALID_REMOTE_URL",
+      status: 400,
+    });
+  }
+
+  return trimmed;
+}
+
+export function assertSafeGitBranchName(branch: string | undefined) {
+  const trimmed = branch?.trim();
+
+  if (!trimmed) {
+    return undefined;
+  }
+
+  if (trimmed.startsWith("-") || /[\s\r\n\0]/.test(trimmed)) {
+    throw new RouteError("The Git branch name is invalid.", {
+      code: "INVALID_GIT_BRANCH",
+      status: 400,
+    });
+  }
+
+  return trimmed;
+}
+
 export function readActiveWorkspacePath(cookies?: CookieReader) {
   const cookieValue = cookies?.get(ACTIVE_WORKSPACE_COOKIE)?.value ?? "";
   return normalizeWorkspacePath(cookieValue, { allowEmpty: true });
@@ -207,10 +345,56 @@ export async function resolvePreferredActiveWorkspaceRoot(cookies?: CookieReader
   };
 }
 
+export function isRunningInContainer() {
+  if (process.env.TEXFORGE_IN_DOCKER === "1") {
+    return true;
+  }
+
+  return process.platform !== "win32" && existsSync("/.dockerenv");
+}
+
 export function readMountedProjectsRoot(): MountedProjectsRoot {
   return {
+    canRevealInFileManager: !isRunningInContainer(),
     name: path.basename(WORKSPACE_ROOT) || "workspace",
   };
+}
+
+export async function revealWorkspaceDirectory(projectPath?: string) {
+  if (isRunningInContainer()) {
+    throw new RouteError(
+      "Opening folders in the host file manager is only available in the desktop or native standalone build.",
+      {
+        code: "NOT_SUPPORTED_IN_CONTAINER",
+        status: 501,
+      }
+    );
+  }
+
+  const normalizedPath = normalizeWorkspacePath(projectPath ?? "", {
+    allowEmpty: true,
+  });
+  const { resolvedPath } = await assertWorkspaceEntry(
+    normalizedPath,
+    "directory",
+    { allowEmpty: true }
+  );
+
+  const command =
+    process.platform === "win32"
+      ? "explorer.exe"
+      : process.platform === "darwin"
+        ? "open"
+        : "xdg-open";
+
+  const child = spawn(command, [resolvedPath], {
+    detached: true,
+    stdio: "ignore",
+    windowsHide: true,
+  });
+  child.unref();
+
+  return { path: normalizedPath };
 }
 
 export function createWorkspaceCatalog(options: {
@@ -390,6 +574,109 @@ export async function createWorkspaceProjectFromArchive(options: {
   }
 }
 
+export async function createWorkspaceProjectFromFiles(options: {
+  entries: Array<{ buffer: Buffer; relativePath: string }>;
+  projectName?: string;
+  projectPath: string;
+}) {
+  const normalizedProjectPath = normalizeWorkspacePath(options.projectPath);
+  const { resolvedPath } = resolveWorkspacePath(normalizedProjectPath);
+
+  if (options.entries.length === 0) {
+    throw new RouteError("Select a folder containing at least one LaTeX file to import.", {
+      code: "EMPTY_IMPORT",
+      status: 400,
+    });
+  }
+
+  if (options.entries.length > MAX_ARCHIVE_ENTRIES) {
+    throw new RouteError(
+      `Imported folder exceeds the maximum limit of ${MAX_ARCHIVE_ENTRIES} files.`,
+      {
+        code: "IMPORT_TOO_MANY_FILES",
+        status: 413,
+      }
+    );
+  }
+
+  let totalBytes = 0;
+  for (const entry of options.entries) {
+    totalBytes += entry.buffer.length;
+    if (totalBytes > MAX_ARCHIVE_UNCOMPRESSED_BYTES) {
+      throw new RouteError("Imported folder exceeds the maximum allowed total size.", {
+        code: "IMPORT_TOO_LARGE",
+        status: 413,
+      });
+    }
+  }
+
+  try {
+    await assertWorkspaceEntry(normalizedProjectPath);
+    throw new RouteError("That project path already exists.", {
+      code: "PATH_EXISTS",
+      status: 409,
+    });
+  } catch (error) {
+    if (!(error instanceof RouteError) || error.code !== "PATH_NOT_FOUND") {
+      throw error;
+    }
+  }
+
+  await mkdir(resolvedPath, { recursive: true });
+
+  try {
+    let writtenCount = 0;
+
+    for (const entry of options.entries) {
+      const cleanedPath = entry.relativePath.replace(/\\/g, "/").replace(/^\/+/, "");
+      if (!cleanedPath) {
+        continue;
+      }
+
+      const segments = cleanedPath.split("/").filter(Boolean);
+      if (
+        segments.length === 0 ||
+        segments.some(
+          (segment) =>
+            segment === "." ||
+            segment === ".." ||
+            segment === ".git" ||
+            segment === "__MACOSX" ||
+            segment === ".DS_Store" ||
+            segment.includes("\0")
+        )
+      ) {
+        continue;
+      }
+
+      const safeRelative = segments.join("/");
+      const { resolvedPath: targetFilePath } = resolveWorkspacePath(safeRelative, {
+        workspaceRoot: resolvedPath,
+      });
+
+      await mkdir(path.dirname(targetFilePath), { recursive: true });
+      await writeFile(targetFilePath, entry.buffer);
+      writtenCount += 1;
+    }
+
+    if (writtenCount === 0) {
+      throw new RouteError("No importable files were found in the selected folder.", {
+        code: "EMPTY_IMPORT",
+        status: 400,
+      });
+    }
+
+    await collapseSingleRootDirectory(resolvedPath);
+    return await importWorkspaceProject({
+      projectName: options.projectName,
+      projectPath: normalizedProjectPath,
+    });
+  } catch (error) {
+    await rm(resolvedPath, { force: true, recursive: true });
+    throw error;
+  }
+}
+
 export async function cloneWorkspaceProjectFromRemote(options: {
   branch?: string;
   projectName?: string;
@@ -397,16 +684,9 @@ export async function cloneWorkspaceProjectFromRemote(options: {
   remoteUrl: string;
 }) {
   const normalizedProjectPath = normalizeWorkspacePath(options.projectPath);
-  const remoteUrl = options.remoteUrl.trim();
-  const branch = options.branch?.trim();
+  const remoteUrl = assertSafeGitRemoteUrl(options.remoteUrl);
+  const branch = assertSafeGitBranchName(options.branch);
   const { resolvedPath } = resolveWorkspacePath(normalizedProjectPath);
-
-  if (!remoteUrl) {
-    throw new RouteError("A remote repository URL is required.", {
-      code: "MISSING_REMOTE_URL",
-      status: 400,
-    });
-  }
 
   try {
     await assertWorkspaceEntry(normalizedProjectPath);
@@ -428,10 +708,18 @@ export async function cloneWorkspaceProjectFromRemote(options: {
       [
         "clone",
         ...(branch ? ["--branch", branch] : []),
+        "--",
         remoteUrl,
         resolvedPath,
       ],
       {
+        env: {
+          ...process.env,
+          GIT_ALLOW_PROTOCOL: "http:https:ssh:git:file",
+          GIT_ASKPASS: "",
+          GIT_TERMINAL_PROMPT: "0",
+        },
+        timeout: GIT_CLONE_TIMEOUT_MS,
         windowsHide: true,
       }
     );
@@ -613,9 +901,11 @@ export async function assertWorkspaceEntry(
   options?: WorkspacePathOptions
 ) {
   const resolvedPath = resolveWorkspacePath(inputPath, options);
+  const workspaceRoot = options?.workspaceRoot ?? WORKSPACE_ROOT;
 
   try {
     const entryStat = await stat(resolvedPath.resolvedPath);
+    await assertSafeRealPathWithinRoot(resolvedPath.resolvedPath, workspaceRoot);
     const actualKind: PathKind = entryStat.isDirectory() ? "directory" : "file";
 
     if (expectedKind && actualKind !== expectedKind) {
@@ -666,21 +956,49 @@ export async function listWorkspaceEntries(
     entries.map(async (entry) => {
       const relativePath = prefix ? `${prefix}/${entry.name}` : entry.name;
       const fullPath = path.join(directory, entry.name);
-      const entryStat = await stat(fullPath);
+      let entryStat;
+
+      try {
+        entryStat = await stat(fullPath);
+      } catch (error) {
+        if (
+          typeof error === "object" &&
+          error !== null &&
+          "code" in error &&
+          error.code === "ENOENT"
+        ) {
+          return [];
+        }
+
+        throw error;
+      }
 
       if (entry.isDirectory()) {
-        const children = await listWorkspaceEntries(fullPath, relativePath);
+        try {
+          const children = await listWorkspaceEntries(fullPath, relativePath);
 
-        return [
-          {
-            extension: "",
-            kind: "directory" as const,
-            name: entry.name,
-            path: relativePath,
-            size: 0,
-          },
-          ...children,
-        ];
+          return [
+            {
+              extension: "",
+              kind: "directory" as const,
+              name: entry.name,
+              path: relativePath,
+              size: 0,
+            },
+            ...children,
+          ];
+        } catch (error) {
+          if (
+            typeof error === "object" &&
+            error !== null &&
+            "code" in error &&
+            error.code === "ENOENT"
+          ) {
+            return [];
+          }
+
+          throw error;
+        }
       }
 
       return {
@@ -856,9 +1174,27 @@ async function visitWorkspaceProjects(
   const fileEntries = directoryEntries.filter((entry) => entry.isFile());
   const childDirectories = directoryEntries.filter((entry) => entry.isDirectory());
   const configEntry = fileEntries.find((entry) => entry.name === TEXFORGE_CONFIG_PATH);
-  const texEntry =
-    fileEntries.find((entry) => entry.name === DEFAULT_MAIN_TEX) ??
-    fileEntries.find((entry) => path.extname(entry.name).toLowerCase() === ".tex");
+  const mainTexEntry = fileEntries.find((entry) => entry.name === DEFAULT_MAIN_TEX);
+  let texEntry = mainTexEntry;
+
+  if (!configEntry && !texEntry) {
+    const candidateTexFiles = fileEntries.filter(
+      (entry) => path.extname(entry.name).toLowerCase() === ".tex"
+    );
+
+    for (const candidate of candidateTexFiles) {
+      try {
+        const snippet = (
+          await readFile(path.join(directoryPath, candidate.name), "utf8")
+        ).slice(0, 4096);
+
+        if (/\\documentclass\b/.test(snippet)) {
+          texEntry = candidate;
+          break;
+        }
+      } catch {}
+    }
+  }
 
   if (configEntry || texEntry) {
     const projectInfo = await readWorkspaceProjectInfo(
@@ -1012,18 +1348,48 @@ function createWorkspaceProjectScaffold(options: {
 async function extractTemplateArchiveIntoProject(
   archiveBuffer: Buffer,
   destinationPath: string,
-  archiveName = "template.zip"
+  _archiveName = "template.zip"
 ) {
+  void _archiveName;
+
+  if (archiveBuffer.byteLength > MAX_ARCHIVE_UPLOAD_BYTES) {
+    throw new RouteError("The uploaded ZIP template exceeds the 100 MB size limit.", {
+      code: "ARCHIVE_TOO_LARGE",
+      status: 413,
+    });
+  }
+
   const tempDirectory = await mkdtemp(path.join(os.tmpdir(), "texforge-template-"));
-  const archivePath = path.join(tempDirectory, archiveName);
+  const archivePath = path.join(tempDirectory, "template.zip");
 
   try {
     await writeFile(archivePath, archiveBuffer);
     await validateArchiveEntries(archivePath);
     await extractArchive(archivePath, destinationPath);
+    await assertNoSymlinksInDirectory(destinationPath);
     await normalizeExtractedArchivePaths(destinationPath);
   } finally {
     await rm(tempDirectory, { force: true, recursive: true });
+  }
+}
+
+async function assertNoSymlinksInDirectory(directoryPath: string) {
+  const entries = await readdir(directoryPath, { withFileTypes: true });
+
+  for (const entry of entries) {
+    const entryPath = path.join(directoryPath, entry.name);
+    const entryLstat = await lstat(entryPath);
+
+    if (entryLstat.isSymbolicLink()) {
+      throw new RouteError("The uploaded ZIP contains unsupported symbolic links.", {
+        code: "INVALID_ARCHIVE",
+        status: 400,
+      });
+    }
+
+    if (entryLstat.isDirectory()) {
+      await assertNoSymlinksInDirectory(entryPath);
+    }
   }
 }
 
@@ -1035,6 +1401,16 @@ async function validateArchiveEntries(archivePath: string) {
       code: "EMPTY_ARCHIVE",
       status: 400,
     });
+  }
+
+  if (rawEntries.length > MAX_ARCHIVE_ENTRIES) {
+    throw new RouteError(
+      `The uploaded ZIP contains too many entries (maximum ${MAX_ARCHIVE_ENTRIES}).`,
+      {
+        code: "ARCHIVE_TOO_MANY_ENTRIES",
+        status: 400,
+      }
+    );
   }
 
   const hasInvalidEntry = rawEntries.some((entry) => {

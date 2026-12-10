@@ -1,0 +1,26 @@
+services:
+  texforge:
+    build:
+      context: ./app
+      target: dev
+    ports:
+      - "127.0.0.1:${TEXFORGE_PORT:-3000}:3000"
+    volumes:
+      - ./workspace:/workspace
+      - ./app:/app
+      - /app/node_modules
+    environment:
+      WORKSPACE_DIR: /workspace
+      HOME: /workspace/.texforge/home
+    healthcheck:
+      test:
+        [
+          "CMD",
+          "node",
+          "-e",
+          "fetch('http://127.0.0.1:3000/api/health').then((response) => process.exit(response.ok ? 0 : 1)).catch(() => process.exit(1))",
+        ]
+      interval: 30s
+      timeout: 10s
+      retries: 3
+      start_period: 20s

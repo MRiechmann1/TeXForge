@@ -4,7 +4,34 @@ import { mkdir, readFile, rm, stat, writeFile } from "fs/promises";
 
 import { RouteError } from "@/lib/server/api";
 import { redactGitRemoteSecrets } from "@/features/workspace/git-remote-auth";
-import { normalizeWorkspacePath, resolveWorkspacePath } from "@/lib/server/workspace";
+import {
+  assertSafeGitRemoteUrl,
+  normalizeWorkspacePath,
+  resolveWorkspacePath,
+} from "@/lib/server/workspace";
+
+const DEFAULT_GIT_TIMEOUT_MS = 30000;
+const NETWORK_GIT_TIMEOUT_MS = 60000;
+
+function assertSafeGitName(value: string, label: string, code: string) {
+  const trimmed = value.trim();
+
+  if (!trimmed) {
+    throw new RouteError(`${label} is required.`, {
+      code,
+      status: 400,
+    });
+  }
+
+  if (trimmed.startsWith("-") || /[\r\n\0]/.test(trimmed)) {
+    throw new RouteError(`${label} is invalid.`, {
+      code,
+      status: 400,
+    });
+  }
+
+  return trimmed;
+}
 import type {
   GitBranch,
   GitChangeKind,
@@ -132,11 +159,15 @@ export async function detectGitRepository(options: {
           stagedChanges: [] as GitFileChange[],
           unstagedChanges: [] as GitFileChange[],
         };
-  const [branches, commits, remotes] = await Promise.all([
+  const [branches, commits, remotes, isMerging] = await Promise.all([
     listGitBranches(options.workspaceRoot),
     listGitHistory(options.workspaceRoot),
     listGitRemotes(options.workspaceRoot),
+    detectGitMergeInProgress(options.workspaceRoot),
   ]);
+  const hasMergeConflict =
+    statusResult.stagedChanges.some((change) => change.kind === "unmerged") ||
+    statusResult.unstagedChanges.some((change) => change.kind === "unmerged");
 
   return {
     ahead: statusResult.ahead,
@@ -145,7 +176,9 @@ export async function detectGitRepository(options: {
     commits,
     currentBranch: statusResult.currentBranch,
     hasGit: true,
+    hasMergeConflict,
     identityConfigured: identity.identityConfigured,
+    isMerging,
     isRepository: true,
     remotes,
     rootPath: toWorkspaceRelativePath(
@@ -249,22 +282,12 @@ export async function connectGitRemote(options: {
   url: string;
   workspaceRoot: string;
 }) {
-  const name = options.name.trim();
-  const url = options.url.trim();
-
-  if (!name) {
-    throw new RouteError("A remote name is required.", {
-      code: "MISSING_GIT_REMOTE_NAME",
-      status: 400,
-    });
-  }
-
-  if (!url) {
-    throw new RouteError("A remote URL is required.", {
-      code: "MISSING_GIT_REMOTE_URL",
-      status: 400,
-    });
-  }
+  const name = assertSafeGitName(
+    options.name,
+    "A remote name",
+    "MISSING_GIT_REMOTE_NAME"
+  );
+  const url = assertSafeGitRemoteUrl(options.url);
 
   const repositoryState = await ensureGitRepositoryAvailable(options);
   const hasRemote = repositoryState.remotes.includes(name);
@@ -272,9 +295,9 @@ export async function connectGitRemote(options: {
   await runGitCommandOrThrow(
     hasRemote
       ? options.replaceExisting
-        ? ["remote", "set-url", name, url]
-        : ["remote", "add", name, url]
-      : ["remote", "add", name, url],
+        ? ["remote", "set-url", "--", name, url]
+        : ["remote", "add", "--", name, url]
+      : ["remote", "add", "--", name, url],
     options.workspaceRoot
   );
   return detectGitRepository(options);
@@ -421,7 +444,9 @@ export async function fetchGitRepository(options: {
   workspaceRoot: string;
 }) {
   await ensureGitRepositoryAvailable(options);
-  await runGitCommandOrThrow(["fetch", "--prune"], options.workspaceRoot);
+  await runGitCommandOrThrow(["fetch", "--prune"], options.workspaceRoot, {
+    timeoutMs: NETWORK_GIT_TIMEOUT_MS,
+  });
   return detectGitRepository(options);
 }
 
@@ -441,7 +466,9 @@ export async function pullGitRepository(options: {
     });
   }
 
-  await runGitCommandOrThrow(["pull", "--ff-only"], options.workspaceRoot);
+  await runGitCommandOrThrow(["pull", "--ff-only"], options.workspaceRoot, {
+    timeoutMs: NETWORK_GIT_TIMEOUT_MS,
+  });
   return detectGitRepository(options);
 }
 
@@ -461,7 +488,8 @@ export async function pushGitRepository(options: {
     hasUpstream || !gitState.currentBranch
       ? ["push"]
       : ["push", "-u", gitState.remotes[0] ?? "origin", gitState.currentBranch],
-    options.workspaceRoot
+    options.workspaceRoot,
+    { timeoutMs: NETWORK_GIT_TIMEOUT_MS }
   );
   return detectGitRepository(options);
 }
@@ -471,14 +499,11 @@ export async function checkoutGitReference(options: {
   reference: string;
   workspaceRoot: string;
 }) {
-  const reference = options.reference.trim();
-
-  if (!reference) {
-    throw new RouteError("A branch or ref is required for checkout.", {
-      code: "MISSING_GIT_REFERENCE",
-      status: 400,
-    });
-  }
+  const reference = assertSafeGitName(
+    options.reference,
+    "A branch or ref",
+    "MISSING_GIT_REFERENCE"
+  );
 
   await ensureGitRepositoryAvailable(options);
   await runGitCommandOrThrow(["checkout", reference], options.workspaceRoot);
@@ -491,15 +516,14 @@ export async function createGitBranch(options: {
   startPoint?: string;
   workspaceRoot: string;
 }) {
-  const name = options.name.trim();
-  const startPoint = options.startPoint?.trim();
-
-  if (!name) {
-    throw new RouteError("A local branch name is required.", {
-      code: "MISSING_GIT_BRANCH_NAME",
-      status: 400,
-    });
-  }
+  const name = assertSafeGitName(
+    options.name,
+    "A local branch name",
+    "MISSING_GIT_BRANCH_NAME"
+  );
+  const startPoint = options.startPoint?.trim()
+    ? assertSafeGitName(options.startPoint, "Start point", "INVALID_GIT_REFERENCE")
+    : undefined;
 
   await ensureGitRepositoryAvailable(options);
   await runGitCommandOrThrow(
@@ -515,15 +539,16 @@ export async function checkoutTrackingGitBranch(options: {
   remoteReference: string;
   workspaceRoot: string;
 }) {
-  const remoteReference = normalizeRemoteBranchReference(options.remoteReference);
-  const localName = options.localName?.trim() || deriveLocalBranchName(remoteReference);
-
-  if (!localName) {
-    throw new RouteError("A local branch name is required.", {
-      code: "MISSING_GIT_BRANCH_NAME",
-      status: 400,
-    });
-  }
+  const remoteReference = assertSafeGitName(
+    normalizeRemoteBranchReference(options.remoteReference),
+    "A remote branch reference",
+    "INVALID_GIT_REFERENCE"
+  );
+  const localName = assertSafeGitName(
+    options.localName?.trim() || deriveLocalBranchName(remoteReference),
+    "A local branch name",
+    "MISSING_GIT_BRANCH_NAME"
+  );
 
   await ensureGitRepositoryAvailable(options);
   await runGitCommandOrThrow(
@@ -538,17 +563,23 @@ export async function mergeGitReference(options: {
   reference: string;
   workspaceRoot: string;
 }) {
-  const reference = options.reference.trim();
-
-  if (!reference) {
-    throw new RouteError("A branch or ref is required.", {
-      code: "INVALID_GIT_REFERENCE",
-      status: 400,
-    });
-  }
+  const reference = assertSafeGitName(
+    options.reference,
+    "A branch or ref",
+    "INVALID_GIT_REFERENCE"
+  );
 
   await ensureGitRepositoryAvailable(options);
   await runGitCommandOrThrow(["merge", reference], options.workspaceRoot);
+  return detectGitRepository(options);
+}
+
+export async function abortGitMerge(options: {
+  mountedWorkspaceRoot: string;
+  workspaceRoot: string;
+}) {
+  await ensureGitRepositoryAvailable(options);
+  await runGitCommandOrThrow(["merge", "--abort"], options.workspaceRoot);
   return detectGitRepository(options);
 }
 
@@ -669,22 +700,52 @@ export async function readGitComparison(options: {
   };
 }
 
+async function detectGitMergeInProgress(workspaceRoot: string) {
+  const result = await runGitCommand(
+    ["rev-parse", "-q", "--verify", "MERGE_HEAD"],
+    workspaceRoot
+  );
+
+  return result.kind === "result" && result.result.code === 0;
+}
+
 async function runGitCommand(
   args: string[],
-  cwd: string
+  cwd: string,
+  options?: { timeoutMs?: number }
 ): Promise<
   | { kind: "missing-binary" }
   | { kind: "result"; result: GitCommandResult }
 > {
+  const timeoutMs = options?.timeoutMs ?? DEFAULT_GIT_TIMEOUT_MS;
+
   try {
     const result = await new Promise<GitCommandResult>((resolve, reject) => {
+      let settled = false;
+      let timedOut = false;
       const child = spawn("git", args, {
         cwd,
+        env: {
+          ...process.env,
+          GIT_ALLOW_PROTOCOL: "http:https:ssh:git:file",
+          GIT_ASKPASS: "",
+          GIT_TERMINAL_PROMPT: "0",
+        },
         stdio: ["ignore", "pipe", "pipe"],
         windowsHide: true,
       });
       let stdout = "";
       let stderr = "";
+
+      const timeoutId = setTimeout(() => {
+        timedOut = true;
+        child.kill("SIGTERM");
+        setTimeout(() => {
+          if (!settled) {
+            child.kill("SIGKILL");
+          }
+        }, 2000).unref();
+      }, timeoutMs);
 
       child.stdout.setEncoding("utf8");
       child.stderr.setEncoding("utf8");
@@ -695,8 +756,33 @@ async function runGitCommand(
         stderr += chunk;
       });
 
-      child.on("error", reject);
+      child.on("error", (error) => {
+        if (settled) {
+          return;
+        }
+
+        settled = true;
+        clearTimeout(timeoutId);
+        reject(error);
+      });
       child.on("close", (code) => {
+        if (settled) {
+          return;
+        }
+
+        settled = true;
+        clearTimeout(timeoutId);
+
+        if (timedOut) {
+          reject(
+            new RouteError("The Git command timed out. Check remote connectivity or credentials.", {
+              code: "GIT_TIMEOUT",
+              status: 504,
+            })
+          );
+          return;
+        }
+
         resolve({
           code,
           stderr,
@@ -717,8 +803,12 @@ async function runGitCommand(
   }
 }
 
-async function runGitCommandOrThrow(args: string[], cwd: string) {
-  const result = await runGitCommand(args, cwd);
+async function runGitCommandOrThrow(
+  args: string[],
+  cwd: string,
+  options?: { timeoutMs?: number }
+) {
+  const result = await runGitCommand(args, cwd, options);
 
   if (result.kind === "missing-binary") {
     throw new RouteError("Git is not available in this environment.", {
@@ -1268,7 +1358,7 @@ async function createProjectRestoreSafetySnapshot(workspaceRoot: string) {
 function normalizeRequiredGitReference(reference: string, message: string) {
   const normalized = normalizeGitPath(reference);
 
-  if (!normalized) {
+  if (!normalized || normalized.startsWith("-") || /[\r\n\0]/.test(normalized)) {
     throw new RouteError(message, {
       code: "MISSING_GIT_REFERENCE",
       status: 400,

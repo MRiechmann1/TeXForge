@@ -13,6 +13,7 @@ import {
   Check,
   ChevronDown,
   ChevronRight,
+  ExternalLink,
   FileText,
   Folder,
   FolderPlus,
@@ -30,10 +31,7 @@ import {
   EXPANDED_DIRECTORIES_STORAGE_KEY,
   SIDEBAR_TAB_STORAGE_KEY,
 } from "@/features/workspace/workspace-persistence";
-import {
-  isGeneratedFile,
-  isPreviewableWorkspacePath,
-} from "@/features/workspace/workspace-client";
+import { isLatexIntermediateFile } from "@/features/workspace/workspace-defaults";
 import type {
   ReviewThreadRange,
   ReviewThread,
@@ -977,14 +975,25 @@ function GitComparisonPanel({
     () => parseDiffSections(comparison?.rawDiff ?? ""),
     [comparison?.rawDiff]
   );
-  const [collapsedSectionMap, setCollapsedSectionMap] = useState<Record<string, boolean>>(
-    {}
-  );
+  const diffKey = comparison?.rawDiff ?? "";
+  const [collapsedSectionState, setCollapsedSectionState] = useState<{
+    key: string;
+    map: Record<string, boolean>;
+  }>({ key: diffKey, map: {} });
+  const collapsedSectionMap =
+    collapsedSectionState.key === diffKey ? collapsedSectionState.map : {};
+  const setCollapsedSectionMap = (
+    updater: (currentValue: Record<string, boolean>) => Record<string, boolean>
+  ) => {
+    setCollapsedSectionState((currentState) => {
+      const baseMap = currentState.key === diffKey ? currentState.map : {};
+      return {
+        key: diffKey,
+        map: updater(baseMap),
+      };
+    });
+  };
   const sectionRefs = useRef<Record<string, HTMLDivElement | null>>({});
-
-  useEffect(() => {
-    setCollapsedSectionMap({});
-  }, [comparison?.rawDiff]);
 
   if (!comparison && !error && !isLoading) {
     return null;
@@ -1256,61 +1265,63 @@ function TreeRow({
           )}
         </div>
 
-        <div className="flex shrink-0 items-center gap-1">
-          {diagnosticSummary.errors > 0 ? (
-            <span className="inline-flex items-center gap-1 rounded-md bg-[rgba(235,96,91,0.12)] px-1.5 py-0.5 text-[10px] font-medium text-[#f1a29d]">
-              <AlertCircle className="h-3 w-3" />
-              {diagnosticSummary.errors}
-            </span>
-          ) : null}
-          {diagnosticSummary.warnings > 0 ? (
-            <span className="inline-flex items-center gap-1 rounded-md bg-[rgba(231,145,58,0.12)] px-1.5 py-0.5 text-[10px] font-medium text-[#f3bf80]">
-              <TriangleAlert className="h-3 w-3" />
-              {diagnosticSummary.warnings}
-            </span>
-          ) : null}
+        {!isRenaming ? (
+          <div className="flex shrink-0 items-center gap-1">
+            {diagnosticSummary.errors > 0 ? (
+              <span className="inline-flex items-center gap-1 rounded-md bg-[rgba(235,96,91,0.12)] px-1.5 py-0.5 text-[10px] font-medium text-[#f1a29d]">
+                <AlertCircle className="h-3 w-3" />
+                {diagnosticSummary.errors}
+              </span>
+            ) : null}
+            {diagnosticSummary.warnings > 0 ? (
+              <span className="inline-flex items-center gap-1 rounded-md bg-[rgba(231,145,58,0.12)] px-1.5 py-0.5 text-[10px] font-medium text-[#f3bf80]">
+                <TriangleAlert className="h-3 w-3" />
+                {diagnosticSummary.warnings}
+              </span>
+            ) : null}
 
-          <div className="flex shrink-0 items-center gap-0.5 opacity-0 transition group-hover:opacity-100 focus-within:opacity-100">
-          {isDirectory ? (
-            <>
-              <button
-                type="button"
-                onClick={() => onCreateFile(node.path)}
-                className="rounded-md p-1 text-[var(--tf-text-muted)] transition hover:bg-white/[0.07] hover:text-[var(--tf-text)]"
-                title="New file in folder"
-              >
-                <Plus className="h-3.5 w-3.5" />
-              </button>
-              <button
-                type="button"
-                onClick={() => onCreateDirectory(node.path)}
-                className="rounded-md p-1 text-[var(--tf-text-muted)] transition hover:bg-white/[0.07] hover:text-[var(--tf-text)]"
-                title="New subfolder"
-              >
-                <FolderPlus className="h-3.5 w-3.5" />
-              </button>
-            </>
-          ) : null}
+            <div className="flex shrink-0 items-center gap-0.5 opacity-0 transition group-hover:opacity-100 focus-within:opacity-100">
+            {isDirectory ? (
+              <>
+                <button
+                  type="button"
+                  onClick={() => onCreateFile(node.path)}
+                  className="rounded-md p-1 text-[var(--tf-text-muted)] transition hover:bg-white/[0.07] hover:text-[var(--tf-text)]"
+                  title="New file in folder"
+                >
+                  <Plus className="h-3.5 w-3.5" />
+                </button>
+                <button
+                  type="button"
+                  onClick={() => onCreateDirectory(node.path)}
+                  className="rounded-md p-1 text-[var(--tf-text-muted)] transition hover:bg-white/[0.07] hover:text-[var(--tf-text)]"
+                  title="New subfolder"
+                >
+                  <FolderPlus className="h-3.5 w-3.5" />
+                </button>
+              </>
+            ) : null}
 
-          <button
-            type="button"
-            onClick={() => onRename(node.path)}
-            className="rounded-md p-1 text-[var(--tf-text-muted)] transition hover:bg-white/[0.07] hover:text-[var(--tf-text)]"
-            title="Rename"
-          >
-            <Pencil className="h-3.5 w-3.5" />
-          </button>
+            <button
+              type="button"
+              onClick={() => onRename(node.path)}
+              className="rounded-md p-1 text-[var(--tf-text-muted)] transition hover:bg-white/[0.07] hover:text-[var(--tf-text)]"
+              title="Rename"
+            >
+              <Pencil className="h-3.5 w-3.5" />
+            </button>
 
-          <button
-            type="button"
-            onClick={() => onDelete(node.path)}
-            className="rounded-md p-1 text-[var(--tf-text-muted)] transition hover:bg-white/[0.07] hover:text-[var(--tf-text)]"
-            title="Delete"
-          >
-            <Trash2 className="h-3.5 w-3.5" />
-          </button>
+            <button
+              type="button"
+              onClick={() => onDelete(node.path)}
+              className="rounded-md p-1 text-[var(--tf-text-muted)] transition hover:bg-white/[0.07] hover:text-[var(--tf-text)]"
+              title="Delete"
+            >
+              <Trash2 className="h-3.5 w-3.5" />
+            </button>
+            </div>
           </div>
-        </div>
+        ) : null}
       </div>
 
       {isDirectory && isExpanded ? (
@@ -1437,13 +1448,16 @@ export default function Sidebar() {
     gitDiff,
     gitWorkflowNotice,
     mountedProjectsRoot,
+    previewPdfFile,
     project,
     reviewThreads,
+    showBuildFiles,
     sourceFiles,
     workspacePath,
     zotero,
     ui: { gitPendingAction, highlightedReviewThreadId },
     actions: {
+      abortGitMerge,
       addReviewThreadReply,
       checkoutGitReference,
       checkoutTrackingGitBranch,
@@ -1480,6 +1494,8 @@ export default function Sidebar() {
       renameEntry,
       restoreGitFileFromHistory,
       restoreGitProjectFromHistory,
+      revealFolderInFileManager,
+      setShowBuildFiles,
       showGitDiff,
       stageGitPaths,
       unstageGitPaths,
@@ -1850,17 +1866,53 @@ export default function Sidebar() {
     };
   }, []);
 
+  function toggleShowBuildFiles() {
+    setShowBuildFiles(!showBuildFiles);
+  }
+
+  const generatedBuildPdfPaths = useMemo(() => {
+    const paths = new Set<string>();
+
+    if (project.config.build.pdfFile) {
+      paths.add(project.config.build.pdfFile);
+    }
+
+    if (previewPdfFile) {
+      paths.add(previewPdfFile);
+    }
+
+    return paths;
+  }, [previewPdfFile, project.config.build.pdfFile]);
+
+  const hiddenBuildFileCount = useMemo(
+    () =>
+      files.filter(
+        (file) =>
+          isLatexIntermediateFile(file.path) ||
+          generatedBuildPdfPaths.has(file.path)
+      ).length,
+    [files, generatedBuildPdfPaths]
+  );
+
   const tree = useMemo(
     () =>
       buildTree(
         directories,
-        files.filter(
-          (file) =>
-            !isGeneratedFile(file, new Set([".aux", ".bbl", ".bcf", ".blg", ".fdb_latexmk", ".fls", ".log", ".out", ".synctex.gz"])) ||
-            isPreviewableWorkspacePath(file.path)
-        )
+        showBuildFiles
+          ? files
+          : files.filter((file) => {
+              if (generatedBuildPdfPaths.has(file.path)) {
+                return false;
+              }
+
+              if (isLatexIntermediateFile(file.path)) {
+                return false;
+              }
+
+              return true;
+            })
       ),
-    [directories, files]
+    [directories, files, generatedBuildPdfPaths, showBuildFiles]
   );
   const diagnosticSummaryMap = useMemo(
     () => createDiagnosticSummaryMap(directories, diagnostics),
@@ -3232,10 +3284,8 @@ export default function Sidebar() {
     fileImportInputRef.current?.click();
   }
 
-  useEffect(() => {
-    const handleHistoryWorkflow = (event: Event) => {
-      const detail = (event as CustomEvent<Partial<HistoryWorkflowRequest>>).detail;
-
+  const handleHistoryWorkflowEvent = useEffectEvent(
+    (detail: Partial<HistoryWorkflowRequest> | undefined) => {
       if (
         !detail ||
         typeof detail.reference !== "string" ||
@@ -3255,6 +3305,13 @@ export default function Sidebar() {
         path: typeof detail.path === "string" ? detail.path : undefined,
         reference: detail.reference,
       });
+    }
+  );
+
+  useEffect(() => {
+    const handleHistoryWorkflow = (event: Event) => {
+      const detail = (event as CustomEvent<Partial<HistoryWorkflowRequest>>).detail;
+      handleHistoryWorkflowEvent(detail);
     };
 
     window.addEventListener(HISTORY_WORKFLOW_EVENT, handleHistoryWorkflow);
@@ -3262,7 +3319,7 @@ export default function Sidebar() {
     return () => {
       window.removeEventListener(HISTORY_WORKFLOW_EVENT, handleHistoryWorkflow);
     };
-  }, [git.commits, workspaceStorageKey]);
+  }, []);
 
   return (
     <aside className="flex h-full flex-col overflow-hidden rounded-[14px] border border-[var(--tf-border)] bg-[var(--tf-panel)]">
@@ -3366,17 +3423,37 @@ export default function Sidebar() {
           }}
           onDrop={(event) => void importDroppedFiles(event)}
         >
-          <div className="mb-1.5 text-[10px] uppercase tracking-[0.18em] text-[var(--tf-text-muted)]">
+          <div className="mb-1.5 flex items-center justify-between gap-2 text-[10px] uppercase tracking-[0.18em] text-[var(--tf-text-muted)]">
             <span>Workspace tree</span>
+            {hiddenBuildFileCount > 0 || showBuildFiles ? (
+              <button
+                type="button"
+                onClick={toggleShowBuildFiles}
+                title="Toggle LaTeX intermediate build files (.aux, .log, .glo, .toc, etc.)"
+                className={`rounded-md border px-1.5 py-0.5 text-[9px] tracking-[0.12em] transition ${
+                  showBuildFiles
+                    ? "border-[rgba(231,145,58,0.28)] bg-[rgba(231,145,58,0.12)] text-[#ffd19a]"
+                    : "border-[var(--tf-border)] bg-white/[0.02] text-[var(--tf-text-muted)] hover:border-[var(--tf-border-strong)] hover:text-[var(--tf-text)]"
+                }`}
+              >
+                {showBuildFiles
+                  ? "Hide build files"
+                  : `Build files (${hiddenBuildFileCount})`}
+              </button>
+            ) : null}
           </div>
           <div className="mb-2 flex items-center justify-between gap-2">
             <div className="flex flex-wrap items-center gap-1 text-[10px] uppercase tracking-[0.16em] text-[var(--tf-text-muted)]">
-              <span className="rounded-full border border-[rgba(235,96,91,0.24)] bg-[rgba(235,96,91,0.1)] px-1.5 py-0.5 text-[#f1a29d]">
-                {totalErrorCount} error{totalErrorCount === 1 ? "" : "s"}
-              </span>
-              <span className="rounded-full border border-[rgba(231,145,58,0.24)] bg-[rgba(231,145,58,0.1)] px-1.5 py-0.5 text-[#f3bf80]">
-                {totalWarningCount} warning{totalWarningCount === 1 ? "" : "s"}
-              </span>
+              {totalErrorCount > 0 ? (
+                <span className="rounded-full border border-[rgba(235,96,91,0.24)] bg-[rgba(235,96,91,0.1)] px-1.5 py-0.5 text-[#f1a29d]">
+                  {totalErrorCount} error{totalErrorCount === 1 ? "" : "s"}
+                </span>
+              ) : null}
+              {totalWarningCount > 0 ? (
+                <span className="rounded-full border border-[rgba(231,145,58,0.24)] bg-[rgba(231,145,58,0.1)] px-1.5 py-0.5 text-[#f3bf80]">
+                  {totalWarningCount} warning{totalWarningCount === 1 ? "" : "s"}
+                </span>
+              ) : null}
             </div>
             <div className="flex items-center justify-end gap-1.5">
               <button
@@ -3395,6 +3472,16 @@ export default function Sidebar() {
               >
                 <FolderPlus className="h-3.5 w-3.5" />
               </button>
+              {mountedProjectsRoot.canRevealInFileManager ? (
+                <button
+                  type="button"
+                  onClick={() => void revealFolderInFileManager(workspacePath)}
+                  className="flex h-7 w-7 items-center justify-center rounded-lg border border-[var(--tf-border)] bg-white/[0.03] text-[var(--tf-text)] transition hover:border-[var(--tf-border-strong)] hover:bg-white/[0.06]"
+                  title="Open project folder in Explorer / Finder"
+                >
+                  <ExternalLink className="h-3.5 w-3.5" />
+                </button>
+              ) : null}
               <div className="relative" ref={importMenuRef}>
                 <button
                   type="button"
@@ -3722,6 +3809,26 @@ export default function Sidebar() {
                   </button>
                 </div>
 
+                {git.isMerging || git.hasMergeConflict ? (
+                  <div className="mt-2 rounded-[12px] border border-[rgba(235,96,91,0.28)] bg-[rgba(235,96,91,0.1)] px-2.5 py-2">
+                    <div className="flex items-center justify-between gap-2">
+                      <div className="min-w-0 text-[11px] leading-4 text-[#ffd2ce]">
+                        {git.hasMergeConflict
+                          ? "Merge conflict detected. Resolve conflicted files and commit, or abort the merge."
+                          : "A Git merge is currently in progress."}
+                      </div>
+                      <button
+                        type="button"
+                        onClick={() => void abortGitMerge()}
+                        disabled={isGitBusy}
+                        className="shrink-0 rounded-full border border-[rgba(235,96,91,0.3)] bg-[rgba(235,96,91,0.16)] px-2.5 py-0.5 text-[9px] font-medium uppercase tracking-[0.14em] text-[#ffd2ce] transition hover:bg-[rgba(235,96,91,0.24)] disabled:opacity-45"
+                      >
+                        Abort merge
+                      </button>
+                    </div>
+                  </div>
+                ) : null}
+
                 {!git.identityConfigured ? (
                   <div className="mt-2 rounded-[12px] border border-[rgba(235,96,91,0.2)] bg-[rgba(235,96,91,0.08)] px-2.5 py-2">
                     <div className="flex items-center justify-between gap-2">
@@ -3844,7 +3951,7 @@ export default function Sidebar() {
                 ) : null}
 
                 <div className="mt-2 border-t border-[var(--tf-border)] pt-2">
-                  <div className="flex items-center justify-between gap-2">
+                  <div className="flex flex-wrap items-center justify-between gap-1.5">
                     <div className="min-w-0">
                       <div className="text-[10px] uppercase tracking-[0.16em] text-[var(--tf-text-muted)]">
                         Branch
@@ -4271,11 +4378,11 @@ export default function Sidebar() {
                   />
                   {reviewComposerMode === "source" ? (
                     <>
-                      <div className="grid grid-cols-[minmax(0,1fr)_164px] gap-2">
+                      <div className="grid grid-cols-[minmax(0,1fr)_88px] gap-2">
                         <select
                           value={reviewDraftPath}
                           onChange={(event) => setReviewDraftPath(event.target.value)}
-                          className="w-full rounded-xl border border-[var(--tf-border)] bg-[rgba(9,12,18,0.72)] px-2.5 py-2 text-[12px] text-[var(--tf-text)] outline-none transition hover:border-[var(--tf-border-strong)]"
+                          className="min-w-0 w-full rounded-xl border border-[var(--tf-border)] bg-[rgba(9,12,18,0.72)] px-2.5 py-2 text-[12px] text-[var(--tf-text)] outline-none transition hover:border-[var(--tf-border-strong)]"
                         >
                           {reviewSourceFiles.map((file) => (
                             <option key={file.path} value={file.path}>
@@ -4618,16 +4725,6 @@ export default function Sidebar() {
                       No files found in this commit.
                     </div>
                   )}
-                </div>
-                <div className="border-t border-[var(--tf-border)] px-3 py-2">
-                  <button
-                    type="button"
-                    onClick={() => void restoreSelectedSnapshotFile()}
-                    disabled={!gitSnapshotState.path}
-                    className="flex w-full items-center justify-center rounded-[10px] border border-[rgba(235,96,91,0.22)] bg-[rgba(235,96,91,0.08)] px-3 py-1.5 text-[11px] font-medium text-[#ffd2ce] transition hover:bg-[rgba(235,96,91,0.14)] disabled:cursor-default disabled:opacity-45"
-                  >
-                    Restore selected file
-                  </button>
                 </div>
               </aside>
 

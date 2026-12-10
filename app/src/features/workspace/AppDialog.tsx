@@ -1,6 +1,6 @@
 "use client";
 
-import { useState, type FormEvent } from "react";
+import { useEffect, useState, type FormEvent } from "react";
 
 import type { AppDialogRequest } from "@/features/workspace/workspace-core";
 
@@ -11,38 +11,65 @@ export function AppDialog({
   onClose: () => void;
   request: AppDialogRequest | null;
 }) {
-  const [inputValue, setInputValue] = useState(
-    request?.kind === "input" ? request.defaultValue ?? "" : ""
-  );
-  const [choiceValue, setChoiceValue] = useState(
-    request?.kind === "choice" ? request.choices[0]?.value ?? "" : ""
-  );
-
   if (!request) {
     return null;
   }
 
-  const activeRequest = request;
+  return <AppDialogInner key={request.id} request={request} onClose={onClose} />;
+}
+
+function AppDialogInner({
+  request,
+  onClose,
+}: {
+  onClose: () => void;
+  request: AppDialogRequest;
+}) {
+  const [inputValue, setInputValue] = useState(
+    request.kind === "input" ? request.defaultValue ?? "" : ""
+  );
+  const [choiceValue, setChoiceValue] = useState(
+    request.kind === "choice" ? request.choices[0]?.value ?? "" : ""
+  );
 
   function resolve(value: boolean | string | null) {
-    if (activeRequest.kind === "confirm") {
-      activeRequest.resolve(value === true);
+    if (request.kind === "confirm") {
+      request.resolve(value === true);
     } else {
-      activeRequest.resolve(typeof value === "string" ? value : null);
+      request.resolve(typeof value === "string" ? value : null);
     }
 
     onClose();
   }
 
+  useEffect(() => {
+    const handleKeyDown = (event: KeyboardEvent) => {
+      if (event.key === "Escape") {
+        event.preventDefault();
+        if (request.kind === "confirm") {
+          request.resolve(false);
+        } else {
+          request.resolve(null);
+        }
+        onClose();
+      }
+    };
+
+    window.addEventListener("keydown", handleKeyDown);
+    return () => {
+      window.removeEventListener("keydown", handleKeyDown);
+    };
+  }, [onClose, request]);
+
   function onSubmit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
 
-    if (activeRequest.kind === "confirm") {
+    if (request.kind === "confirm") {
       resolve(true);
       return;
     }
 
-    if (activeRequest.kind === "choice") {
+    if (request.kind === "choice") {
       resolve(choiceValue || null);
       return;
     }
@@ -51,36 +78,45 @@ export function AppDialog({
     resolve(trimmedValue.length > 0 ? trimmedValue : null);
   }
 
+  const titleId = `texforge-dialog-title-${request.id}`;
+
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/55 px-4 py-6 backdrop-blur-sm">
+    <div
+      role="dialog"
+      aria-modal="true"
+      aria-labelledby={titleId}
+      className="fixed inset-0 z-50 flex items-center justify-center bg-black/55 px-4 py-6 backdrop-blur-sm"
+    >
       <form
         onSubmit={onSubmit}
         className="w-full max-w-md overflow-hidden rounded-[14px] border border-[var(--tf-border-strong)] bg-[var(--tf-panel)] shadow-2xl"
       >
         <div className="border-b border-[var(--tf-border)] px-4 py-3">
-          <h2 className="text-base font-semibold text-[var(--tf-text)]">
-            {activeRequest.title}
+          <h2 id={titleId} className="text-base font-semibold text-[var(--tf-text)]">
+            {request.title}
           </h2>
-          {activeRequest.message ? (
+          {request.message ? (
             <p className="mt-1 text-sm leading-5 text-[var(--tf-text-soft)]">
-              {activeRequest.message}
+              {request.message}
             </p>
           ) : null}
         </div>
 
-        {activeRequest.kind === "input" ? (
+        {request.kind === "input" ? (
           <div className="px-4 py-3">
             <input
               autoFocus
+              type={request.inputType ?? "text"}
+              autoComplete={request.inputType === "password" ? "off" : undefined}
               value={inputValue}
               onChange={(event) => setInputValue(event.target.value)}
-              placeholder={activeRequest.placeholder}
+              placeholder={request.placeholder}
               className="w-full rounded-lg border border-[var(--tf-border)] bg-[rgba(9,12,18,0.72)] px-3 py-2 text-sm text-[var(--tf-text)] outline-none transition placeholder:text-[var(--tf-text-muted)] focus:border-[var(--tf-border-strong)]"
             />
           </div>
         ) : null}
 
-        {activeRequest.kind === "choice" ? (
+        {request.kind === "choice" ? (
           <div className="px-4 py-3">
             <select
               autoFocus
@@ -88,7 +124,7 @@ export function AppDialog({
               onChange={(event) => setChoiceValue(event.target.value)}
               className="w-full rounded-lg border border-[var(--tf-border)] bg-[rgba(9,12,18,0.72)] px-3 py-2 text-sm text-[var(--tf-text)] outline-none transition focus:border-[var(--tf-border-strong)]"
             >
-              {activeRequest.choices.map((choice) => (
+              {request.choices.map((choice) => (
                 <option key={choice.value} value={choice.value}>
                   {choice.label}
                 </option>
@@ -108,15 +144,15 @@ export function AppDialog({
           <button
             type="submit"
             className={`rounded-lg px-3 py-1.5 text-xs font-semibold transition ${
-              activeRequest.kind === "confirm" && activeRequest.danger
+              request.kind === "confirm" && request.danger
                 ? "border border-[rgba(235,96,91,0.24)] bg-[rgba(235,96,91,0.14)] text-[#ffd2ce] hover:bg-[rgba(235,96,91,0.2)]"
                 : "bg-[var(--tf-accent)] text-[var(--tf-accent-ink)] hover:brightness-105"
             }`}
           >
-            {activeRequest.kind === "confirm"
-              ? activeRequest.confirmLabel ?? "Continue"
-              : activeRequest.kind === "input"
-                ? activeRequest.confirmLabel ?? "Submit"
+            {request.kind === "confirm"
+              ? request.confirmLabel ?? "Continue"
+              : request.kind === "input"
+                ? request.confirmLabel ?? "Submit"
                 : "Select"}
           </button>
         </div>

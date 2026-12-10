@@ -24,6 +24,13 @@ export async function GET(req: NextRequest) {
             normalizeWorkspacePath(requestedTarget)
           )
         : project.config.build.pdfFile;
+    if (!pdfPath.toLowerCase().endsWith(".pdf")) {
+      return new NextResponse("Only PDF files can be served from /api/pdf.", {
+        status: 400,
+        headers: { "Content-Type": "text/plain; charset=utf-8" },
+      });
+    }
+
     const pdfEntry = await assertWorkspaceEntry(pdfPath, "file", { workspaceRoot });
     const pdf = await readFile(pdfEntry.resolvedPath);
 
@@ -31,6 +38,7 @@ export async function GET(req: NextRequest) {
       headers: {
         "Cache-Control": "no-store",
         "Content-Type": "application/pdf",
+        "X-Content-Type-Options": "nosniff",
       },
     });
   } catch (error) {

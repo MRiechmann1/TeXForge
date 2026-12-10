@@ -3,6 +3,7 @@
 import {
   Archive,
   ChevronRight,
+  ExternalLink,
   FileArchive,
   FolderOpen,
   GitBranch,
@@ -32,7 +33,17 @@ import type {
 } from "@/lib/workspace/types";
 
 type ProjectActionMode = "clone" | "create" | "import" | null;
+type ImportSourceMode = "folder" | "workspace" | "zip";
 type PathPickerTarget = "clone-parent" | "create-parent" | "import-project" | null;
+
+function sanitizeSlug(raw: string) {
+  return raw
+    .trim()
+    .replace(/\.zip$/i, "")
+    .replace(/[^a-zA-Z0-9._-]+/g, "-")
+    .replace(/^-+|-+$/g, "")
+    .toLowerCase();
+}
 type WorkspaceDirectoryBrowseResponse = {
   directories?: Array<{ name: string; path: string }>;
   ok?: boolean;
@@ -178,8 +189,9 @@ function ModalShell(props: {
           <button
             type="button"
             onClick={props.onClose}
-            className="inline-flex h-8 w-8 items-center justify-center rounded-full border border-[var(--tf-border)] bg-white/[0.03] text-[var(--tf-text)] transition hover:border-[var(--tf-border-strong)] hover:bg-white/[0.06]"
+            className="inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-full border border-[var(--tf-border)] bg-white/[0.03] text-[var(--tf-text)] transition hover:border-[var(--tf-border-strong)] hover:bg-white/[0.06]"
             title="Close"
+            aria-label="Close"
           >
             <X className="h-4 w-4" />
           </button>
@@ -211,6 +223,7 @@ export default function ProjectSwitcher() {
       renameWorkspaceProject,
       requestConfirmation,
       requestTextInput,
+      revealFolderInFileManager,
       switchWorkspace,
       updateProjectSettings,
     },
@@ -226,8 +239,14 @@ export default function ProjectSwitcher() {
     useState<WorkspaceProjectCreateTemplate>("article");
   const [createTemplateFile, setCreateTemplateFile] = useState<File | null>(null);
 
+  const [importSourceMode, setImportSourceMode] = useState<ImportSourceMode>("folder");
   const [importProjectPath, setImportProjectPath] = useState("imports/paper");
   const [importProjectName, setImportProjectName] = useState("");
+  const [importArchiveFile, setImportArchiveFile] = useState<File | null>(null);
+  const [importFolderEntries, setImportFolderEntries] = useState<
+    Array<{ file: File; path: string }>
+  >([]);
+  const [importFolderLabel, setImportFolderLabel] = useState("");
 
   const [cloneRemoteUrl, setCloneRemoteUrl] = useState("");
   const [cloneParentPath, setCloneParentPath] = useState("projects");
@@ -283,48 +302,6 @@ export default function ProjectSwitcher() {
   const createProjectPath = joinWorkspacePath(createParentPath, createFolderName);
   const cloneProjectPath = joinWorkspacePath(cloneParentPath, cloneFolderName);
 
-  useEffect(() => {
-    if (cloneAuthMode !== "token") {
-      return;
-    }
-
-    setCloneAuthUserName((currentValue) =>
-      currentValue.trim().length > 0
-        ? currentValue
-        : defaultGitRemoteAuthUserName(cloneRemoteUrl)
-    );
-  }, [cloneAuthMode, cloneRemoteUrl]);
-
-  useEffect(() => {
-    if (!postCloneSetupOpen || workspacePath !== postCloneProjectPath) {
-      return;
-    }
-
-    setSetupProjectName(project.config.projectName);
-    setSetupMainFile(project.config.mainFile);
-    setSetupBranch(git.currentBranch ?? branchOptions[0]?.name ?? "");
-  }, [
-    branchOptions,
-    git.currentBranch,
-    postCloneProjectPath,
-    postCloneSetupOpen,
-    project.config.mainFile,
-    project.config.projectName,
-    workspacePath,
-  ]);
-
-  useEffect(() => {
-    if (!pathPickerTarget) {
-      return;
-    }
-
-    void loadWorkspaceDirectories(browsePath);
-  }, [browsePath, pathPickerTarget]);
-
-  if (!projectSwitcherOpen && !postCloneSetupOpen) {
-    return null;
-  }
-
   async function loadWorkspaceDirectories(path: string) {
     const requestId = browseRequestIdRef.current + 1;
     browseRequestIdRef.current = requestId;
@@ -362,6 +339,54 @@ export default function ProjectSwitcher() {
         setIsBrowsingDirectories(false);
       }
     }
+  }
+
+  useEffect(() => {
+    if (cloneAuthMode !== "token") {
+      return;
+    }
+
+    queueMicrotask(() => {
+      setCloneAuthUserName((currentValue) =>
+        currentValue.trim().length > 0
+          ? currentValue
+          : defaultGitRemoteAuthUserName(cloneRemoteUrl)
+      );
+    });
+  }, [cloneAuthMode, cloneRemoteUrl]);
+
+  useEffect(() => {
+    if (!postCloneSetupOpen || workspacePath !== postCloneProjectPath) {
+      return;
+    }
+
+    queueMicrotask(() => {
+      setSetupProjectName(project.config.projectName);
+      setSetupMainFile(project.config.mainFile);
+      setSetupBranch(git.currentBranch ?? branchOptions[0]?.name ?? "");
+    });
+  }, [
+    branchOptions,
+    git.currentBranch,
+    postCloneProjectPath,
+    postCloneSetupOpen,
+    project.config.mainFile,
+    project.config.projectName,
+    workspacePath,
+  ]);
+
+  useEffect(() => {
+    if (!pathPickerTarget) {
+      return;
+    }
+
+    queueMicrotask(() => {
+      void loadWorkspaceDirectories(browsePath);
+    });
+  }, [browsePath, pathPickerTarget]);
+
+  if (!projectSwitcherOpen && !postCloneSetupOpen) {
+    return null;
   }
 
   function closeActionModal() {
@@ -427,6 +452,9 @@ export default function ProjectSwitcher() {
 
     setIsImportingProject(true);
     const ok = await importWorkspaceProject({
+      archiveFile: importSourceMode === "zip" ? importArchiveFile : undefined,
+      folderEntries: importSourceMode === "folder" ? importFolderEntries : undefined,
+      mode: importSourceMode,
       path: importProjectPath,
       projectName: importProjectName.trim() || undefined,
     });
@@ -434,6 +462,9 @@ export default function ProjectSwitcher() {
 
     if (ok) {
       setActionMode(null);
+      setImportArchiveFile(null);
+      setImportFolderEntries([]);
+      setImportFolderLabel("");
     }
   }
 
@@ -568,9 +599,9 @@ export default function ProjectSwitcher() {
       {projectSwitcherOpen ? (
         <section className="flex h-[min(860px,92vh)] w-full max-w-5xl flex-col overflow-hidden rounded-[24px] border border-[var(--tf-border-strong)] bg-[var(--tf-panel)] shadow-[0_36px_96px_rgba(0,0,0,0.42)]">
           <div className="border-b border-[var(--tf-border)] px-5 py-4">
-            <div className="flex flex-col gap-3 lg:flex-row lg:items-start lg:justify-between">
+            <div className="flex items-start justify-between gap-3">
               <div className="min-w-0">
-                <div className="text-[10px] uppercase tracking-[0.26em] text-[var(--tf-text-muted)]">
+                <div className="truncate text-[10px] uppercase tracking-[0.22em] text-[var(--tf-text-muted)]">
                   Projects Root
                 </div>
                 <h2 className="mt-1 font-serif text-[1.8rem] leading-none text-[var(--tf-text)]">
@@ -581,37 +612,48 @@ export default function ProjectSwitcher() {
                 </div>
               </div>
 
-              <div className="flex shrink-0 flex-wrap items-center gap-2">
+              <button
+                type="button"
+                onClick={closeProjectSwitcher}
+                className="inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-full border border-[var(--tf-border)] bg-white/[0.03] text-[var(--tf-text)] transition hover:border-[var(--tf-border-strong)] hover:bg-white/[0.06]"
+                title="Close projects"
+                aria-label="Close projects"
+              >
+                <X className="h-4 w-4" />
+              </button>
+            </div>
+
+            <div className="mt-3 flex flex-wrap items-center gap-2">
+              <ActionButton
+                active={actionMode === "create"}
+                icon={<Plus className="h-3.5 w-3.5" />}
+                onClick={() => openActionModal("create")}
+              >
+                Create
+              </ActionButton>
+              <ActionButton
+                active={actionMode === "import"}
+                icon={<Upload className="h-3.5 w-3.5" />}
+                onClick={() => openActionModal("import")}
+              >
+                Import
+              </ActionButton>
+              <ActionButton
+                active={actionMode === "clone"}
+                icon={<GitBranch className="h-3.5 w-3.5" />}
+                onClick={() => openActionModal("clone")}
+              >
+                Clone repo
+              </ActionButton>
+              {mountedProjectsRoot.canRevealInFileManager ? (
                 <ActionButton
-                  active={actionMode === "create"}
-                  icon={<Plus className="h-3.5 w-3.5" />}
-                  onClick={() => openActionModal("create")}
+                  active={false}
+                  icon={<ExternalLink className="h-3.5 w-3.5" />}
+                  onClick={() => void revealFolderInFileManager("")}
                 >
-                  Create
+                  Open workspace folder
                 </ActionButton>
-                <ActionButton
-                  active={actionMode === "import"}
-                  icon={<Upload className="h-3.5 w-3.5" />}
-                  onClick={() => openActionModal("import")}
-                >
-                  Import
-                </ActionButton>
-                <ActionButton
-                  active={actionMode === "clone"}
-                  icon={<GitBranch className="h-3.5 w-3.5" />}
-                  onClick={() => openActionModal("clone")}
-                >
-                  Clone repo
-                </ActionButton>
-                <button
-                  type="button"
-                  onClick={closeProjectSwitcher}
-                  className="inline-flex h-8 w-8 items-center justify-center rounded-full border border-[var(--tf-border)] bg-white/[0.03] text-[var(--tf-text)] transition hover:border-[var(--tf-border-strong)] hover:bg-white/[0.06]"
-                  title="Close projects"
-                >
-                  <X className="h-4 w-4" />
-                </button>
-              </div>
+              ) : null}
             </div>
 
             <div className="mt-4 flex flex-col gap-3 lg:flex-row lg:items-center lg:justify-between">
@@ -627,7 +669,7 @@ export default function ProjectSwitcher() {
 
               <div className="flex flex-wrap items-center gap-2 text-[10px] uppercase tracking-[0.16em] text-[var(--tf-text-muted)]">
                 <span className="rounded-full border border-[var(--tf-border)] bg-[var(--tf-surface)] px-2 py-0.5">
-                  {workspaces.length} projects
+                  {workspaces.length} project{workspaces.length === 1 ? "" : "s"}
                 </span>
                 <span className="rounded-full border border-[var(--tf-border)] bg-[var(--tf-surface)] px-2 py-0.5">
                   {recentWorkspaces.length} recent
@@ -703,6 +745,17 @@ export default function ProjectSwitcher() {
                         <FolderOpen className="h-3.5 w-3.5" />
                         Open
                       </button>
+                      {mountedProjectsRoot.canRevealInFileManager ? (
+                        <button
+                          type="button"
+                          onClick={() => void revealFolderInFileManager(projectEntry.path)}
+                          className="inline-flex items-center gap-1.5 rounded-lg border border-[var(--tf-border)] bg-white/[0.03] px-3 py-1.5 text-xs font-medium text-[var(--tf-text)] transition hover:border-[var(--tf-border-strong)] hover:bg-white/[0.06]"
+                          title="Show project folder in Explorer / Finder"
+                        >
+                          <ExternalLink className="h-3.5 w-3.5" />
+                          Folder
+                        </button>
+                      ) : null}
                       <button
                         type="button"
                         onClick={() => void renameProject(projectEntry)}
@@ -852,48 +905,154 @@ export default function ProjectSwitcher() {
         <ModalShell
           eyebrow="Import Project"
           onClose={closeActionModal}
-          subtitle="Pick an existing folder from the mounted workspace and let TeXForge attach or generate the project configuration."
+          subtitle="Import an external folder or ZIP archive into your workspace, or attach a folder already inside the workspace."
           title="Import existing project"
         >
-          <form onSubmit={importProject} className="grid gap-4 lg:grid-cols-[220px_minmax(0,1fr)]">
-            <aside className="space-y-3 rounded-[20px] border border-[var(--tf-border)] bg-[var(--tf-surface)] p-4">
-              {renderPathSummary("Selected folder", importProjectPath)}
-              <button
-                type="button"
-                onClick={() => openPathPicker("import-project")}
-                className="w-full rounded-lg border border-[var(--tf-border)] bg-white/[0.03] px-3 py-2 text-xs font-medium text-[var(--tf-text)] transition hover:border-[var(--tf-border-strong)] hover:bg-white/[0.06]"
-              >
-                Browse project folder
-              </button>
-            </aside>
+          <form onSubmit={importProject} className="space-y-4">
+            <div className="flex flex-wrap gap-1.5">
+              {(
+                [
+                  { id: "folder", label: "Local folder" },
+                  { id: "zip", label: "ZIP archive" },
+                  { id: "workspace", label: "Workspace folder" },
+                ] as const
+              ).map((option) => (
+                <button
+                  key={option.id}
+                  type="button"
+                  onClick={() => setImportSourceMode(option.id)}
+                  className={`rounded-lg border px-3 py-1.5 text-xs font-medium transition ${
+                    importSourceMode === option.id
+                      ? "border-[rgba(231,145,58,0.3)] bg-[rgba(231,145,58,0.14)] text-[#f3bf80]"
+                      : "border-[var(--tf-border)] bg-white/[0.03] text-[var(--tf-text-soft)] hover:border-[var(--tf-border-strong)] hover:text-[var(--tf-text)]"
+                  }`}
+                >
+                  {option.label}
+                </button>
+              ))}
+            </div>
 
             <div className="grid gap-3">
-              <label className="grid gap-1 text-[10px] uppercase tracking-[0.14em] text-[var(--tf-text-muted)]">
-                Imported folder
-                <input
-                  value={importProjectPath}
-                  onChange={(event) => setImportProjectPath(event.target.value)}
-                  className="rounded-lg border border-[var(--tf-border)] bg-[rgba(9,12,18,0.72)] px-2 py-1.5 text-sm normal-case tracking-normal text-[var(--tf-text)] outline-none focus:border-[var(--tf-border-strong)]"
-                />
-              </label>
-              <label className="grid gap-1 text-[10px] uppercase tracking-[0.14em] text-[var(--tf-text-muted)]">
-                Project name override
-                <input
-                  value={importProjectName}
-                  onChange={(event) => setImportProjectName(event.target.value)}
-                  placeholder="Use folder/config name when left empty"
-                  className="rounded-lg border border-[var(--tf-border)] bg-[rgba(9,12,18,0.72)] px-2 py-1.5 text-sm normal-case tracking-normal text-[var(--tf-text)] outline-none focus:border-[var(--tf-border-strong)] placeholder:text-[var(--tf-text-muted)]"
-                />
-              </label>
+              {importSourceMode === "folder" ? (
+                <label className="grid gap-1 text-[10px] uppercase tracking-[0.14em] text-[var(--tf-text-muted)]">
+                  Source folder on your computer
+                  <span className="flex cursor-pointer items-center gap-2 rounded-lg border border-[var(--tf-border)] bg-[rgba(9,12,18,0.72)] px-3 py-2 text-sm normal-case tracking-normal text-[var(--tf-text)] transition hover:border-[var(--tf-border-strong)]">
+                    <FolderOpen className="h-4 w-4 shrink-0 text-[var(--tf-accent)]" />
+                    <span className="truncate">
+                      {importFolderEntries.length > 0
+                        ? `${importFolderLabel || "Selected folder"} (${importFolderEntries.length} file${importFolderEntries.length === 1 ? "" : "s"})`
+                        : "Choose folder from your computer..."}
+                    </span>
+                    <input
+                      type="file"
+                      multiple
+                      {...({ webkitdirectory: "", directory: "" } as Record<string, string>)}
+                      className="sr-only"
+                      onChange={(event) => {
+                        const selected = Array.from(event.target.files ?? []);
+                        const mapped = selected.map((file) => {
+                          const rel =
+                            (file as File & { webkitRelativePath?: string })
+                              .webkitRelativePath || file.name;
+                          return { file, path: rel };
+                        });
+                        setImportFolderEntries(mapped);
+                        const rootName = mapped[0]?.path.split("/")[0] ?? "";
+                        setImportFolderLabel(rootName);
+                        if (rootName) {
+                          const slug = sanitizeSlug(rootName) || "imported-project";
+                          setImportProjectPath(slug);
+                          if (!importProjectName.trim()) {
+                            setImportProjectName(rootName);
+                          }
+                        }
+                      }}
+                    />
+                  </span>
+                </label>
+              ) : null}
+
+              {importSourceMode === "zip" ? (
+                <label className="grid gap-1 text-[10px] uppercase tracking-[0.14em] text-[var(--tf-text-muted)]">
+                  Project ZIP archive
+                  <span className="flex cursor-pointer items-center gap-2 rounded-lg border border-[var(--tf-border)] bg-[rgba(9,12,18,0.72)] px-3 py-2 text-sm normal-case tracking-normal text-[var(--tf-text)] transition hover:border-[var(--tf-border-strong)]">
+                    <FileArchive className="h-4 w-4 shrink-0 text-[var(--tf-accent)]" />
+                    <span className="truncate">
+                      {importArchiveFile?.name ?? "Choose .zip file from your computer..."}
+                    </span>
+                    <input
+                      type="file"
+                      accept=".zip,application/zip"
+                      className="sr-only"
+                      onChange={(event) => {
+                        const file = event.target.files?.[0] ?? null;
+                        setImportArchiveFile(file);
+                        if (file) {
+                          const base = file.name.replace(/\.zip$/i, "");
+                          const slug = sanitizeSlug(base) || "imported-project";
+                          setImportProjectPath(slug);
+                          if (!importProjectName.trim()) {
+                            setImportProjectName(base);
+                          }
+                        }
+                      }}
+                    />
+                  </span>
+                </label>
+              ) : null}
+
+              <div className="grid gap-3 md:grid-cols-2">
+                <label className="grid gap-1 text-[10px] uppercase tracking-[0.14em] text-[var(--tf-text-muted)]">
+                  {importSourceMode === "workspace"
+                    ? "Workspace folder path"
+                    : "Destination folder in workspace"}
+                  <div className="flex gap-2">
+                    <input
+                      value={importProjectPath}
+                      onChange={(event) => setImportProjectPath(event.target.value)}
+                      placeholder="my-thesis"
+                      className="min-w-0 flex-1 rounded-lg border border-[var(--tf-border)] bg-[rgba(9,12,18,0.72)] px-2.5 py-1.5 text-sm normal-case tracking-normal text-[var(--tf-text)] outline-none focus:border-[var(--tf-border-strong)]"
+                    />
+                    {importSourceMode === "workspace" ? (
+                      <button
+                        type="button"
+                        onClick={() => openPathPicker("import-project")}
+                        className="shrink-0 rounded-lg border border-[var(--tf-border)] bg-white/[0.03] px-2.5 py-1.5 text-xs font-medium normal-case tracking-normal text-[var(--tf-text)] transition hover:border-[var(--tf-border-strong)] hover:bg-white/[0.06]"
+                      >
+                        Browse
+                      </button>
+                    ) : null}
+                  </div>
+                </label>
+
+                <label className="grid gap-1 text-[10px] uppercase tracking-[0.14em] text-[var(--tf-text-muted)]">
+                  Project name (optional)
+                  <input
+                    value={importProjectName}
+                    onChange={(event) => setImportProjectName(event.target.value)}
+                    placeholder="Inferred automatically if empty"
+                    className="rounded-lg border border-[var(--tf-border)] bg-[rgba(9,12,18,0.72)] px-2.5 py-1.5 text-sm normal-case tracking-normal text-[var(--tf-text)] outline-none focus:border-[var(--tf-border-strong)] placeholder:text-[var(--tf-text-muted)]"
+                  />
+                </label>
+              </div>
 
               <div className="rounded-lg border border-[var(--tf-border)] bg-[rgba(255,255,255,0.03)] px-3 py-2 text-xs leading-5 text-[var(--tf-text-soft)]">
-                If the folder already contains <code>texforge.json</code>, TeXForge keeps it. Otherwise it will infer the project name, main file, and bibliography sources from the folder contents.
+                {importSourceMode === "folder"
+                  ? "Files are copied into your TeXForge workspace (existing texforge.json is preserved; otherwise main file and .bib sources are detected automatically). In the Desktop app, you can also open any external folder directly via File -> Choose Workspace Folder."
+                  : importSourceMode === "zip"
+                    ? "The ZIP archive is extracted into your workspace (single nested root folders are flattened automatically, and existing texforge.json is preserved)."
+                    : "Attaches a folder that already lives inside your mounted workspace directory without copying."}
               </div>
 
               <div className="flex items-end gap-2 pt-1">
                 <button
                   type="submit"
-                  disabled={isImportingProject || !importProjectPath.trim()}
+                  disabled={
+                    isImportingProject ||
+                    !importProjectPath.trim() ||
+                    (importSourceMode === "zip" && !importArchiveFile) ||
+                    (importSourceMode === "folder" && importFolderEntries.length === 0)
+                  }
                   className="inline-flex items-center gap-1.5 rounded-lg bg-[var(--tf-accent)] px-3 py-1.5 text-xs font-semibold text-[var(--tf-accent-ink)] transition hover:brightness-105 disabled:cursor-default disabled:opacity-60"
                 >
                   {isImportingProject ? (

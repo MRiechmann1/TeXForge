@@ -408,6 +408,87 @@ describe("workspace route integration", () => {
     ).toContain('"mainFile": "paper.tex"');
   });
 
+  test("imports an existing project from a ZIP archive", async () => {
+    const workspaceRoot = await createWorkspace({});
+
+    setWorkspaceRoot(workspaceRoot);
+    const route = await importRouteModule<WorkspaceRouteModule>(
+      new URL("./route.ts", import.meta.url)
+    );
+    const formData = new FormData();
+
+    formData.set("action", "import");
+    formData.set("importMode", "zip");
+    formData.set("path", "imported-zip");
+    formData.set("projectName", "Imported ZIP Thesis");
+    formData.set(
+      "archiveFile",
+      new File(
+        [Buffer.from(CUSTOM_TEMPLATE_ZIP_BASE64, "base64")],
+        "thesis.zip",
+        { type: "application/zip" }
+      )
+    );
+
+    const response = await route.POST(
+      multipartRequest("POST", "/api/workspace", formData)
+    );
+    const body = (await response.json()) as {
+      catalog: { activeWorkspace: { path: string } };
+      ok: boolean;
+    };
+
+    expect(response.status).toBe(200);
+    expect(body.ok).toBe(true);
+    expect(body.catalog.activeWorkspace.path).toBe("imported-zip");
+    expect(
+      await readWorkspaceFile(workspaceRoot, "imported-zip/paper.tex")
+    ).toContain("\\documentclass{report}");
+  });
+
+  test("imports an external local folder via multipart upload and flattens root folder", async () => {
+    const workspaceRoot = await createWorkspace({});
+
+    setWorkspaceRoot(workspaceRoot);
+    const route = await importRouteModule<WorkspaceRouteModule>(
+      new URL("./route.ts", import.meta.url)
+    );
+    const formData = new FormData();
+
+    formData.set("action", "import");
+    formData.set("importMode", "folder");
+    formData.set("path", "external-paper");
+    formData.set("projectName", "External Paper");
+    formData.append(
+      "files",
+      new File(["\\documentclass{article}\n\\begin{document}Hi\\end{document}"], "main.tex")
+    );
+    formData.append("paths", "MyExternalThesis/main.tex");
+    formData.append(
+      "files",
+      new File(["\\section{Chapter}"], "ch1.tex")
+    );
+    formData.append("paths", "MyExternalThesis/sections/ch1.tex");
+
+    const response = await route.POST(
+      multipartRequest("POST", "/api/workspace", formData)
+    );
+    const body = (await response.json()) as {
+      catalog: { activeWorkspace: { path: string } };
+      ok: boolean;
+    };
+
+    expect(response.status).toBe(200);
+    expect(body.ok).toBe(true);
+    expect(body.catalog.activeWorkspace.path).toBe("external-paper");
+    expect(
+      await readWorkspaceFile(workspaceRoot, "external-paper/main.tex")
+    ).toContain("\\documentclass{article}");
+    expect(
+      await readWorkspaceFile(workspaceRoot, "external-paper/sections/ch1.tex")
+    ).toContain("\\section{Chapter}");
+  });
+
   test("imports an existing project folder and creates a config when needed", async () => {
     const workspaceRoot = await createWorkspace({
       "imports/paper/chapters/intro.tex": "\\section{Intro}",

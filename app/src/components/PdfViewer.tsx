@@ -79,7 +79,7 @@ export default function PdfViewer() {
               disabled={!compileTarget}
               className="rounded-md border border-[var(--tf-border)] bg-[var(--tf-surface)] px-2 py-1 text-[10px] uppercase tracking-[0.12em] text-[var(--tf-text-muted)] transition hover:border-[var(--tf-border-strong)] hover:text-[var(--tf-text)] disabled:cursor-default disabled:opacity-45"
             >
-              Export
+              Export PDF / ZIP
             </button>
 
             {isExportMenuOpen ? (
@@ -156,7 +156,7 @@ export default function PdfViewer() {
       </div>
 
       <div className="min-h-0 flex-1">
-        <div className="h-full overflow-hidden bg-white">
+        <div className="h-full overflow-hidden bg-[#161b24]">
           {hasPreviewTarget ? (
             <PdfDocumentViewer
               clearPreviewJumpTarget={clearPreviewJumpTarget}
@@ -170,10 +170,10 @@ export default function PdfViewer() {
           ) : (
             <div className="flex h-full items-center justify-center px-6 text-center">
               <div className="max-w-sm">
-                <div className="text-xs uppercase tracking-[0.22em] text-[#7b8796]">
+                <div className="text-xs uppercase tracking-[0.22em] text-[var(--tf-text-muted)]">
                   No PDF preview
                 </div>
-                <p className="mt-3 text-sm leading-6 text-[#5f6977]">
+                <p className="mt-3 text-sm leading-6 text-[var(--tf-text-soft)]">
                   Create, import, or open a project first. Once a compile target is
                   available, the PDF preview will appear here.
                 </p>

@@ -1,7 +1,7 @@
 import { NextRequest, NextResponse } from "next/server";
 
 import { handleRouteError, parseOptionalJsonBody, readLiteral } from "@/lib/server/api";
-import { loadProjectConfig } from "@/lib/server/project-config";
+import { resolveProjectZoteroConfig } from "@/lib/server/project-config";
 import {
   discoverZoteroLibraries,
   fetchZoteroItemBibtex,
@@ -20,8 +20,7 @@ export async function POST(req: NextRequest) {
       "preview-items",
     ]);
     const { workspaceRoot } = await resolvePreferredActiveWorkspaceRoot(req.cookies);
-    const project = await loadProjectConfig(workspaceRoot);
-    const zoteroConfig = project.config.bibliography.zotero;
+    const zoteroConfig = await resolveProjectZoteroConfig(workspaceRoot);
 
     if (action === "discover-libraries") {
       const libraries = await discoverZoteroLibraries(zoteroConfig);

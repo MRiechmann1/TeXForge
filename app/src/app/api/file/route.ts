@@ -13,7 +13,9 @@ import {
 } from "@/lib/server/api";
 import { loadProjectConfig, saveProjectConfig } from "@/lib/server/project-config";
 import {
+  assertEditableWorkspacePath,
   assertRenameTarget,
+  assertSafeRealPathWithinRoot,
   assertWorkspaceEntry,
   DEFAULT_MAIN_TEX,
   listWorkspaceEntries,
@@ -24,6 +26,15 @@ import {
 import type { WorkspaceSearchMatch } from "@/lib/workspace/types";
 
 const WRITE_ACTIONS = ["create-directory", "create-file", "write"] as const;
+const MAX_SINGLE_UPLOAD_BYTES = 50 * 1024 * 1024;
+const MAX_TOTAL_UPLOAD_BYTES = 100 * 1024 * 1024;
+
+function sanitizeHeaderFilename(filePath: string) {
+  return path
+    .basename(filePath)
+    .replaceAll(/["\\\r\n]/g, "_")
+    .trim() || "file";
+}
 
 function isUploadedFile(value: FormDataEntryValue): value is File {
   return (
@@ -184,7 +195,9 @@ export async function GET(req: NextRequest) {
       });
     }
 
-    const filePath = req.nextUrl.searchParams.get("path") ?? DEFAULT_MAIN_TEX;
+    const filePath = assertEditableWorkspacePath(
+      req.nextUrl.searchParams.get("path") ?? DEFAULT_MAIN_TEX
+    );
     const resolvedFile = await assertWorkspaceEntry(filePath, "file", {
       workspaceRoot,
     });
@@ -193,15 +206,20 @@ export async function GET(req: NextRequest) {
       const buffer = await readFile(resolvedFile.resolvedPath);
       const metadata = await stat(resolvedFile.resolvedPath);
       const mimeType = inferMimeTypeFromPath(resolvedFile.normalizedPath);
+      const safeFileName = sanitizeHeaderFilename(resolvedFile.normalizedPath);
+      const headers: Record<string, string> = {
+        "Cache-Control": "no-store",
+        "Content-Disposition": `inline; filename="${safeFileName}"`,
+        "Content-Length": String(metadata.size),
+        "Content-Type": mimeType,
+        "X-Content-Type-Options": "nosniff",
+      };
 
-      return new NextResponse(buffer, {
-        headers: {
-          "Cache-Control": "no-store",
-          "Content-Length": String(metadata.size),
-          "Content-Type": mimeType,
-          "Content-Disposition": `inline; filename="${path.basename(resolvedFile.normalizedPath)}"`,
-        },
-      });
+      if (mimeType === "image/svg+xml") {
+        headers["Content-Security-Policy"] = "sandbox";
+      }
+
+      return new NextResponse(buffer, { headers });
     }
 
     const content = await readFile(resolvedFile.resolvedPath, "utf8");
@@ -266,6 +284,8 @@ export async function POST(req: NextRequest) {
         });
       }
 
+      let totalUploadedBytes = 0;
+
       for (let index = 0; index < uploadedFiles.length; index += 1) {
         const uploadedFile = uploadedFiles[index];
         const uploadedPath = uploadedPaths[index];
@@ -277,14 +297,33 @@ export async function POST(req: NextRequest) {
           });
         }
 
+        if (uploadedFile.size > MAX_SINGLE_UPLOAD_BYTES) {
+          throw new RouteError("Uploaded file exceeds the 50 MB single-file limit.", {
+            code: "FILE_TOO_LARGE",
+            status: 413,
+          });
+        }
+
+        totalUploadedBytes += uploadedFile.size;
+
+        if (totalUploadedBytes > MAX_TOTAL_UPLOAD_BYTES) {
+          throw new RouteError("Upload batch exceeds the 100 MB total size limit.", {
+            code: "UPLOAD_TOO_LARGE",
+            status: 413,
+          });
+        }
+
         const relativePath =
           typeof uploadedPath === "string" && uploadedPath.trim().length > 0
             ? uploadedPath
             : uploadedFile.name;
-        const requestedPath = basePath ? `${basePath}/${relativePath}` : relativePath;
+        const requestedPath = assertEditableWorkspacePath(
+          basePath ? `${basePath}/${relativePath}` : relativePath
+        );
         const { normalizedPath, resolvedPath } = resolveWorkspacePath(requestedPath, {
           workspaceRoot,
         });
+        await assertSafeRealPathWithinRoot(resolvedPath, workspaceRoot);
 
         await mkdir(path.dirname(resolvedPath), { recursive: true });
         await writeFile(resolvedPath, Buffer.from(await uploadedFile.arrayBuffer()), {
@@ -301,10 +340,13 @@ export async function POST(req: NextRequest) {
 
     const body = await parseJsonBody(req);
     const action = readLiteral(body, "action", WRITE_ACTIONS, "write");
-    const requestedPath = readOptionalString(body, "path") ?? DEFAULT_MAIN_TEX;
+    const requestedPath = assertEditableWorkspacePath(
+      readOptionalString(body, "path") ?? DEFAULT_MAIN_TEX
+    );
     const { normalizedPath, resolvedPath } = resolveWorkspacePath(requestedPath, {
       workspaceRoot,
     });
+    await assertSafeRealPathWithinRoot(resolvedPath, workspaceRoot);
     const nextContent = readOptionalString(body, "content") ?? "";
 
     if (action === "create-directory") {
@@ -380,8 +422,8 @@ export async function PATCH(req: NextRequest) {
   try {
     const { workspaceRoot } = await resolvePreferredActiveWorkspaceRoot(req.cookies);
     const body = await parseJsonBody(req);
-    const currentPath = requireString(body, "path");
-    const nextPath = requireString(body, "nextPath");
+    const currentPath = assertEditableWorkspacePath(requireString(body, "path"));
+    const nextPath = assertEditableWorkspacePath(requireString(body, "nextPath"));
 
     assertRenameTarget(currentPath, nextPath);
 
@@ -389,6 +431,7 @@ export async function PATCH(req: NextRequest) {
       workspaceRoot,
     });
     const nextResolvedPath = resolveWorkspacePath(nextPath, { workspaceRoot });
+    await assertSafeRealPathWithinRoot(nextResolvedPath.resolvedPath, workspaceRoot);
 
     try {
       await assertWorkspaceEntry(nextResolvedPath.normalizedPath, undefined, {
@@ -429,7 +472,7 @@ export async function DELETE(req: NextRequest) {
   try {
     const { workspaceRoot } = await resolvePreferredActiveWorkspaceRoot(req.cookies);
     const body = await parseJsonBody(req);
-    const requestedPath = requireString(body, "path");
+    const requestedPath = assertEditableWorkspacePath(requireString(body, "path"));
     const existingEntry = await assertWorkspaceEntry(requestedPath, undefined, {
       workspaceRoot,
     });

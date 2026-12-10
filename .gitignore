@@ -1,2 +1,7 @@
 workspace/*
 !workspace/.gitkeep
+desktop/node_modules/
+desktop/dist/
+desktop/app-bundle/
+desktop/build/
+

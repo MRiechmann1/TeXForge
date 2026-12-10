@@ -9,6 +9,7 @@ import {
   RouteError,
 } from "@/lib/server/api";
 import {
+  abortGitMerge,
   checkoutGitReference,
   checkoutTrackingGitBranch,
   configureGitIdentity,
@@ -63,6 +64,7 @@ type GitRouteResponse = {
 
 const GIT_GET_MODES = ["compare", "diff", "history", "snapshot", "status"] as const;
 const GIT_ACTIONS = [
+  "abort-merge",
   "add-remote",
   "checkout",
   "checkout-tracking-branch",
@@ -282,6 +284,12 @@ export async function POST(req: NextRequest) {
         workspaceRoot,
       });
       message = "Merge completed.";
+    } else if (action === "abort-merge") {
+      git = await abortGitMerge({
+        mountedWorkspaceRoot,
+        workspaceRoot,
+      });
+      message = "Merge aborted.";
     } else if (action === "fetch") {
       git = await fetchGitRepository({
         mountedWorkspaceRoot,

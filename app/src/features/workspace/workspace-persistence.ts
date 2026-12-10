@@ -9,9 +9,10 @@ export const CITATION_PREVIEW_LIMIT_STORAGE_KEY = "texforge.citations.preview-li
 export const ZOTERO_PREVIEW_LIMIT_STORAGE_KEY = "texforge.zotero.preview-limit";
 export const EDITOR_SESSION_STORAGE_KEY = "texforge.editor-session-state";
 export const EDITOR_VIEW_STATE_STORAGE_KEY = "texforge.editor-view-state";
+export const SHOW_BUILD_FILES_STORAGE_KEY = "texforge.explorer.show-build-files";
 
 export const PANEL_LAYOUT_STORAGE_KEYS = {
-  horizontal: "texforge-shell-horizontal",
+  horizontal: "texforge-shell-horizontal-v2",
   vertical: "texforge-shell-vertical",
   workbench: "texforge-shell-workbench-v4",
 } as const;
@@ -27,7 +28,7 @@ export const PERSISTENCE_RULES: PersistenceRule[] = [
     detail:
       "Main file, build defaults, and Zotero export/library settings are saved with the project and follow the repository.",
     label: "Project config",
-    scope: "`texforge.json` inside the active project",
+    scope: "texforge.json inside the active project",
   },
   {
     detail:

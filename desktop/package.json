@@ -1,0 +1,129 @@
+{
+  "name": "texforge-desktop",
+  "version": "1.0.0",
+  "private": true,
+  "description": "Native desktop wrapper (Windows & macOS) for TeXForge",
+  "author": "TeXForge Contributors",
+  "license": "MIT",
+  "type": "module",
+  "main": "src/main.mjs",
+  "scripts": {
+    "generate-icons": "node scripts/generate-icons.mjs",
+    "prepare-bundle": "node scripts/prepare-bundle.mjs",
+    "dev": "node scripts/prepare-bundle.mjs && electron .",
+    "dist:win": "node scripts/generate-icons.mjs && node scripts/prepare-bundle.mjs && electron-builder --win",
+    "dist:mac": "node scripts/generate-icons.mjs && node scripts/prepare-bundle.mjs && electron-builder --mac",
+    "dist:linux": "node scripts/generate-icons.mjs && node scripts/prepare-bundle.mjs && electron-builder --linux",
+    "test": "node --test src/tex-env.test.mjs"
+  },
+  "devDependencies": {
+    "electron": "^35.2.0",
+    "electron-builder": "^26.0.12",
+    "sharp": "^0.33.5"
+  },
+  "build": {
+    "appId": "dev.texforge.workbench",
+    "productName": "TeXForge",
+    "copyright": "Copyright (c) TeXForge Contributors",
+    "directories": {
+      "buildResources": "build",
+      "output": "dist"
+    },
+    "files": [
+      "src/**/*",
+      "!src/**/*.test.mjs",
+      "build/icon.png",
+      "package.json"
+    ],
+    "extraResources": [
+      {
+        "from": "app-bundle",
+        "to": "app-bundle",
+        "filter": [
+          "**/*",
+          "!node_modules/**"
+        ]
+      },
+      {
+        "from": "app-bundle/node_modules",
+        "to": "app-bundle/node_modules",
+        "filter": [
+          "**/*"
+        ]
+      }
+    ],
+    "win": {
+      "icon": "build/icon.ico",
+      "target": [
+        {
+          "target": "nsis",
+          "arch": [
+            "x64"
+          ]
+        },
+        {
+          "target": "zip",
+          "arch": [
+            "x64"
+          ]
+        }
+      ],
+      "artifactName": "TeXForge-${version}-win-${arch}.${ext}"
+    },
+    "nsis": {
+      "oneClick": false,
+      "perMachine": false,
+      "allowToChangeInstallationDirectory": true,
+      "createDesktopShortcut": true,
+      "createStartMenuShortcut": true,
+      "shortcutName": "TeXForge",
+      "installerIcon": "build/icon.ico",
+      "uninstallerIcon": "build/icon.ico"
+    },
+    "mac": {
+      "icon": "build/icon.icns",
+      "category": "public.app-category.productivity",
+      "hardenedRuntime": false,
+      "gatekeeperAssess": false,
+      "target": [
+        {
+          "target": "dmg",
+          "arch": [
+            "arm64",
+            "x64"
+          ]
+        },
+        {
+          "target": "zip",
+          "arch": [
+            "arm64",
+            "x64"
+          ]
+        }
+      ],
+      "artifactName": "TeXForge-${version}-mac-${arch}.${ext}"
+    },
+    "dmg": {
+      "title": "TeXForge ${version}"
+    },
+    "linux": {
+      "icon": "build/icon.png",
+      "category": "Office",
+      "target": [
+        {
+          "target": "AppImage",
+          "arch": [
+            "x64"
+          ]
+        },
+        {
+          "target": "tar.gz",
+          "arch": [
+            "x64"
+          ]
+        }
+      ],
+      "artifactName": "TeXForge-${version}-linux-${arch}.${ext}"
+    }
+  }
+}

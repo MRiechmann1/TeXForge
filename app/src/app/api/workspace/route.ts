@@ -15,6 +15,7 @@ import {
   cloneWorkspaceProjectFromRemote,
   createWorkspaceProject,
   createWorkspaceProjectFromArchive,
+  createWorkspaceProjectFromFiles,
   createWorkspaceCatalog,
   deleteWorkspaceProject,
   importWorkspaceProject,
@@ -26,6 +27,7 @@ import {
   resolvePreferredActiveWorkspaceRoot,
   resolvePreferredActiveWorkspacePath,
   resolveWorkspacePath,
+  revealWorkspaceDirectory,
   touchWorkspaceLastOpened,
 } from "@/lib/server/workspace";
 import type {
@@ -46,6 +48,7 @@ const WORKSPACE_ACTIONS = [
   "delete",
   "import",
   "rename",
+  "reveal-folder",
   "switch",
 ] as const;
 const PROJECT_TEMPLATES = ["article", "beamer", "empty", "report"] as const;
@@ -119,40 +122,86 @@ export async function POST(req: NextRequest) {
       const body = Object.fromEntries(formData.entries());
       const action = readLiteral(body, "action", WORKSPACE_ACTIONS, "switch");
 
-      if (action !== "create") {
-        throw new RouteError("Multipart workspace requests only support project creation.", {
+      if (action === "create") {
+        const template = readOptionalString(body, "template") as
+          | WorkspaceProjectCreateTemplate
+          | undefined;
+
+        if (template !== "custom") {
+          throw new RouteError("Multipart project creation requires the custom template mode.", {
+            code: "INVALID_TEMPLATE",
+            status: 400,
+          });
+        }
+
+        const uploadedFile = formData.get("templateFile");
+
+        if (uploadedFile === null || !isUploadedFile(uploadedFile)) {
+          throw new RouteError("Select a ZIP file to use as the custom template.", {
+            code: "MISSING_FILE",
+            status: 400,
+          });
+        }
+
+        const createdProject = await createWorkspaceProjectFromArchive({
+          archiveBuffer: Buffer.from(await uploadedFile.arrayBuffer()),
+          archiveName: uploadedFile.name,
+          projectName: readOptionalString(body, "projectName"),
+          projectPath: requireString(body, "path"),
+        });
+        requestedWorkspacePath = createdProject.path;
+      } else if (action === "import") {
+        const importMode = readLiteral(body, "importMode", ["folder", "zip"], "zip");
+
+        if (importMode === "zip") {
+          const uploadedFile = formData.get("archiveFile");
+
+          if (uploadedFile === null || !isUploadedFile(uploadedFile)) {
+            throw new RouteError("Select a ZIP archive to import.", {
+              code: "MISSING_FILE",
+              status: 400,
+            });
+          }
+
+          const importedProject = await createWorkspaceProjectFromArchive({
+            archiveBuffer: Buffer.from(await uploadedFile.arrayBuffer()),
+            archiveName: uploadedFile.name,
+            projectName: readOptionalString(body, "projectName"),
+            projectPath: requireString(body, "path"),
+          });
+          requestedWorkspacePath = importedProject.path;
+        } else {
+          const uploadedFiles = formData.getAll("files").filter(isUploadedFile);
+          const uploadedPaths = formData
+            .getAll("paths")
+            .map((value) => (typeof value === "string" ? value : ""));
+
+          if (uploadedFiles.length === 0) {
+            throw new RouteError("Select a folder containing project files to import.", {
+              code: "MISSING_FILE",
+              status: 400,
+            });
+          }
+
+          const entries = await Promise.all(
+            uploadedFiles.map(async (file, index) => ({
+              buffer: Buffer.from(await file.arrayBuffer()),
+              relativePath: uploadedPaths[index] || file.name,
+            }))
+          );
+          const importedProject = await createWorkspaceProjectFromFiles({
+            entries,
+            projectName: readOptionalString(body, "projectName"),
+            projectPath: requireString(body, "path"),
+          });
+          requestedWorkspacePath = importedProject.path;
+        }
+      } else {
+        throw new RouteError("Multipart workspace requests only support create or import.", {
           code: "INVALID_ACTION",
           status: 400,
         });
       }
-
-      const template = readOptionalString(body, "template") as
-        | WorkspaceProjectCreateTemplate
-        | undefined;
-
-      if (template !== "custom") {
-        throw new RouteError("Multipart project creation requires the custom template mode.", {
-          code: "INVALID_TEMPLATE",
-          status: 400,
-        });
-      }
-
-      const uploadedFile = formData.get("templateFile");
-
-      if (uploadedFile === null || !isUploadedFile(uploadedFile)) {
-        throw new RouteError("Select a ZIP file to use as the custom template.", {
-          code: "MISSING_FILE",
-          status: 400,
-        });
-      }
-
-      const createdProject = await createWorkspaceProjectFromArchive({
-        archiveBuffer: Buffer.from(await uploadedFile.arrayBuffer()),
-        archiveName: uploadedFile.name,
-        projectName: readOptionalString(body, "projectName"),
-        projectPath: requireString(body, "path"),
-      });
-      requestedWorkspacePath = createdProject.path;
     } else {
       const body = await parseJsonBody(req);
       const action = readLiteral(body, "action", WORKSPACE_ACTIONS, "switch");
@@ -209,6 +258,12 @@ export async function POST(req: NextRequest) {
           currentWorkspacePath === currentActiveWorkspacePath
             ? ""
             : currentActiveWorkspacePath;
+      } else if (action === "reveal-folder") {
+        const result = await revealWorkspaceDirectory(readOptionalString(body, "path"));
+        return NextResponse.json({
+          ok: true,
+          path: result.path,
+        });
       } else {
         requestedWorkspacePath = normalizeWorkspacePath(
           readOptionalString(body, "path") ?? "",

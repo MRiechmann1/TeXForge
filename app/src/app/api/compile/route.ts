@@ -16,7 +16,8 @@ export async function POST(req: NextRequest) {
     const { workspaceRoot } = await resolvePreferredActiveWorkspaceRoot(req.cookies);
     const body = await parseOptionalJsonBody(req);
     const target = readOptionalString(body, "target");
-    const result = await compileWorkspaceProject({ target, workspaceRoot });
+    const clean = body.clean === true;
+    const result = await compileWorkspaceProject({ clean, target, workspaceRoot });
     return NextResponse.json(result);
   } catch (error) {
     return handleRouteError(error, "Unable to start the compilation process.");

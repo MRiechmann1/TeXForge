@@ -8,6 +8,7 @@ import type {
 
 const ZOTERO_API_BASE_URL = "https://api.zotero.org";
 const ZOTERO_API_VERSION = "3";
+const ZOTERO_REQUEST_TIMEOUT_MS = 15000;
 
 type ZoteroKeyInfo = {
   access?: {
@@ -181,12 +182,29 @@ async function fetchZoteroJson<T>(
     requestUrl.searchParams.set(key, value);
   });
 
-  const response = await fetch(requestUrl, {
-    headers: {
-      "Zotero-API-Key": apiKey,
-      "Zotero-API-Version": ZOTERO_API_VERSION,
-    },
-  });
+  let response: Response;
+
+  try {
+    response = await fetch(requestUrl, {
+      headers: {
+        "Zotero-API-Key": apiKey,
+        "Zotero-API-Version": ZOTERO_API_VERSION,
+      },
+      signal: AbortSignal.timeout(ZOTERO_REQUEST_TIMEOUT_MS),
+    });
+  } catch (error) {
+    if (error instanceof Error && error.name === "TimeoutError") {
+      throw new RouteError("The Zotero API request timed out.", {
+        code: "ZOTERO_TIMEOUT",
+        status: 504,
+      });
+    }
+
+    throw new RouteError("Unable to contact the Zotero API.", {
+      code: "ZOTERO_REQUEST_FAILED",
+      status: 502,
+    });
+  }
 
   if (!response.ok) {
     throw mapZoteroError(response.status);
@@ -206,12 +224,29 @@ async function fetchZoteroText(
     requestUrl.searchParams.set(key, value);
   });
 
-  const response = await fetch(requestUrl, {
-    headers: {
-      "Zotero-API-Key": apiKey,
-      "Zotero-API-Version": ZOTERO_API_VERSION,
-    },
-  });
+  let response: Response;
+
+  try {
+    response = await fetch(requestUrl, {
+      headers: {
+        "Zotero-API-Key": apiKey,
+        "Zotero-API-Version": ZOTERO_API_VERSION,
+      },
+      signal: AbortSignal.timeout(ZOTERO_REQUEST_TIMEOUT_MS),
+    });
+  } catch (error) {
+    if (error instanceof Error && error.name === "TimeoutError") {
+      throw new RouteError("The Zotero API request timed out.", {
+        code: "ZOTERO_TIMEOUT",
+        status: 504,
+      });
+    }
+
+    throw new RouteError("Unable to contact the Zotero API.", {
+      code: "ZOTERO_REQUEST_FAILED",
+      status: 502,
+    });
+  }
 
   if (!response.ok) {
     throw mapZoteroError(response.status);

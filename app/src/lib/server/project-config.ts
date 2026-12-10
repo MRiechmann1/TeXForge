@@ -6,13 +6,21 @@ import {
   DEFAULT_TEXFORGE_CONFIG,
   TEXFORGE_CONFIG_PATH,
   TEXFORGE_SCHEMA_VERSION,
+  type LatexBibliographyMode,
+  type LatexBuildFeatureMode,
+  type LatexEngine,
   type LatexExportHandlingMode,
   type ProjectConfigResponse,
-  type TexforgeExportConfig,
+  type TexforgeBuildConfig,
   type TexforgeConfig,
+  type TexforgeExportConfig,
   type TexforgeZoteroConfig,
   type ZoteroLibraryType,
 } from "@/lib/project/config";
+import {
+  readProjectZoteroApiKey,
+  writeProjectZoteroApiKey,
+} from "@/lib/server/secrets";
 import { normalizeWorkspacePath, WORKSPACE_ROOT } from "@/lib/server/workspace";
 
 type PartialConfig = {
@@ -21,6 +29,10 @@ type PartialConfig = {
     zotero?: unknown;
   };
   build?: {
+    bibliography?: unknown;
+    engine?: unknown;
+    glossaries?: unknown;
+    index?: unknown;
     latexmkArgs?: unknown;
     pdfFile?: unknown;
     timeoutMs?: unknown;
@@ -36,6 +48,73 @@ type LoadProjectConfigOptions = {
   workspaceRoot?: string;
 };
 
+const SAFE_EXACT_LATEXMK_ARGS = new Set([
+  "-pdf",
+  "-pdflatex",
+  "-xelatex",
+  "-lualatex",
+  "-pdfxe",
+  "-pdflua",
+  "-dvi",
+  "-ps",
+  "-pdfps",
+  "-silent",
+  "-quiet",
+  "-verbose",
+  "-g",
+  "-gg",
+  "-f",
+  "-pv-",
+  "-pvc-",
+  "-bibtex",
+  "-bibtex-",
+  "-bibtex-cond",
+  "-bibtex-cond1",
+  "-biber",
+  "-recorder",
+  "-deps",
+  "-file-line-error",
+  "-no-file-line-error",
+  "-halt-on-error",
+  "-synctex=0",
+  "-synctex=1",
+  "-synctex=-1",
+  "-interaction=nonstopmode",
+  "-interaction=batchmode",
+  "-interaction=scrollmode",
+  "-interaction=errorstopmode",
+  "-diagnostics",
+  "-time",
+  "-cd",
+  "-cd-",
+  "-c",
+  "-C",
+]);
+
+const SAFE_JOBNAME_PATTERN = /^-jobname=[A-Za-z0-9._-]+$/;
+
+export function assertSafeLatexmkArgs(args: string[]) {
+  for (const arg of args) {
+    if (SAFE_EXACT_LATEXMK_ARGS.has(arg) || SAFE_JOBNAME_PATTERN.test(arg)) {
+      continue;
+    }
+
+    if (arg.startsWith("-outdir=") || arg.startsWith("-auxdir=")) {
+      const value = arg.slice(arg.indexOf("=") + 1);
+      normalizeConfigPath(value, "build.latexmkArgs");
+      continue;
+    }
+
+    throw new RouteError(
+      `Unsupported or unsafe latexmk argument "${arg}" in texforge.json. Custom shell, Perl, or command-override flags are blocked for security.`,
+      {
+        code: "UNSAFE_LATEXMK_ARG",
+        status: 400,
+      }
+    );
+  }
+}
+
 export async function loadProjectConfig(
   options: LoadProjectConfigOptions | string = WORKSPACE_ROOT
 ): Promise<ProjectConfigResponse> {
@@ -50,21 +129,68 @@ export async function loadProjectConfig(
 
   try {
     const rawConfig = await readFile(configFilePath, "utf8");
-    const baseConfig = parseProjectConfig(rawConfig);
-    const parsedConfig = reconcileBibliographySources
-      ? await reconcileProjectConfigBibliographySources(baseConfig, workspaceRoot)
-      : baseConfig;
+    const parsedWithLegacyKey = parseProjectConfig(rawConfig);
+    const legacyApiKey = parsedWithLegacyKey.bibliography.zotero.apiKey;
+
+    if (legacyApiKey) {
+      await writeProjectZoteroApiKey(workspaceRoot, legacyApiKey);
+    }
+
+    const storedApiKey = await readProjectZoteroApiKey(workspaceRoot);
+    const sanitizedConfig: TexforgeConfig = {
+      ...parsedWithLegacyKey,
+      bibliography: {
+        ...parsedWithLegacyKey.bibliography,
+        zotero: {
+          ...parsedWithLegacyKey.bibliography.zotero,
+          apiKey: null,
+          hasApiKey: Boolean(storedApiKey),
+        },
+      },
+    };
+
+    const reconciledConfig = reconcileBibliographySources
+      ? await reconcileProjectConfigBibliographySources(sanitizedConfig, workspaceRoot)
+      : sanitizedConfig;
+
+    if (legacyApiKey) {
+      await writeSanitizedProjectConfigFile(reconciledConfig, workspaceRoot).catch(
+        () => {}
+      );
+    }
 
     return {
-      config: parsedConfig,
+      config: {
+        ...reconciledConfig,
+        bibliography: {
+          ...reconciledConfig.bibliography,
+          zotero: {
+            ...reconciledConfig.bibliography.zotero,
+            apiKey: null,
+            hasApiKey: Boolean(storedApiKey),
+          },
+        },
+      },
       configPath: TEXFORGE_CONFIG_PATH,
       exists: true,
       ok: true,
     };
   } catch (error) {
     if (isNodeError(error) && error.code === "ENOENT") {
+      const storedApiKey = await readProjectZoteroApiKey(workspaceRoot);
+
       return {
-        config: DEFAULT_TEXFORGE_CONFIG,
+        config: {
+          ...DEFAULT_TEXFORGE_CONFIG,
+          bibliography: {
+            ...DEFAULT_TEXFORGE_CONFIG.bibliography,
+            zotero: {
+              ...DEFAULT_TEXFORGE_CONFIG.bibliography.zotero,
+              apiKey: null,
+              hasApiKey: Boolean(storedApiKey),
+            },
+          },
+        },
         configPath: TEXFORGE_CONFIG_PATH,
         exists: false,
         ok: true,
@@ -80,6 +206,22 @@ export async function loadProjectConfig(
       status: 500,
     });
   }
+}
+
+export async function resolveProjectZoteroConfig(
+  workspaceRoot = WORKSPACE_ROOT
+): Promise<TexforgeZoteroConfig> {
+  const project = await loadProjectConfig({
+    reconcileBibliographySources: false,
+    workspaceRoot,
+  });
+  const storedApiKey = await readProjectZoteroApiKey(workspaceRoot);
+
+  return {
+    ...project.config.bibliography.zotero,
+    apiKey: storedApiKey,
+    hasApiKey: Boolean(storedApiKey),
+  };
 }
 
 async function reconcileProjectConfigBibliographySources(
@@ -116,32 +258,82 @@ async function reconcileProjectConfigBibliographySources(
   );
 }
 
+async function writeSanitizedProjectConfigFile(
+  config: TexforgeConfig,
+  workspaceRoot: string
+) {
+  const configFilePath = path.join(workspaceRoot, TEXFORGE_CONFIG_PATH);
+  const { hasApiKey: _omitHasApiKey, ...persistedZotero } =
+    config.bibliography.zotero;
+  void _omitHasApiKey;
+  const toPersist: TexforgeConfig = {
+    ...config,
+    bibliography: {
+      ...config.bibliography,
+      zotero: {
+        ...persistedZotero,
+        apiKey: null,
+      },
+    },
+  };
+
+  await writeFile(
+    configFilePath,
+    `${JSON.stringify(toPersist, null, 2)}\n`,
+    "utf8"
+  );
+}
+
 export async function saveProjectConfig(
   config: TexforgeConfig,
   workspaceRoot = WORKSPACE_ROOT
 ) {
-  const configFilePath = path.join(workspaceRoot, TEXFORGE_CONFIG_PATH);
   const normalizedConfig = parseProjectConfig(JSON.stringify(config));
 
-  await writeFile(
-    configFilePath,
-    `${JSON.stringify(normalizedConfig, null, 2)}\n`,
-    "utf8"
-  );
+  if (normalizedConfig.bibliography.zotero.apiKey) {
+    await writeProjectZoteroApiKey(
+      workspaceRoot,
+      normalizedConfig.bibliography.zotero.apiKey
+    );
+  }
 
-  return normalizedConfig;
+  await writeSanitizedProjectConfigFile(normalizedConfig, workspaceRoot);
+  const storedApiKey = await readProjectZoteroApiKey(workspaceRoot);
+
+  return {
+    ...normalizedConfig,
+    bibliography: {
+      ...normalizedConfig.bibliography,
+      zotero: {
+        ...normalizedConfig.bibliography.zotero,
+        apiKey: null,
+        hasApiKey: Boolean(storedApiKey),
+      },
+    },
+  };
 }
 
 export async function updateProjectZoteroSettings(
-  settings: TexforgeZoteroConfig,
+  settings: TexforgeZoteroConfig & { preserveExistingApiKey?: boolean },
   workspaceRoot = WORKSPACE_ROOT
 ) {
   const project = await loadProjectConfig(workspaceRoot);
+
+  if (!settings.preserveExistingApiKey) {
+    await writeProjectZoteroApiKey(workspaceRoot, settings.apiKey);
+  }
+
   const nextConfig: TexforgeConfig = {
     ...project.config,
     bibliography: {
       ...project.config.bibliography,
-      zotero: settings,
+      zotero: {
+        apiKey: null,
+        betterBibtexExportPaths: settings.betterBibtexExportPaths,
+        libraryId: settings.libraryId,
+        libraryLabel: settings.libraryLabel,
+        libraryType: settings.libraryType,
+      },
     },
   };
 
@@ -150,6 +342,12 @@ export async function updateProjectZoteroSettings(
 
 export async function updateProjectCoreSettings(
   settings: {
+    build?: Partial<
+      Pick<
+        TexforgeBuildConfig,
+        "bibliography" | "engine" | "glossaries" | "index" | "timeoutMs"
+      >
+    >;
     export?: Partial<TexforgeExportConfig>;
     mainFile?: string;
     pdfFile?: string;
@@ -176,12 +374,15 @@ export async function updateProjectCoreSettings(
     });
   }
 
+  const nextBuild: TexforgeBuildConfig = {
+    ...project.config.build,
+    ...(settings.build ?? {}),
+    pdfFile: nextPdfFile,
+  };
+
   const nextConfig: TexforgeConfig = {
     ...project.config,
-    build: {
-      ...project.config.build,
-      pdfFile: nextPdfFile,
-    },
+    build: nextBuild,
     export: settings.export
       ? {
           ...project.config.export,
@@ -289,6 +490,30 @@ function parseProjectConfig(rawConfig: string): TexforgeConfig {
   const latexmkArgs =
     readOptionalStringArray(buildObject?.latexmkArgs, "build.latexmkArgs") ??
     DEFAULT_TEXFORGE_CONFIG.build.latexmkArgs;
+  const engine =
+    readOptionalLiteral<LatexEngine>(buildObject?.engine, "build.engine", [
+      "pdflatex",
+      "xelatex",
+      "lualatex",
+    ]) ?? DEFAULT_TEXFORGE_CONFIG.build.engine;
+  const glossaries =
+    readOptionalLiteral<LatexBuildFeatureMode>(
+      buildObject?.glossaries,
+      "build.glossaries",
+      ["auto", "disabled", "enabled"]
+    ) ?? DEFAULT_TEXFORGE_CONFIG.build.glossaries;
+  const index =
+    readOptionalLiteral<LatexBuildFeatureMode>(buildObject?.index, "build.index", [
+      "auto",
+      "disabled",
+      "enabled",
+    ]) ?? DEFAULT_TEXFORGE_CONFIG.build.index;
+  const bibliography =
+    readOptionalLiteral<LatexBibliographyMode>(
+      buildObject?.bibliography,
+      "build.bibliography",
+      ["auto", "biber", "bibtex", "disabled"]
+    ) ?? DEFAULT_TEXFORGE_CONFIG.build.bibliography;
   const timeoutMs =
     readOptionalNumber(buildObject?.timeoutMs, "build.timeoutMs") ??
     DEFAULT_TEXFORGE_CONFIG.build.timeoutMs;
@@ -313,8 +538,8 @@ function parseProjectConfig(rawConfig: string): TexforgeConfig {
     });
   }
 
-  if (!Number.isInteger(timeoutMs) || timeoutMs < 1000 || timeoutMs > 120000) {
-    throw new RouteError("build.timeoutMs must be an integer between 1000 and 120000.", {
+  if (!Number.isInteger(timeoutMs) || timeoutMs < 1000 || timeoutMs > 300000) {
+    throw new RouteError("build.timeoutMs must be an integer between 1000 and 300000.", {
       code: "INVALID_BUILD_TIMEOUT",
       status: 400,
     });
@@ -326,6 +551,8 @@ function parseProjectConfig(rawConfig: string): TexforgeConfig {
       status: 400,
     });
   }
+
+  assertSafeLatexmkArgs(latexmkArgs);
 
   return {
     bibliography: {
@@ -339,6 +566,10 @@ function parseProjectConfig(rawConfig: string): TexforgeConfig {
       },
     },
     build: {
+      bibliography,
+      engine,
+      glossaries,
+      index,
       latexmkArgs,
       pdfFile,
       timeoutMs,

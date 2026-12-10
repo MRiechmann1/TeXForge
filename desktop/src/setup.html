@@ -1,0 +1,348 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>TeXForge — LaTeX Environment Setup</title>
+  <style>
+    :root {
+      color-scheme: dark;
+      --bg: #0f1318;
+      --panel: #161b23;
+      --surface: rgba(255, 255, 255, 0.04);
+      --border: rgba(255, 255, 255, 0.09);
+      --border-strong: rgba(231, 145, 58, 0.36);
+      --accent: #e7913a;
+      --accent-ink: #21160a;
+      --text: #f4f1eb;
+      --soft: #b7bdc8;
+      --muted: #7d8693;
+      --ok: #8ad6a2;
+      --err: #f1a29d;
+    }
+    * { box-sizing: border-box; }
+    body {
+      margin: 0;
+      min-height: 100vh;
+      background:
+        linear-gradient(rgba(255,255,255,0.025) 1px, transparent 1px),
+        linear-gradient(90deg, rgba(255,255,255,0.025) 1px, transparent 1px),
+        var(--bg);
+      background-size: 28px 28px;
+      color: var(--text);
+      font-family: "Avenir Next", "Segoe UI", -apple-system, sans-serif;
+      padding: 24px;
+      display: flex;
+      flex-direction: column;
+      gap: 16px;
+    }
+    .header {
+      display: flex;
+      align-items: center;
+      gap: 14px;
+    }
+    .logo {
+      width: 44px;
+      height: 44px;
+      flex-shrink: 0;
+    }
+    h1 {
+      margin: 0;
+      font-family: "Iowan Old Style", "Palatino Linotype", Georgia, serif;
+      font-size: 24px;
+      font-weight: 600;
+      line-height: 1.1;
+    }
+    .subtitle {
+      margin-top: 4px;
+      font-size: 13px;
+      color: var(--soft);
+    }
+    .card {
+      background: rgba(22, 27, 35, 0.94);
+      border: 1px solid var(--border);
+      border-radius: 16px;
+      padding: 16px 18px;
+    }
+    .section-label {
+      font-size: 10px;
+      text-transform: uppercase;
+      letter-spacing: 0.16em;
+      color: var(--muted);
+      margin-bottom: 10px;
+    }
+    .tools-grid {
+      display: grid;
+      grid-template-columns: repeat(4, minmax(0, 1fr));
+      gap: 8px;
+    }
+    .tool-pill {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      padding: 7px 10px;
+      border-radius: 10px;
+      border: 1px solid var(--border);
+      background: rgba(9, 12, 18, 0.65);
+      font-size: 12px;
+    }
+    .dot {
+      width: 8px;
+      height: 8px;
+      border-radius: 999px;
+      flex-shrink: 0;
+    }
+    .dot.ok { background: var(--ok); box-shadow: 0 0 8px rgba(138, 214, 162, 0.45); }
+    .dot.missing { background: var(--err); }
+    .dot.opt { background: var(--muted); }
+    .meta-row {
+      margin-top: 12px;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 10px;
+      font-size: 12px;
+      color: var(--soft);
+      padding-top: 10px;
+      border-top: 1px solid var(--border);
+    }
+    .mono {
+      font-family: ui-monospace, SFMono-Regular, Consolas, monospace;
+      font-size: 11.5px;
+      color: var(--text);
+      overflow: hidden;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+    }
+    .actions {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 8px;
+      margin-top: 12px;
+    }
+    button {
+      border-radius: 10px;
+      border: 1px solid var(--border);
+      background: rgba(255, 255, 255, 0.04);
+      color: var(--text);
+      padding: 8px 13px;
+      font-size: 12px;
+      font-weight: 500;
+      cursor: pointer;
+      transition: background 120ms ease, border-color 120ms ease, opacity 120ms ease;
+    }
+    button:hover:not(:disabled) {
+      border-color: var(--border-strong);
+      background: rgba(255, 255, 255, 0.08);
+    }
+    button:disabled { opacity: 0.45; cursor: default; }
+    button.primary {
+      background: var(--accent);
+      border-color: var(--accent);
+      color: var(--accent-ink);
+      font-weight: 600;
+    }
+    button.primary:hover:not(:disabled) { filter: brightness(1.06); }
+    button.danger {
+      border-color: rgba(235, 96, 91, 0.35);
+      background: rgba(235, 96, 91, 0.14);
+      color: #ffd2ce;
+    }
+    .log-box {
+      margin-top: 12px;
+      background: rgba(8, 11, 16, 0.92);
+      border: 1px solid var(--border);
+      border-radius: 12px;
+      padding: 10px 12px;
+      height: 150px;
+      overflow-y: auto;
+      font-family: ui-monospace, SFMono-Regular, Consolas, monospace;
+      font-size: 11px;
+      line-height: 1.45;
+      color: var(--soft);
+      white-space: pre-wrap;
+      word-break: break-word;
+    }
+    .status-banner {
+      padding: 10px 12px;
+      border-radius: 12px;
+      font-size: 12px;
+      line-height: 1.5;
+      border: 1px solid var(--border);
+      background: rgba(231, 145, 58, 0.09);
+      color: #f6d5a8;
+    }
+    .status-banner.ready {
+      border-color: rgba(138, 214, 162, 0.3);
+      background: rgba(138, 214, 162, 0.1);
+      color: #c8f0d5;
+    }
+    .footer {
+      margin-top: auto;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 12px;
+    }
+  </style>
+</head>
+<body>
+  <div class="header">
+    <svg class="logo" xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" fill="none">
+      <defs>
+        <linearGradient id="s-bg" x1="4" y1="4" x2="60" y2="60" gradientUnits="userSpaceOnUse">
+          <stop offset="0%" stop-color="#19202e" /><stop offset="100%" stop-color="#0b0e15" />
+        </linearGradient>
+        <linearGradient id="s-ivory" x1="10" y1="12" x2="32" y2="44" gradientUnits="userSpaceOnUse">
+          <stop offset="0%" stop-color="#fdf9f1" /><stop offset="100%" stop-color="#dfd2b8" />
+        </linearGradient>
+        <linearGradient id="s-gold" x1="30" y1="22" x2="54" y2="52" gradientUnits="userSpaceOnUse">
+          <stop offset="0%" stop-color="#fff0c4" /><stop offset="50%" stop-color="#f2ac4e" /><stop offset="100%" stop-color="#cc6d17" />
+        </linearGradient>
+      </defs>
+      <rect x="2" y="2" width="60" height="60" rx="15" fill="url(#s-bg)" stroke="#e79d47" stroke-opacity="0.45" stroke-width="1.5" />
+      <path d="M 10.2 12.5 H 33.4 L 33.9 20.0 H 31.9 C 31.0 16.4 29.3 15.5 25.8 15.5 H 24.4 V 38.6 C 24.4 40.8 25.8 41.4 28.6 41.6 V 43.5 H 15.0 V 41.6 C 17.8 41.4 19.2 40.8 19.2 38.6 V 15.5 H 17.8 C 14.3 15.5 12.6 16.4 11.7 20.0 H 9.7 Z" fill="url(#s-ivory)" />
+      <path d="M 30.8 22.0 H 53.0 L 53.5 29.6 H 51.4 C 50.4 25.9 48.6 25.0 44.5 25.0 H 39.2 V 35.2 H 44.2 C 46.2 35.2 47.0 34.2 47.5 32.4 H 49.2 V 40.4 H 47.5 C 47.0 38.6 46.2 37.6 44.2 37.6 H 39.2 V 46.5 C 39.2 48.8 40.7 49.4 43.8 49.6 V 51.5 H 30.4 V 49.6 C 32.8 49.4 34.2 48.8 34.2 46.5 V 26.6 C 34.2 24.6 33.0 24.0 30.8 23.9 Z" fill="url(#s-gold)" />
+      <path d="M 46.5 9.2 Q 47.2 13.8 51.8 14.5 Q 47.2 15.2 46.5 19.8 Q 45.8 15.2 41.2 14.5 Q 45.8 13.8 46.5 9.2 Z" fill="#ffe6ae" />
+    </svg>
+    <div>
+      <h1>TeXForge — LaTeX Setup</h1>
+      <div class="subtitle">Automatic TeX detection &amp; full distribution installer</div>
+    </div>
+  </div>
+
+  <div id="status-banner" class="status-banner">Checking installed LaTeX tools...</div>
+
+  <div class="card">
+    <div class="section-label">Detected Toolchain</div>
+    <div id="tools-grid" class="tools-grid"></div>
+    <div class="meta-row">
+      <span>TeX bin: <span id="tex-bin" class="mono">Not detected</span></span>
+      <button id="btn-tex-folder" type="button">Select TeX bin folder...</button>
+    </div>
+    <div class="meta-row">
+      <span>Workspace: <span id="workspace-dir" class="mono">...</span></span>
+      <button id="btn-workspace-folder" type="button">Change workspace...</button>
+    </div>
+  </div>
+
+  <div class="card">
+    <div class="section-label">Full LaTeX Distribution Installer</div>
+    <div id="install-desc" style="font-size: 12.5px; color: var(--soft); line-height: 1.55;"></div>
+    <div class="actions">
+      <button id="btn-install" class="primary" type="button">Install Full TeX Distribution</button>
+      <button id="btn-cancel" class="danger" type="button" style="display: none;">Cancel Install</button>
+      <button id="btn-recheck" type="button">Re-check Detection</button>
+    </div>
+    <div id="log-box" class="log-box" style="display: none;"></div>
+  </div>
+
+  <div class="footer">
+    <span style="font-size: 11.5px; color: var(--muted);">
+      You can open this setup anytime from the <strong>TeX</strong> menu.
+    </span>
+    <button id="btn-continue" class="primary" type="button">Open TeXForge</button>
+  </div>
+
+  <script>
+    const banner = document.getElementById("status-banner");
+    const toolsGrid = document.getElementById("tools-grid");
+    const texBinEl = document.getElementById("tex-bin");
+    const workspaceEl = document.getElementById("workspace-dir");
+    const installDescEl = document.getElementById("install-desc");
+    const btnInstall = document.getElementById("btn-install");
+    const btnCancel = document.getElementById("btn-cancel");
+    const btnRecheck = document.getElementById("btn-recheck");
+    const btnTexFolder = document.getElementById("btn-tex-folder");
+    const btnWorkspaceFolder = document.getElementById("btn-workspace-folder");
+    const btnContinue = document.getElementById("btn-continue");
+    const logBox = document.getElementById("log-box");
+
+    let installing = false;
+
+    function renderState(state) {
+      const env = state.env;
+      if (env.texReady) {
+        banner.className = "status-banner ready";
+        banner.textContent = env.fullReady
+          ? `Full LaTeX toolchain detected (${env.detectedTexBin || "system PATH"}). TeXForge is ready to compile PDFs, bibliographies, and glossaries.`
+          : `LaTeX detected (${env.detectedTexBin || "system PATH"}). Core compilation is ready; you can install full TeX anytime if optional tools are missing.`;
+      } else {
+        banner.className = "status-banner";
+        banner.textContent =
+          "No local LaTeX installation (latexmk + pdflatex) was found automatically. Install the full distribution below, select an existing TeX bin folder, or continue without local compilation.";
+      }
+
+      toolsGrid.innerHTML = env.tools
+        .map((tool) => {
+          const cls = tool.ok ? "ok" : tool.required ? "missing" : "opt";
+          return `<div class="tool-pill"><span>${tool.name}</span><span class="dot ${cls}" title="${tool.ok ? "Detected" : "Missing"}"></span></div>`;
+        })
+        .join("");
+
+      texBinEl.textContent = env.detectedTexBin || "Not detected";
+      workspaceEl.textContent = state.workspaceDir;
+      installDescEl.innerHTML = `<strong>${env.installInfo.distributionName}</strong> (${env.installInfo.estimatedSize}) — ${env.installInfo.notes}`;
+      btnInstall.textContent = `Install ${env.installInfo.distributionName}`;
+      btnInstall.disabled = installing;
+      btnCancel.style.display = installing ? "inline-block" : "none";
+      btnContinue.textContent = env.texReady ? "Open TeXForge" : "Continue Without LaTeX";
+    }
+
+    function appendLog(line) {
+      logBox.style.display = "block";
+      logBox.textContent += line;
+      logBox.scrollTop = logBox.scrollHeight;
+    }
+
+    window.texforgeDesktop.onInstallLog(({ text }) => appendLog(text));
+    window.texforgeDesktop.onInstallState(({ running, state }) => {
+      installing = running;
+      if (state) {
+        renderState(state);
+      } else {
+        btnInstall.disabled = installing;
+        btnCancel.style.display = installing ? "inline-block" : "none";
+      }
+    });
+
+    btnRecheck.addEventListener("click", async () => {
+      btnRecheck.disabled = true;
+      const state = await window.texforgeDesktop.recheckEnvironment();
+      renderState(state);
+      btnRecheck.disabled = false;
+    });
+
+    btnTexFolder.addEventListener("click", async () => {
+      const state = await window.texforgeDesktop.chooseTexBinFolder();
+      if (state) renderState(state);
+    });
+
+    btnWorkspaceFolder.addEventListener("click", async () => {
+      const state = await window.texforgeDesktop.chooseWorkspaceFolder();
+      if (state) renderState(state);
+    });
+
+    btnInstall.addEventListener("click", async () => {
+      logBox.style.display = "block";
+      logBox.textContent = "";
+      installing = true;
+      btnInstall.disabled = true;
+      btnCancel.style.display = "inline-block";
+      await window.texforgeDesktop.installFullTex();
+    });
+
+    btnCancel.addEventListener("click", async () => {
+      await window.texforgeDesktop.cancelTexInstall();
+    });
+
+    btnContinue.addEventListener("click", async () => {
+      btnContinue.disabled = true;
+      await window.texforgeDesktop.continueToWorkbench();
+      btnContinue.disabled = false;
+    });
+
+    window.texforgeDesktop.getSetupState().then(renderState);
+  </script>
+</body>
+</html>

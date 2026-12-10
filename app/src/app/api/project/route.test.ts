@@ -86,15 +86,92 @@ describe("project route integration", () => {
     expect(response.status).toBe(200);
     expect(body.ok).toBe(true);
     expect(body.config.bibliography.zotero).toEqual({
-      apiKey: "secret-token",
+      apiKey: null,
       betterBibtexExportPaths: ["references.bib", "zotero/library.bib"],
+      hasApiKey: true,
       libraryId: "12345",
       libraryLabel: "My Zotero Library",
       libraryType: "group",
     });
-    await expect(readWorkspaceFile(workspaceRoot, "texforge.json")).resolves.toContain(
-      '"libraryLabel": "My Zotero Library"'
+    const persistedConfig = await readWorkspaceFile(workspaceRoot, "texforge.json");
+    expect(persistedConfig).toContain('"libraryLabel": "My Zotero Library"');
+    expect(persistedConfig).not.toContain("secret-token");
+  });
+
+  test("updates build engine, glossary, index, and bibliography settings", async () => {
+    const workspaceRoot = await createWorkspace({
+      "main.tex": "\\documentclass{article}\n\\begin{document}\nHi\n\\end{document}\n",
+    });
+
+    setWorkspaceRoot(workspaceRoot);
+    const route = await importRouteModule<ProjectRouteModule>(
+      new URL("./route.ts", import.meta.url)
     );
+    const response = await route.POST(
+      jsonRequest("POST", "/api/project", {
+        action: "update-project-settings",
+        build: {
+          bibliography: "biber",
+          engine: "xelatex",
+          glossaries: "enabled",
+          index: "enabled",
+          timeoutMs: 60000,
+        },
+      })
+    );
+    const body = (await response.json()) as {
+      config: {
+        build: {
+          bibliography: string;
+          engine: string;
+          glossaries: string;
+          index: string;
+          timeoutMs: number;
+        };
+      };
+      ok: boolean;
+    };
+
+    expect(response.status).toBe(200);
+    expect(body.ok).toBe(true);
+    expect(body.config.build).toMatchObject({
+      bibliography: "biber",
+      engine: "xelatex",
+      glossaries: "enabled",
+      index: "enabled",
+      timeoutMs: 60000,
+    });
+  });
+
+  test("rejects unsafe latexmk arguments such as -shell-escape or -e", async () => {
+    const workspaceRoot = await createWorkspace({
+      "main.tex": "\\documentclass{article}\n\\begin{document}\nHi\n\\end{document}\n",
+      "texforge.json": JSON.stringify({
+        schemaVersion: 1,
+        projectName: "Unsafe Args",
+        mainFile: "main.tex",
+        bibliography: { sources: [] },
+        build: {
+          latexmkArgs: ["-pdf", "-shell-escape"],
+          pdfFile: "main.pdf",
+          timeoutMs: 30000,
+        },
+      }),
+    });
+
+    setWorkspaceRoot(workspaceRoot);
+    const route = await importRouteModule<ProjectRouteModule>(
+      new URL("./route.ts", import.meta.url)
+    );
+    const response = await route.GET(getRequest("/api/project"));
+    const body = (await response.json()) as {
+      code: string;
+      ok: boolean;
+    };
+
+    expect(response.status).toBe(400);
+    expect(body.ok).toBe(false);
+    expect(body.code).toBe("UNSAFE_LATEXMK_ARG");
   });
 
   test("updates project name and main file while keeping derived pdf paths aligned", async () => {

@@ -41,12 +41,12 @@ function createMockCompileProcess() {
 }
 
 async function waitForSpawn() {
-  for (let attempt = 0; attempt < 20; attempt += 1) {
+  for (let attempt = 0; attempt < 200; attempt += 1) {
     if (spawnMock.mock.calls.length > 0) {
       return;
     }
 
-    await new Promise((resolve) => setTimeout(resolve, 0));
+    await new Promise((resolve) => setTimeout(resolve, 10));
   }
 
   throw new Error("latexmk was not started in time for the test.");

@@ -12,7 +12,11 @@ import {
   updateProjectZoteroSettings,
 } from "@/lib/server/project-config";
 import type {
+  LatexBibliographyMode,
+  LatexBuildFeatureMode,
+  LatexEngine,
   LatexExportHandlingMode,
+  TexforgeBuildConfig,
   TexforgeExportConfig,
   TexforgeZoteroConfig,
   ZoteroLibraryType,
@@ -52,6 +56,7 @@ export async function POST(req: NextRequest) {
     } else if (action === "update-project-settings") {
       await updateProjectCoreSettings(
         {
+          build: readBuildSettings(body.build),
           export: readExportSettings(body.export),
           mainFile: readNullableTrimmedString(body.mainFile) ?? undefined,
           pdfFile: readNullableTrimmedString(body.pdfFile) ?? undefined,
@@ -135,7 +140,62 @@ function readOptionalExportMode(value: unknown): LatexExportHandlingMode | undef
   return undefined;
 }
 
-function readZoteroSettings(body: Record<string, unknown>): TexforgeZoteroConfig {
+function readBuildSettings(value: unknown) {
+  if (typeof value !== "object" || value === null || Array.isArray(value)) {
+    return undefined;
+  }
+
+  const input = value as Record<string, unknown>;
+  const settings: Partial<
+    Pick<
+      TexforgeBuildConfig,
+      "bibliography" | "engine" | "glossaries" | "index" | "timeoutMs"
+    >
+  > = {};
+
+  if (
+    input.engine === "pdflatex" ||
+    input.engine === "xelatex" ||
+    input.engine === "lualatex"
+  ) {
+    settings.engine = input.engine as LatexEngine;
+  }
+
+  if (
+    input.glossaries === "auto" ||
+    input.glossaries === "enabled" ||
+    input.glossaries === "disabled"
+  ) {
+    settings.glossaries = input.glossaries as LatexBuildFeatureMode;
+  }
+
+  if (
+    input.index === "auto" ||
+    input.index === "enabled" ||
+    input.index === "disabled"
+  ) {
+    settings.index = input.index as LatexBuildFeatureMode;
+  }
+
+  if (
+    input.bibliography === "auto" ||
+    input.bibliography === "biber" ||
+    input.bibliography === "bibtex" ||
+    input.bibliography === "disabled"
+  ) {
+    settings.bibliography = input.bibliography as LatexBibliographyMode;
+  }
+
+  if (typeof input.timeoutMs === "number" && Number.isFinite(input.timeoutMs)) {
+    settings.timeoutMs = Math.trunc(input.timeoutMs);
+  }
+
+  return settings;
+}
+
+function readZoteroSettings(
+  body: Record<string, unknown>
+): TexforgeZoteroConfig & { preserveExistingApiKey?: boolean } {
   return {
     apiKey: readNullableTrimmedString(body.apiKey),
     betterBibtexExportPaths: readStringArray(body.betterBibtexExportPaths),
@@ -145,6 +205,7 @@ function readZoteroSettings(body: Record<string, unknown>): TexforgeZoteroConfig
       "user",
       "group",
     ]),
+    preserveExistingApiKey: body.preserveExistingApiKey === true,
   };
 }
 

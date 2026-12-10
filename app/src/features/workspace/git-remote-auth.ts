@@ -16,6 +16,7 @@ type RequestChoice = <T extends string>(input: {
 type RequestTextInput = (input: {
   confirmLabel?: string;
   defaultValue?: string;
+  inputType?: "password" | "text";
   message?: string;
   placeholder?: string;
   title: string;
@@ -133,6 +134,7 @@ export async function promptForGitRemoteAccess(options: {
   const authToken = await options.requestTextInput({
     confirmLabel: "Use token",
     defaultValue: "",
+    inputType: "password",
     message:
       "This token or password will be embedded into the remote URL inside the repository config in this container.",
     title: `${options.remoteLabel} token or password`,

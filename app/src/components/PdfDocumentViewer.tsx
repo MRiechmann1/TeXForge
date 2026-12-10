@@ -1,7 +1,55 @@
 "use client";
 
-import { useEffect, useMemo, useRef, useState } from "react";
+import {
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+  type MouseEvent as ReactMouseEvent,
+} from "react";
 import { ChevronLeft, ChevronRight, Search, ZoomIn, ZoomOut } from "lucide-react";
+
+function FitWidthIcon({ className = "h-3.5 w-3.5" }: { className?: string }) {
+  return (
+    <svg
+      viewBox="0 0 16 16"
+      fill="none"
+      stroke="currentColor"
+      strokeWidth="1.6"
+      strokeLinecap="round"
+      strokeLinejoin="round"
+      aria-hidden="true"
+      className={className}
+    >
+      <path d="M2 3v10" />
+      <path d="M14 3v10" />
+      <path d="M4.5 8h7" />
+      <path d="M6.5 6L4.5 8l2 2" />
+      <path d="M9.5 6l2 2-2 2" />
+    </svg>
+  );
+}
+
+function FitPageIcon({ className = "h-3.5 w-3.5" }: { className?: string }) {
+  return (
+    <svg
+      viewBox="0 0 16 16"
+      fill="none"
+      stroke="currentColor"
+      strokeWidth="1.6"
+      strokeLinecap="round"
+      strokeLinejoin="round"
+      aria-hidden="true"
+      className={className}
+    >
+      <path d="M2.5 5.5V3.5a1 1 0 0 1 1-1h2" />
+      <path d="M13.5 5.5V3.5a1 1 0 0 0-1-1h-2" />
+      <path d="M2.5 10.5v2a1 1 0 0 0 1 1h2" />
+      <path d="M13.5 10.5v2a1 1 0 0 1-1 1h-2" />
+      <rect x="5.25" y="4.5" width="5.5" height="7" rx="0.8" />
+    </svg>
+  );
+}
 
 import { PDF_PREVIEW_STATE_STORAGE_KEY } from "@/features/workspace/workspace-persistence";
 
@@ -92,6 +140,30 @@ function hasActiveTextSelection() {
 
   const selection = window.getSelection();
   return !!selection && selection.toString().trim().length > 0;
+}
+
+function extractSearchablePageText(items: ReadonlyArray<unknown>) {
+  const parts: string[] = [];
+
+  for (const rawItem of items) {
+    if (typeof rawItem !== "object" || rawItem === null || !("str" in rawItem)) {
+      continue;
+    }
+
+    const item = rawItem as { hasEOL?: boolean; str?: unknown };
+
+    if (typeof item.str !== "string") {
+      continue;
+    }
+
+    parts.push(item.str);
+
+    if (item.hasEOL) {
+      parts.push(" ");
+    }
+  }
+
+  return parts.join("").replace(/\s+/g, " ").trim();
 }
 
 function normalizeSearchQuery(value: string) {
@@ -226,6 +298,7 @@ export default function PdfDocumentViewer({
         viewport: {
           convertToPdfPoint: (x: number, y: number) => number[];
           convertToViewportPoint: (x: number, y: number) => number[];
+          viewBox: number[];
         };
       }
     >
@@ -236,6 +309,7 @@ export default function PdfDocumentViewer({
   });
   const [fitMode, setFitMode] = useState<FitMode>(initialPreviewState.fitMode);
   const [zoomLevel, setZoomLevel] = useState(initialPreviewState.zoomLevel);
+  const [renderedScale, setRenderedScale] = useState<number | null>(null);
   const [currentPage, setCurrentPage] = useState(initialPreviewState.currentPage);
   const [pageInput, setPageInput] = useState(String(initialPreviewState.currentPage));
   const [searchQuery, setSearchQuery] = useState(initialPreviewState.searchQuery);
@@ -267,11 +341,14 @@ export default function PdfDocumentViewer({
   const activeSearchResult =
     searchResults.length > 0 ? searchResults[resolvedSearchIndex] : null;
   const hadReadyDocumentRef = useRef(false);
+  const hasMeasuredViewport =
+    viewportSize.width > 0 && viewportSize.height > 0;
   const isViewportTooSmall =
-    viewportSize.width > 0 &&
-    viewportSize.height > 0 &&
+    hasMeasuredViewport &&
     (viewportSize.width < MIN_RENDER_VIEWPORT_WIDTH ||
       viewportSize.height < MIN_RENDER_VIEWPORT_HEIGHT);
+  const effectiveRenderHeight = fitMode === "fit-page" ? viewportSize.height : 0;
+  const lastIndexedPdfUrlRef = useRef<string | null>(null);
 
   useEffect(() => {
     currentPageRef.current = currentPage;
@@ -416,7 +493,7 @@ export default function PdfDocumentViewer({
       const isActivePage = pageNumber === currentPage;
       const isActiveMatchPage = activeSearchResult?.pageNumber === pageNumber;
 
-      element.className = `mx-auto mb-5 flex w-fit flex-col items-center gap-2 last:mb-0 ${
+      element.className = `relative mx-auto mb-5 flex w-fit flex-col items-center gap-2 last:mb-0 ${
         isActivePage ? "scale-[1.01]" : ""
       }`;
 
@@ -444,17 +521,19 @@ export default function PdfDocumentViewer({
       return;
     }
 
+    const pageTop = pageMetrics.viewport.viewBox[3];
+    const boxLeftPdf = previewJumpTarget.h ?? previewJumpTarget.x;
+    const boxWidthPdf = previewJumpTarget.width ?? 0;
+    const boxHeightPdf = previewJumpTarget.height ?? 12;
+    const pdfBottom = pageTop - previewJumpTarget.y;
+    const pdfTop = pageTop - (previewJumpTarget.y - boxHeightPdf);
     const [left, top] = pageMetrics.viewport.convertToViewportPoint(
-      previewJumpTarget.x,
-      previewJumpTarget.y
+      boxLeftPdf,
+      pdfTop
     );
-    const [right] = pageMetrics.viewport.convertToViewportPoint(
-      previewJumpTarget.x + (previewJumpTarget.width ?? previewJumpTarget.h ?? 0),
-      previewJumpTarget.y
-    );
-    const [, bottom] = pageMetrics.viewport.convertToViewportPoint(
-      previewJumpTarget.x,
-      previewJumpTarget.y - (previewJumpTarget.height ?? 0)
+    const [right, bottom] = pageMetrics.viewport.convertToViewportPoint(
+      boxLeftPdf + boxWidthPdf,
+      pdfBottom
     );
     const existingMarker =
       pageMetrics.shell.querySelector<HTMLElement>("[data-sync-marker]");
@@ -508,17 +587,19 @@ export default function PdfDocumentViewer({
     const host = hostRef.current;
     const pageMetrics = pageMetricsRef.current;
 
-    if (!host || viewportSize.width <= 0 || viewportSize.height <= 0) {
+    if (!host || !hasMeasuredViewport) {
       return;
     }
 
     if (isViewportTooSmall) {
       pageMetrics.clear();
       host.innerHTML = "";
-      setSearchIndex([]);
-      setViewerState({
-        kind: "compact",
-        message: "Expand the preview panel to continue rendering the PDF.",
+      queueMicrotask(() => {
+        setSearchIndex([]);
+        setViewerState({
+          kind: "compact",
+          message: "Expand the preview panel to continue rendering the PDF.",
+        });
       });
       return;
     }
@@ -532,10 +613,21 @@ export default function PdfDocumentViewer({
 
     if (!hadReadyDocumentRef.current) {
       host.innerHTML = "";
-      setViewerState({ kind: "loading" });
+      queueMicrotask(() => {
+        if (!disposed) {
+          setViewerState({ kind: "loading" });
+        }
+      });
     }
 
-    setSearchIndex([]);
+    if (lastIndexedPdfUrlRef.current !== pdfUrl) {
+      lastIndexedPdfUrlRef.current = pdfUrl;
+      queueMicrotask(() => {
+        if (!disposed) {
+          setSearchIndex([]);
+        }
+      });
+    }
 
     void (async () => {
       try {
@@ -593,7 +685,10 @@ export default function PdfDocumentViewer({
         setViewerState({ kind: "ready", pageCount: nextPageCount });
 
         const availableWidth = Math.max(180, viewportSize.width - 48);
-        const availableHeight = Math.max(180, viewportSize.height - 88);
+        const availableHeight = Math.max(
+          180,
+          (effectiveRenderHeight || 600) - 88
+        );
 
         for (let pageNumber = 1; pageNumber <= nextPageCount; pageNumber += 1) {
           const page = await pdfDocument.getPage(pageNumber);
@@ -603,13 +698,7 @@ export default function PdfDocumentViewer({
           }
 
           const textContent = await page.getTextContent();
-          const pageText = textContent.items
-            .map((item) =>
-              "str" in item && typeof item.str === "string" ? item.str : ""
-            )
-            .join(" ")
-            .replace(/\s+/g, " ")
-            .trim();
+          const pageText = extractSearchablePageText(textContent.items);
 
           nextSearchIndex.push({
             pageNumber,
@@ -627,6 +716,9 @@ export default function PdfDocumentViewer({
               : availableWidth / baseViewport.width;
           const scale =
             fitMode === "custom" ? zoomLevel : clampZoom(fittedScale);
+          if (pageNumber === 1) {
+            setRenderedScale(scale);
+          }
           const viewport = page.getViewport({ scale });
           const outputScale = Math.max(
             MIN_RENDER_PIXEL_RATIO,
@@ -636,11 +728,11 @@ export default function PdfDocumentViewer({
           const pageShell = document.createElement("article");
           pageShell.dataset.pageNumber = String(pageNumber);
           pageShell.className =
-            "mx-auto mb-5 flex w-fit flex-col items-center gap-2 last:mb-0";
+            "relative mx-auto mb-5 flex w-fit flex-col items-center gap-2 last:mb-0";
 
           const canvas = document.createElement("canvas");
           canvas.className =
-            "block rounded-none border border-[rgba(16,20,27,0.12)] bg-white shadow-[0_18px_42px_rgba(5,8,12,0.16)]";
+            "block rounded-none border border-[rgba(255,255,255,0.08)] bg-white shadow-[0_14px_34px_rgba(0,0,0,0.45)]";
           canvas.width = Math.ceil(viewport.width * outputScale);
           canvas.height = Math.ceil(viewport.height * outputScale);
           canvas.style.width = `${viewport.width}px`;
@@ -650,6 +742,8 @@ export default function PdfDocumentViewer({
           textLayer.className = "tf-pdf-text-layer";
           textLayer.style.width = `${viewport.width}px`;
           textLayer.style.height = `${viewport.height}px`;
+          textLayer.style.setProperty("--scale-factor", String(viewport.scale));
+          textLayer.style.setProperty("--total-scale-factor", String(viewport.scale));
 
           const canvasContext = canvas.getContext("2d");
 
@@ -658,42 +752,6 @@ export default function PdfDocumentViewer({
           }
 
           pageShell.classList.add("relative");
-          const triggerPreviewJump = (event: MouseEvent) => {
-            if (hasActiveTextSelection()) {
-              return;
-            }
-
-            const bounds = canvas.getBoundingClientRect();
-            const viewportX = event.clientX - bounds.left;
-            const viewportY = event.clientY - bounds.top;
-
-            if (
-              viewportX < 0 ||
-              viewportY < 0 ||
-              viewportX > bounds.width ||
-              viewportY > bounds.height
-            ) {
-              return;
-            }
-
-            const [pdfX, pdfY] = viewport.convertToPdfPoint(viewportX, viewportY);
-
-            void onPreviewClickRef.current({
-              page: pageNumber,
-              x: pdfX,
-              y: pdfY,
-            });
-          };
-
-          pageShell.addEventListener("click", (event) => {
-            if (!event.metaKey && !event.ctrlKey) {
-              return;
-            }
-
-            triggerPreviewJump(event);
-          });
-
-          pageShell.addEventListener("dblclick", triggerPreviewJump);
 
           const renderTask = page.render({
             canvas,
@@ -785,11 +843,12 @@ export default function PdfDocumentViewer({
       host.innerHTML = "";
     };
   }, [
+    effectiveRenderHeight,
     fitMode,
+    hasMeasuredViewport,
     isViewportTooSmall,
     missingLabel,
     pdfUrl,
-    viewportSize.height,
     viewportSize.width,
     zoomLevel,
   ]);
@@ -839,40 +898,83 @@ export default function PdfDocumentViewer({
     jumpToPage(nextResult.pageNumber);
   }
 
+  function handleHostPreviewJump(
+    event: ReactMouseEvent<HTMLDivElement>,
+    options?: { ignoreSelection?: boolean }
+  ) {
+    if (!options?.ignoreSelection && hasActiveTextSelection()) {
+      return;
+    }
+
+    const targetElement =
+      event.target instanceof Element ? event.target : null;
+    const pageShell = targetElement?.closest<HTMLElement>("[data-page-number]");
+    let pageNumber = Number(pageShell?.dataset.pageNumber ?? "0");
+    let metrics = pageMetricsRef.current.get(pageNumber);
+
+    if (!metrics) {
+      for (const [candidatePage, candidateMetrics] of pageMetricsRef.current.entries()) {
+        const rect = candidateMetrics.canvas.getBoundingClientRect();
+
+        if (
+          event.clientX >= rect.left &&
+          event.clientX <= rect.right &&
+          event.clientY >= rect.top &&
+          event.clientY <= rect.bottom
+        ) {
+          pageNumber = candidatePage;
+          metrics = candidateMetrics;
+          break;
+        }
+      }
+    }
+
+    if (!metrics) {
+      return;
+    }
+
+    const bounds = metrics.canvas.getBoundingClientRect();
+    const viewportX = event.clientX - bounds.left;
+    const viewportY = event.clientY - bounds.top;
+
+    if (
+      viewportX < 0 ||
+      viewportY < 0 ||
+      viewportX > bounds.width ||
+      viewportY > bounds.height
+    ) {
+      return;
+    }
+
+    const [pdfX, pdfY] = metrics.viewport.convertToPdfPoint(viewportX, viewportY);
+    const synctexY = metrics.viewport.viewBox[3] - pdfY;
+
+    if (options?.ignoreSelection) {
+      window.getSelection()?.removeAllRanges();
+    }
+
+    void onPreviewClickRef.current({
+      page: pageNumber,
+      x: pdfX,
+      y: synctexY,
+    });
+  }
+
+  const effectiveZoom =
+    fitMode === "custom" ? zoomLevel : (renderedScale ?? zoomLevel);
+
   return (
-    <div className="flex h-full min-h-0 flex-col bg-[linear-gradient(180deg,_rgba(255,255,255,0.02),_rgba(215,219,227,0.18))]">
-      <style jsx global>{`
-        .tf-pdf-text-layer {
-          position: absolute;
-          inset: 0;
-          overflow: hidden;
-          cursor: text;
-          user-select: text;
-          -webkit-user-select: text;
-          forced-color-adjust: none;
-        }
-
-        .tf-pdf-text-layer :is(span, br) {
-          position: absolute;
-          color: transparent;
-          white-space: pre;
-          transform-origin: 0% 0%;
-        }
-
-        .tf-pdf-text-layer ::selection {
-          background: rgba(91, 140, 214, 0.28);
-        }
-      `}</style>
-      <div className="flex shrink-0 flex-wrap items-center gap-1.5 border-b border-[rgba(16,20,27,0.08)] bg-[rgba(255,255,255,0.88)] px-2 py-1.5">
-        <div className="flex items-center gap-0.5 rounded-lg border border-[rgba(16,20,27,0.08)] bg-white px-1 py-0.5 shadow-[0_8px_18px_rgba(5,8,12,0.06)]">
+    <div className="flex h-full min-h-0 flex-col bg-[#161b24]">
+      <div className="flex shrink-0 flex-wrap items-center gap-1.5 border-b border-[var(--tf-border)] bg-[rgba(14,18,25,0.92)] px-2 py-1.5">
+        <div className="flex items-center gap-0.5 rounded-lg border border-[var(--tf-border)] bg-[rgba(9,12,18,0.78)] px-1 py-0.5">
           <button
             type="button"
             onClick={() => jumpToPage(currentPage - 1)}
             disabled={viewerState.kind !== "ready" || currentPage <= 1}
-            className="rounded-md px-1.5 py-1 text-[#3f4957] transition hover:bg-[rgba(16,20,27,0.06)] disabled:cursor-default disabled:opacity-40"
+            className="rounded-md px-1.5 py-1 text-[var(--tf-text-soft)] transition hover:bg-white/[0.06] hover:text-[var(--tf-text)] disabled:cursor-default disabled:opacity-35"
             title="Previous page"
           >
-            <ChevronLeft className="h-4 w-4" />
+            <ChevronLeft className="h-3.5 w-3.5" />
           </button>
           <input
             value={pageInput}
@@ -883,9 +985,10 @@ export default function PdfDocumentViewer({
                 jumpToPage(Number(pageInput) || currentPage);
               }
             }}
-            className="w-11 rounded-md border border-[rgba(16,20,27,0.08)] bg-[rgba(247,248,250,0.96)] px-2 py-0.5 text-center text-sm text-[#2f3742] outline-none"
+            aria-label="Current page"
+            className="w-10 rounded-md border border-[var(--tf-border)] bg-[rgba(20,25,35,0.9)] px-1.5 py-0.5 text-center text-xs text-[var(--tf-text)] outline-none focus:border-[var(--tf-border-strong)]"
           />
-          <span className="text-xs uppercase tracking-[0.16em] text-[#697384]">
+          <span className="px-1 text-[11px] text-[var(--tf-text-muted)]">
             / {viewerState.kind === "ready" ? viewerState.pageCount : "0"}
           </span>
           <button
@@ -895,76 +998,121 @@ export default function PdfDocumentViewer({
               viewerState.kind !== "ready" ||
               (viewerState.kind === "ready" && currentPage >= viewerState.pageCount)
             }
-            className="rounded-md px-1.5 py-1 text-[#3f4957] transition hover:bg-[rgba(16,20,27,0.06)] disabled:cursor-default disabled:opacity-40"
+            className="rounded-md px-1.5 py-1 text-[var(--tf-text-soft)] transition hover:bg-white/[0.06] hover:text-[var(--tf-text)] disabled:cursor-default disabled:opacity-35"
             title="Next page"
           >
-            <ChevronRight className="h-4 w-4" />
+            <ChevronRight className="h-3.5 w-3.5" />
           </button>
         </div>
 
-        <div className="flex items-center gap-0.5 rounded-lg border border-[rgba(16,20,27,0.08)] bg-white px-1 py-0.5 shadow-[0_8px_18px_rgba(5,8,12,0.06)]">
+        <div className="flex items-center gap-0.5 rounded-lg border border-[var(--tf-border)] bg-[rgba(9,12,18,0.78)] px-1 py-0.5">
           <button
             type="button"
-            onClick={() => changeZoom(zoomLevel - ZOOM_STEP)}
-            className="rounded-md px-1.5 py-1 text-[#3f4957] transition hover:bg-[rgba(16,20,27,0.06)]"
+            onClick={() => changeZoom(effectiveZoom - ZOOM_STEP)}
+            className="rounded-md px-1.5 py-1 text-[var(--tf-text-soft)] transition hover:bg-white/[0.06] hover:text-[var(--tf-text)]"
             title="Zoom out"
           >
-            <ZoomOut className="h-4 w-4" />
+            <ZoomOut className="h-3.5 w-3.5" />
           </button>
-          <span className="min-w-12 text-center text-[11px] font-medium uppercase tracking-[0.1em] text-[#475262]">
-            {fitMode === "custom"
-              ? `${Math.round(zoomLevel * 100)}%`
-              : fitMode === "fit-width"
-                ? "Fit width"
-                : "Fit page"}
+          <span className="min-w-11 text-center text-[11px] font-medium tabular-nums text-[var(--tf-text)]">
+            {Math.round(effectiveZoom * 100)}%
           </span>
           <button
             type="button"
-            onClick={() => changeZoom(zoomLevel + ZOOM_STEP)}
-            className="rounded-md px-1.5 py-1 text-[#3f4957] transition hover:bg-[rgba(16,20,27,0.06)]"
+            onClick={() => changeZoom(effectiveZoom + ZOOM_STEP)}
+            className="rounded-md px-1.5 py-1 text-[var(--tf-text-soft)] transition hover:bg-white/[0.06] hover:text-[var(--tf-text)]"
             title="Zoom in"
           >
-            <ZoomIn className="h-4 w-4" />
+            <ZoomIn className="h-3.5 w-3.5" />
           </button>
         </div>
 
-        <div className="flex items-center gap-0.5 rounded-lg border border-[rgba(16,20,27,0.08)] bg-white p-0.5 shadow-[0_8px_18px_rgba(5,8,12,0.06)]">
+        <div className="flex items-center gap-0.5 rounded-lg border border-[var(--tf-border)] bg-[rgba(9,12,18,0.78)] p-0.5">
           <button
             type="button"
             onClick={() => setFitMode("fit-width")}
-            className={`rounded-md px-2 py-1 text-[11px] font-medium uppercase tracking-[0.1em] transition ${
+            title="Fit width"
+            aria-label="Fit width"
+            aria-pressed={fitMode === "fit-width"}
+            className={`rounded-md p-1.5 transition ${
               fitMode === "fit-width"
-                ? "bg-[rgba(231,145,58,0.14)] text-[var(--tf-accent)]"
-                : "text-[#556171] hover:bg-[rgba(16,20,27,0.06)]"
+                ? "bg-[rgba(231,145,58,0.16)] text-[#f3bf80]"
+                : "text-[var(--tf-text-muted)] hover:bg-white/[0.05] hover:text-[var(--tf-text)]"
             }`}
           >
-            Fit width
+            <FitWidthIcon className="h-3.5 w-3.5" />
           </button>
           <button
             type="button"
             onClick={() => setFitMode("fit-page")}
-            className={`rounded-md px-2 py-1 text-[11px] font-medium uppercase tracking-[0.1em] transition ${
+            title="Fit page"
+            aria-label="Fit page"
+            aria-pressed={fitMode === "fit-page"}
+            className={`rounded-md p-1.5 transition ${
               fitMode === "fit-page"
-                ? "bg-[rgba(231,145,58,0.14)] text-[var(--tf-accent)]"
-                : "text-[#556171] hover:bg-[rgba(16,20,27,0.06)]"
+                ? "bg-[rgba(231,145,58,0.16)] text-[#f3bf80]"
+                : "text-[var(--tf-text-muted)] hover:bg-white/[0.05] hover:text-[var(--tf-text)]"
             }`}
           >
-            Fit page
+            <FitPageIcon className="h-3.5 w-3.5" />
           </button>
         </div>
 
         <div
-          title="Jump to source: Ctrl/Cmd + click"
-          className="ml-auto shrink-0 whitespace-nowrap rounded-lg border border-[rgba(16,20,27,0.08)] bg-white/80 px-1.5 py-1 text-[9px] font-medium uppercase tracking-[0.12em] text-[#6a7482] shadow-[0_8px_18px_rgba(5,8,12,0.04)]"
+          title="Jump to source: Double-click or Ctrl/Cmd + click on PDF"
+          className="ml-auto hidden shrink-0 whitespace-nowrap rounded-lg border border-[var(--tf-border)] bg-[rgba(9,12,18,0.55)] px-2 py-1 text-[9px] font-medium uppercase tracking-[0.12em] text-[var(--tf-text-muted)] xl:block"
         >
-          Ctrl/Cmd + click
+          Double-click → Source
         </div>
+      </div>
 
+      <div className="flex shrink-0 items-center gap-1.5 border-b border-[var(--tf-border)] bg-[rgba(11,15,21,0.88)] px-2.5 py-1.5">
+        <Search className="h-3.5 w-3.5 shrink-0 text-[var(--tf-text-muted)]" />
+        <input
+          value={searchQuery}
+          onChange={(event) => {
+            setSearchQuery(event.target.value);
+            setActiveSearchIndex(0);
+          }}
+          onKeyDown={(event) => {
+            if (event.key === "Enter" && searchResults.length > 0) {
+              event.preventDefault();
+              moveSearch(event.shiftKey ? -1 : 1);
+            }
+          }}
+          placeholder="Search PDF..."
+          className="min-w-0 flex-1 bg-transparent px-1 text-xs text-[var(--tf-text)] outline-none placeholder:text-[var(--tf-text-muted)]"
+        />
+        <span className="shrink-0 text-[10px] uppercase tracking-[0.14em] text-[var(--tf-text-muted)]">
+          {searchResults.length > 0
+            ? `${resolvedSearchIndex + 1}/${searchResults.length}`
+            : normalizedSearchQuery
+              ? "0 matches"
+              : ""}
+        </span>
+        <button
+          type="button"
+          onClick={() => moveSearch(-1)}
+          disabled={searchResults.length === 0}
+          className="rounded-md px-1.5 py-0.5 text-[var(--tf-text-soft)] transition hover:bg-white/[0.06] hover:text-[var(--tf-text)] disabled:cursor-default disabled:opacity-35"
+          title="Previous match"
+        >
+          <ChevronLeft className="h-3.5 w-3.5" />
+        </button>
+        <button
+          type="button"
+          onClick={() => moveSearch(1)}
+          disabled={searchResults.length === 0}
+          className="rounded-md px-1.5 py-0.5 text-[var(--tf-text-soft)] transition hover:bg-white/[0.06] hover:text-[var(--tf-text)] disabled:cursor-default disabled:opacity-35"
+          title="Next match"
+        >
+          <ChevronRight className="h-3.5 w-3.5" />
+        </button>
       </div>
 
       {activeSearchResult ? (
-        <div className="shrink-0 border-b border-[rgba(16,20,27,0.06)] bg-[rgba(255,255,255,0.6)] px-4 py-2 text-xs text-[#4d5867]">
-          <span className="font-medium text-[#2f3742]">
+        <div className="shrink-0 border-b border-[var(--tf-border)] bg-[rgba(17,22,31,0.92)] px-3 py-1.5 text-xs text-[var(--tf-text-soft)]">
+          <span className="font-medium text-[#f3bf80]">
             Page {activeSearchResult.pageNumber}
           </span>{" "}
           {activeSearchResult.preview}
@@ -973,52 +1121,27 @@ export default function PdfDocumentViewer({
 
       <div
         ref={scrollRef}
-        className="relative min-h-0 flex-1 overflow-y-scroll overflow-x-auto p-3"
+        className="relative min-h-0 flex-1 overflow-y-scroll overflow-x-auto bg-[#161b24] p-4"
         style={{ scrollbarGutter: "stable both-edges" }}
       >
-        <div className="sticky top-3 z-10 ml-auto mb-[-2.75rem] flex w-[min(360px,calc(100%-1rem))] items-center gap-1 rounded-lg border border-[rgba(16,20,27,0.08)] bg-white/95 px-2 py-1 shadow-[0_8px_18px_rgba(5,8,12,0.12)] backdrop-blur">
-          <Search className="h-4 w-4 shrink-0 text-[#697384]" />
-          <input
-            value={searchQuery}
-            onChange={(event) => {
-              setSearchQuery(event.target.value);
-              setActiveSearchIndex(0);
-            }}
-            placeholder="Search PDF"
-            className="min-w-0 flex-1 bg-transparent px-1 text-sm text-[#2f3742] outline-none placeholder:text-[#8a94a3]"
-          />
-          <span className="shrink-0 text-[10px] uppercase tracking-[0.16em] text-[#697384]">
-            {searchResults.length > 0
-              ? `${resolvedSearchIndex + 1}/${searchResults.length}`
-              : normalizedSearchQuery
-                ? "0"
-                : "Search"}
-          </span>
-          <button
-            type="button"
-            onClick={() => moveSearch(-1)}
-            disabled={searchResults.length === 0}
-            className="rounded-md px-1.5 py-1 text-[#3f4957] transition hover:bg-[rgba(16,20,27,0.06)] disabled:cursor-default disabled:opacity-40"
-            title="Previous match"
-          >
-            <ChevronLeft className="h-4 w-4" />
-          </button>
-          <button
-            type="button"
-            onClick={() => moveSearch(1)}
-            disabled={searchResults.length === 0}
-            className="rounded-md px-1.5 py-1 text-[#3f4957] transition hover:bg-[rgba(16,20,27,0.06)] disabled:cursor-default disabled:opacity-40"
-            title="Next match"
-          >
-            <ChevronRight className="h-4 w-4" />
-          </button>
-        </div>
+        <div
+          ref={hostRef}
+          className="min-h-full"
+          onClick={(event) => {
+            if (!event.metaKey && !event.ctrlKey) {
+              return;
+            }
 
-        <div ref={hostRef} className="min-h-full" />
+            handleHostPreviewJump(event);
+          }}
+          onDoubleClick={(event) => {
+            handleHostPreviewJump(event, { ignoreSelection: true });
+          }}
+        />
 
         {viewerState.kind !== "ready" ? (
           <div className="pointer-events-none absolute inset-0 flex items-center justify-center px-6">
-            <div className="max-w-sm rounded-[24px] border border-[rgba(16,20,27,0.12)] bg-[rgba(255,255,255,0.92)] px-6 py-5 text-center shadow-[0_24px_48px_rgba(5,8,12,0.14)]">
+            <div className="max-w-sm rounded-[20px] border border-[var(--tf-border-strong)] bg-[rgba(17,21,28,0.94)] px-6 py-5 text-center shadow-[0_24px_48px_rgba(0,0,0,0.4)]">
               <div className="text-[10px] uppercase tracking-[0.24em] text-[var(--tf-text-muted)]">
                 {viewerState.kind === "loading"
                   ? "Loading preview"
@@ -1028,7 +1151,7 @@ export default function PdfDocumentViewer({
                     ? "Preview unavailable"
                     : "Preview error"}
               </div>
-              <div className="mt-3 text-sm leading-6 text-[#3d4652]">
+              <div className="mt-3 text-sm leading-6 text-[var(--tf-text-soft)]">
                 {viewerState.kind === "loading"
                   ? "Rendering the latest PDF output with PDF.js."
                   : viewerState.kind === "compact"
@@ -1039,13 +1162,6 @@ export default function PdfDocumentViewer({
           </div>
         ) : null}
 
-        {viewerState.kind === "ready" ? (
-          <div className="pointer-events-none sticky bottom-0 mt-4 flex justify-center">
-            <div className="rounded-full border border-[rgba(16,20,27,0.08)] bg-[rgba(255,255,255,0.88)] px-3 py-1 text-[10px] uppercase tracking-[0.18em] text-[#4a5563] shadow-[0_14px_24px_rgba(5,8,12,0.12)]">
-              Page {currentPage} of {viewerState.pageCount}
-            </div>
-          </div>
-        ) : null}
       </div>
     </div>
   );

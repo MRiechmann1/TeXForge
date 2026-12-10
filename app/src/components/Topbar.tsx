@@ -1,5 +1,6 @@
 "use client";
 
+import { TeXForgeLogo } from "@/components/TeXForgeLogo";
 import { useWorkspace } from "@/features/workspace/WorkspaceProvider";
 
 export default function Topbar() {
@@ -12,8 +13,8 @@ export default function Topbar() {
     actions: {
       cancelCompile,
       compileProject,
-      openCommandPalette,
       openSettings,
+      rebuildProject,
     },
   } = useWorkspace();
   const hasActiveProject = workspacePath.length > 0 || project.exists;
@@ -25,11 +26,9 @@ export default function Topbar() {
 
   return (
     <div className="shrink-0 px-1 pb-1 pt-0.5 md:px-0">
-      <div className="flex flex-col gap-1 lg:flex-row lg:items-center lg:justify-between">
+      <div className="flex flex-wrap items-center justify-between gap-x-4 gap-y-1.5">
         <div className="flex min-w-0 items-center gap-2.5">
-          <div className="flex h-7 w-7 shrink-0 items-center justify-center rounded-lg border border-[var(--tf-border-strong)] bg-[rgba(231,145,58,0.12)] text-xs font-semibold tracking-[0.14em] text-[var(--tf-accent)]">
-            TF
-          </div>
+          <TeXForgeLogo className="h-8 w-8 shrink-0" />
 
           <div className="min-w-0">
             <div className="flex flex-wrap items-baseline gap-x-2 gap-y-0.5">
@@ -46,7 +45,7 @@ export default function Topbar() {
           </div>
         </div>
 
-        <div className="flex flex-wrap items-center gap-2 lg:justify-end">
+        <div className="ml-auto flex shrink-0 flex-wrap items-center justify-end gap-2">
           <button
             type="button"
             onClick={() =>
@@ -64,18 +63,20 @@ export default function Topbar() {
 
           <button
             type="button"
-            onClick={() => openSettings()}
-            className="rounded-lg border border-[var(--tf-border)] bg-white/[0.03] px-3 py-1 text-xs font-medium text-[var(--tf-text)] transition hover:border-[var(--tf-border-strong)] hover:bg-white/[0.06]"
+            title="Delete LaTeX intermediate files (aux, bbl, glossaries, index) and recompile from scratch"
+            onClick={() => void rebuildProject()}
+            disabled={compileState === "running" || compileTarget.length === 0}
+            className="rounded-lg border border-[var(--tf-border)] bg-white/[0.03] px-3 py-1 text-xs font-medium text-[var(--tf-text)] transition hover:border-[var(--tf-border-strong)] hover:bg-white/[0.06] disabled:cursor-default disabled:opacity-45"
           >
-            Settings
+            Clean &amp; Rebuild
           </button>
 
           <button
             type="button"
-            onClick={() => openCommandPalette()}
+            onClick={() => openSettings()}
             className="rounded-lg border border-[var(--tf-border)] bg-white/[0.03] px-3 py-1 text-xs font-medium text-[var(--tf-text)] transition hover:border-[var(--tf-border-strong)] hover:bg-white/[0.06]"
           >
-            Command Palette
+            Settings
           </button>
         </div>
       </div>

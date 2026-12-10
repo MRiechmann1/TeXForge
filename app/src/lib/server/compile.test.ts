@@ -38,12 +38,12 @@ function createMockCompileProcess() {
 }
 
 async function waitForSpawn() {
-  for (let attempt = 0; attempt < 20; attempt += 1) {
+  for (let attempt = 0; attempt < 200; attempt += 1) {
     if (spawnMock.mock.calls.length > 0) {
       return;
     }
 
-    await new Promise((resolve) => setTimeout(resolve, 0));
+    await new Promise((resolve) => setTimeout(resolve, 10));
   }
 
   throw new Error("latexmk was not started in time for the test.");
@@ -243,5 +243,79 @@ describe("compile service", () => {
       target: "main.tex",
     });
     expect(process.kill).toHaveBeenCalled();
+  });
+
+  test("auto-detects glossaries package and injects a safe latexmk rc file", async () => {
+    const workspaceRoot = await createWorkspace({
+      "main.tex":
+        "\\documentclass{article}\n\\usepackage{glossaries}\n\\makeglossaries\n\\begin{document}\n\\printglossaries\n\\end{document}\n",
+    });
+    const process = createMockCompileProcess();
+
+    setWorkspaceRoot(workspaceRoot);
+    spawnMock.mockReset();
+    spawnMock.mockReturnValue(process);
+
+    const promise = compileWorkspaceProject({ workspaceRoot });
+    await waitForSpawn();
+    queueMicrotask(() => {
+      process.stdout.write("latexmk: glossary success");
+      process.emit("close", 0, null);
+    });
+
+    await expect(promise).resolves.toMatchObject({
+      ok: true,
+      target: "main.tex",
+    });
+
+    const spawnedArgs = spawnMock.mock.calls[0]?.[1] as string[];
+    expect(spawnedArgs[0]).toBe("-r");
+    expect(spawnedArgs[1]).toContain("latexmkrc");
+    expect(spawnedArgs).toContain("main.tex");
+  });
+
+  test("supports configured xelatex engine and clean rebuild", async () => {
+    const workspaceRoot = await createWorkspace({
+      "main.aux": "stale aux",
+      "main.glo": "stale glossary",
+      "main.tex":
+        "\\documentclass{article}\n\\begin{document}\nClean rebuild\n\\end{document}\n",
+      "texforge.json": JSON.stringify({
+        schemaVersion: 1,
+        projectName: "XeLaTeX Rebuild",
+        mainFile: "main.tex",
+        bibliography: { sources: [] },
+        build: {
+          engine: "xelatex",
+          glossaries: "disabled",
+          latexmkArgs: ["-pdf", "-interaction=nonstopmode", "-halt-on-error"],
+          pdfFile: "main.pdf",
+          timeoutMs: 30000,
+        },
+      }),
+    });
+    const process = createMockCompileProcess();
+
+    setWorkspaceRoot(workspaceRoot);
+    spawnMock.mockReset();
+    spawnMock.mockReturnValue(process);
+
+    const promise = compileWorkspaceProject({ clean: true, workspaceRoot });
+    await waitForSpawn();
+    queueMicrotask(() => {
+      process.stdout.write("latexmk: clean rebuild ok");
+      process.emit("close", 0, null);
+    });
+
+    await expect(promise).resolves.toMatchObject({
+      cleanedFiles: 2,
+      ok: true,
+      target: "main.tex",
+    });
+
+    const spawnedArgs = spawnMock.mock.calls[0]?.[1] as string[];
+    expect(spawnedArgs).toContain("-xelatex");
+    expect(spawnedArgs).not.toContain("-pdf");
+    expect(spawnedArgs).toContain("-g");
   });
 });

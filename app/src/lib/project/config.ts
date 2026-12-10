@@ -2,6 +2,10 @@ export const TEXFORGE_CONFIG_PATH = "texforge.json";
 export const TEXFORGE_SCHEMA_VERSION = 1;
 
 export type ZoteroLibraryType = "group" | "user";
+export type LatexEngine = "lualatex" | "pdflatex" | "xelatex";
+export type LatexBuildFeatureMode = "auto" | "disabled" | "enabled";
+export type LatexBibliographyMode = "auto" | "biber" | "bibtex" | "disabled";
+
 export type LatexExportHandlingMode =
   | "placeholder"
   | "preserve"
@@ -20,9 +24,20 @@ export type TexforgeExportConfig = {
 export type TexforgeZoteroConfig = {
   apiKey: string | null;
   betterBibtexExportPaths: string[];
+  hasApiKey?: boolean;
   libraryId: string | null;
   libraryLabel: string | null;
   libraryType: ZoteroLibraryType;
+};
+
+export type TexforgeBuildConfig = {
+  bibliography?: LatexBibliographyMode;
+  engine?: LatexEngine;
+  glossaries?: LatexBuildFeatureMode;
+  index?: LatexBuildFeatureMode;
+  latexmkArgs: string[];
+  pdfFile: string;
+  timeoutMs: number;
 };
 
 export type TexforgeConfig = {
@@ -30,11 +45,7 @@ export type TexforgeConfig = {
     sources: string[];
     zotero: TexforgeZoteroConfig;
   };
-  build: {
-    latexmkArgs: string[];
-    pdfFile: string;
-    timeoutMs: number;
-  };
+  build: TexforgeBuildConfig;
   export: TexforgeExportConfig;
   mainFile: string;
   projectName: string;
@@ -58,12 +69,17 @@ export const DEFAULT_TEXFORGE_CONFIG: TexforgeConfig = {
     zotero: {
       apiKey: null,
       betterBibtexExportPaths: [],
+      hasApiKey: false,
       libraryId: null,
       libraryLabel: null,
       libraryType: "user",
     },
   },
   build: {
+    bibliography: "auto",
+    engine: "pdflatex",
+    glossaries: "auto",
+    index: "auto",
     latexmkArgs: ["-pdf", "-interaction=nonstopmode", "-halt-on-error"],
     pdfFile: "main.pdf",
     timeoutMs: 30000,

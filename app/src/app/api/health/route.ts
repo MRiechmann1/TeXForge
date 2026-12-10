@@ -26,11 +26,18 @@ async function isCommandAvailable(command: string, args: string[]) {
   let ok = false;
 
   try {
-    await execFileAsync(command, args, { timeout: 5000 });
+    await execFileAsync(command, args, { timeout: 10000, windowsHide: true });
     ok = true;
-  } catch {
-    ok = false;
+  } catch (error) {
+    const execError = error as { code?: number | string };
+    // Tools like synctex/makeglossaries may return non-zero on --help/--version but exist if code !== ENOENT
+    ok =
+      typeof execError?.code === "number" &&
+      command !== "latexmk" &&
+      command !== "git" &&
+      command !== "biber";
   }
+
   toolCheckCache.set(cacheKey, {
     checkedAt: Date.now(),
     ok,
@@ -40,7 +47,7 @@ async function isCommandAvailable(command: string, args: string[]) {
 }
 
 export async function GET() {
-  const checks = await Promise.all([
+  const requiredChecks = await Promise.all([
     access(WORKSPACE_ROOT).then(
       () => ({ name: "workspace", ok: true as const }),
       () => ({ name: "workspace", ok: false as const })
@@ -59,12 +66,40 @@ export async function GET() {
     })),
   ]);
 
-  const ok = checks.every((check) => check.ok);
+  const optionalChecks = await Promise.all([
+    isCommandAvailable("synctex", ["help"]).then((ok) => ({
+      name: "synctex",
+      ok,
+    })),
+    isCommandAvailable("makeglossaries", ["--version"]).then((ok) => ({
+      name: "makeglossaries",
+      ok,
+    })),
+    isCommandAvailable("xelatex", ["--version"]).then((ok) => ({
+      name: "xelatex",
+      ok,
+    })),
+    isCommandAvailable("lualatex", ["--version"]).then((ok) => ({
+      name: "lualatex",
+      ok,
+    })),
+    ...(process.platform !== "win32"
+      ? [
+          isCommandAvailable("unzip", ["-v"]).then((ok) => ({
+            name: "unzip",
+            ok,
+          })),
+        ]
+      : []),
+  ]);
+
+  const ok = requiredChecks.every((check) => check.ok);
 
   return NextResponse.json(
     {
-      checks,
+      checks: requiredChecks,
       ok,
+      optionalChecks,
       workspaceRoot: WORKSPACE_ROOT,
     },
     {
