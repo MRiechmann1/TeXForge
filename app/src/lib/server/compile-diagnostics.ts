@@ -8,6 +8,9 @@ const WARNING_WITH_LINE_PATTERN =
 const WARNING_PATTERN =
   /^(?:(LaTeX)|Package\s+([A-Za-z0-9@._-]+)|Class\s+([A-Za-z0-9@._-]+))\s+Warning:\s*(.+)$/;
 const BIBER_LINE_PATTERN = /^(ERROR|WARN)\s+-\s+(.+)$/;
+const BIBTEX_ERROR_PATTERN = /^(.+?)---line (\d+) of file (.+)$/;
+const BIBTEX_WARNING_PATTERN = /^Warning--(.+)$/;
+const BIBTEX_WARNING_LINE_PATTERN = /^--line (\d+) of file (.+)$/;
 const MAKEGLOSSARIES_ERROR_PATTERN =
   /^(?:makeglossaries|xindy|makeindex)(?:\.exe)?:\s*(.+)$/i;
 const MISSING_GLOSSARY_STYLE_PATTERN =
@@ -103,6 +106,69 @@ export function parseCompileDiagnostics(log: string, fallbackPath: string) {
         raw: line,
         severity,
         source: "biber",
+      });
+      continue;
+    }
+
+    const bibtexErrorMatch = line.match(BIBTEX_ERROR_PATTERN);
+
+    if (bibtexErrorMatch) {
+      const rawBibMessage = bibtexErrorMatch[1].trim();
+      const lineNumber = Number(bibtexErrorMatch[2]);
+      const bibPath =
+        normalizeDiagnosticPath(bibtexErrorMatch[3]) ??
+        bibtexErrorMatch[3].trim();
+      const contextLines: string[] = [];
+
+      for (
+        let lookahead = index + 1;
+        lookahead < Math.min(lines.length, index + 4);
+        lookahead += 1
+      ) {
+        const nextLine = lines[lookahead];
+        if (!nextLine.startsWith(" : ") && !nextLine.startsWith("I'm skipping")) {
+          break;
+        }
+        contextLines.push(nextLine.trim());
+      }
+
+      const detail = contextLines.length > 0 ? contextLines.join("\n") : null;
+      const isRepeated = /repeated entry/i.test(rawBibMessage);
+      diagnostics.push({
+        detail,
+        hint: isRepeated
+          ? "Remove or rename the duplicate citation key in this .bib file. BibTeX errors stop latexmk before citations and cross-references are resolved."
+          : "Fix this BibTeX error in the .bib file so latexmk can finish subsequent LaTeX passes and resolve citations/references.",
+        line: Number.isFinite(lineNumber) ? lineNumber : null,
+        message: `BibTeX: ${rawBibMessage}`,
+        path: bibPath,
+        raw: line,
+        severity: "error",
+        source: "bibtex",
+      });
+      continue;
+    }
+
+    const bibtexWarningMatch = line.match(BIBTEX_WARNING_PATTERN);
+
+    if (bibtexWarningMatch) {
+      const message = bibtexWarningMatch[1].trim();
+      const nextLineMatch = (lines[index + 1] ?? "").match(
+        BIBTEX_WARNING_LINE_PATTERN
+      );
+      const lineNumber = nextLineMatch ? Number(nextLineMatch[1]) : null;
+      const bibPath = nextLineMatch
+        ? (normalizeDiagnosticPath(nextLineMatch[2]) ?? nextLineMatch[2].trim())
+        : currentFile;
+      diagnostics.push({
+        detail: null,
+        hint: null,
+        line: lineNumber && Number.isFinite(lineNumber) ? lineNumber : null,
+        message: `BibTeX: ${message}`,
+        path: bibPath,
+        raw: line,
+        severity: "warning",
+        source: "bibtex",
       });
       continue;
     }

@@ -103,4 +103,40 @@ describe("compile diagnostics parser", () => {
       ])
     );
   });
+
+  test("extracts classic BibTeX errors and warnings with .bib file and line numbers", () => {
+    const log = [
+      "This is BibTeX, Version 0.99e (TeX Live 2026)",
+      "Database file #1: references.bib",
+      "Repeated entry---line 704 of file references.bib",
+      " : @misc{chandan2022",
+      " :                  ,",
+      "I'm skipping whatever remains of this entry",
+      'Warning--entry type for "suvarna2019" isn\'t style-file defined',
+      "--line 3618 of file references.bib",
+    ].join("\n");
+
+    const diagnostics = parseCompileDiagnostics(log, "main.tex");
+
+    expect(diagnostics).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({
+          detail: expect.stringContaining("@misc{chandan2022"),
+          hint: expect.stringContaining("duplicate citation key"),
+          line: 704,
+          message: "BibTeX: Repeated entry",
+          path: "references.bib",
+          severity: "error",
+          source: "bibtex",
+        }),
+        expect.objectContaining({
+          line: 3618,
+          message: expect.stringContaining("suvarna2019"),
+          path: "references.bib",
+          severity: "warning",
+          source: "bibtex",
+        }),
+      ])
+    );
+  });
 });
