@@ -226,30 +226,37 @@ function readRequiredPositiveNumber(value: string | undefined, label: string) {
   return Math.max(1, Math.floor(readRequiredNumber(value, label)));
 }
 
-function normalizeSyncTeXInputPath(inputPath: string, workspaceRoot: string) {
-  const normalizedInputPath = inputPath.replaceAll("\\", "/");
-  const normalizedWorkspaceRoot = workspaceRoot.replaceAll("\\", "/");
+const WINDOWS_ABSOLUTE_PATH = /^[a-zA-Z]:\//;
 
-  if (normalizedInputPath.startsWith("/")) {
-    const workspaceRootWithoutTrailingSlash = normalizedWorkspaceRoot.replace(/\/+$/, "");
+export function normalizeSyncTeXInputPath(inputPath: string, workspaceRoot: string) {
+  const normalizedInputPath = path.posix.normalize(inputPath.replaceAll("\\", "/"));
+  const normalizedWorkspaceRoot = path.posix
+    .normalize(workspaceRoot.replaceAll("\\", "/"))
+    .replace(/\/+$/, "");
 
-    if (normalizedInputPath === workspaceRootWithoutTrailingSlash) {
+  const isWindowsAbsolute = WINDOWS_ABSOLUTE_PATH.test(normalizedInputPath);
+  const isPosixAbsolute = normalizedInputPath.startsWith("/");
+
+  if (isWindowsAbsolute || isPosixAbsolute) {
+    const compareInput = isWindowsAbsolute
+      ? normalizedInputPath.toLowerCase()
+      : normalizedInputPath;
+    const compareRoot = isWindowsAbsolute
+      ? normalizedWorkspaceRoot.toLowerCase()
+      : normalizedWorkspaceRoot;
+
+    if (compareInput === compareRoot) {
       return "";
     }
 
-    if (
-      normalizedInputPath.startsWith(`${workspaceRootWithoutTrailingSlash}/`)
-    ) {
-      const relativePath = path
-        .posix
-        .normalize(
-          normalizedInputPath.slice(workspaceRootWithoutTrailingSlash.length + 1)
-        )
+    if (compareInput.startsWith(`${compareRoot}/`)) {
+      const relativePath = normalizedInputPath
+        .slice(normalizedWorkspaceRoot.length + 1)
         .replace(/^\/+/, "");
 
       return normalizeWorkspacePath(relativePath);
     }
   }
 
-  return normalizeWorkspacePath(path.posix.normalize(normalizedInputPath));
+  return normalizeWorkspacePath(normalizedInputPath);
 }

@@ -4133,11 +4133,18 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
     filePath: string,
     position: { column?: number; endColumn?: number; line?: number }
   ) {
-    const normalizedPath = normalizeClientPath(filePath);
+    const rawNormalizedPath = normalizeClientPath(filePath);
 
-    if (!normalizedPath) {
+    if (!rawNormalizedPath) {
       return;
     }
+
+    const normalizedPath =
+      files.find((file) => file.path === rawNormalizedPath)?.path ??
+      files.find(
+        (file) => file.path.toLowerCase() === rawNormalizedPath.toLowerCase()
+      )?.path ??
+      rawNormalizedPath;
 
     const column = Math.max(1, position.column ?? 1);
     const endColumn = Math.max(column, position.endColumn ?? column + 1);

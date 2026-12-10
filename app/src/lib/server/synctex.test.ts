@@ -1,6 +1,7 @@
 import { describe, expect, test, vi } from "vitest";
 
 import {
+  normalizeSyncTeXInputPath,
   parseFirstSyncTeXRecord,
   resolvePreviewToSourceSync,
   resolveSourceToPreviewSync,
@@ -117,5 +118,28 @@ describe("synctex service", () => {
         status: 404,
       })
     );
+  });
+
+  test("strips Windows drive-letter workspace root from SyncTeX Input paths", () => {
+    expect(
+      normalizeSyncTeXInputPath(
+        "C:\\Users\\malte\\TeXForge\\workspace\\thesis\\.\\sections\\related_work.tex",
+        "C:\\Users\\malte\\TeXForge\\workspace\\thesis"
+      )
+    ).toBe("sections/related_work.tex");
+
+    expect(
+      normalizeSyncTeXInputPath(
+        "c:/users/malte/TeXForge/workspace/thesis/./sections/related_work.tex",
+        "C:\\Users\\malte\\TeXForge\\workspace\\thesis"
+      )
+    ).toBe("sections/related_work.tex");
+
+    expect(
+      normalizeSyncTeXInputPath(
+        "/workspace/thesis/./sections/related_work.tex",
+        "/workspace/thesis"
+      )
+    ).toBe("sections/related_work.tex");
   });
 });
