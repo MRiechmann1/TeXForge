@@ -18,9 +18,44 @@ const MISSING_GLOSSARY_STYLE_PATTERN =
 const OPEN_FILE_TOKEN_PATTERN =
   /\((?:\.\/)?([^\s()"']+\.(?:bib|cls|ltx|sty|tex))/g;
 
+const LATEXMK_RUN_HEADER_PATTERN = /^Run number \d+ of rule '([^']+)'$/;
+
+function filterFinalLatexmkPassLog(log: string) {
+  const lines = log.split(/\r?\n/);
+  const sections: Array<{ lines: string[]; rule: string }> = [];
+  let currentSection: { lines: string[]; rule: string } | null = null;
+
+  for (const line of lines) {
+    const headerMatch = line.match(LATEXMK_RUN_HEADER_PATTERN);
+    if (headerMatch) {
+      currentSection = { lines: [line], rule: headerMatch[1].trim() };
+      sections.push(currentSection);
+      continue;
+    }
+
+    if (currentSection) {
+      currentSection.lines.push(line);
+    }
+  }
+
+  if (sections.length <= 1) {
+    return log;
+  }
+
+  const lastIndexByRule = new Map<string, number>();
+  sections.forEach((section, idx) => {
+    lastIndexByRule.set(section.rule, idx);
+  });
+
+  return sections
+    .filter((section, idx) => lastIndexByRule.get(section.rule) === idx)
+    .flatMap((section) => section.lines)
+    .join("\n");
+}
+
 export function parseCompileDiagnostics(log: string, fallbackPath: string) {
   const diagnostics: CompileDiagnostic[] = [];
-  const lines = log.split(/\r?\n/);
+  const lines = filterFinalLatexmkPassLog(log).split(/\r?\n/);
   const fileStack: string[] = [fallbackPath];
 
   for (let index = 0; index < lines.length; index += 1) {

@@ -197,3 +197,7 @@ select {
 .tf-pdf-text-layer ::selection {
   background: rgba(91, 140, 214, 0.28);
 }
+
+.workbench-hover-container:not(.locked) {
+  pointer-events: none;
+}

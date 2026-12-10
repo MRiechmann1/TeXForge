@@ -139,4 +139,36 @@ describe("compile diagnostics parser", () => {
       ])
     );
   });
+
+  test("ignores transient warnings from earlier latexmk passes when the final pass is clean", () => {
+    const log = [
+      "------------",
+      "Run number 1 of rule 'pdflatex'",
+      "------------",
+      "(./main.tex",
+      "LaTeX Warning: Reference `ch:intro' on page 1 undefined on input line 7.",
+      "Package natbib Warning: Citation `knuth1984' on page 1 undefined on input line 12.",
+      "LaTeX Warning: Label(s) may have changed. Rerun to get cross-references right.",
+      ")",
+      "------------",
+      "Run number 1 of rule 'bibtex main'",
+      "------------",
+      "This is BibTeX, Version 0.99e",
+      "------------",
+      "Run number 2 of rule 'pdflatex'",
+      "------------",
+      "(./main.tex",
+      "LaTeX Warning: Label(s) may have changed. Rerun to get cross-references right.",
+      ")",
+      "------------",
+      "Run number 3 of rule 'pdflatex'",
+      "------------",
+      "(./main.tex",
+      "Output written on main.pdf (10 pages).",
+      ")",
+      "Latexmk: All targets (main.pdf) are up-to-date",
+    ].join("\n");
+
+    expect(parseCompileDiagnostics(log, "main.tex")).toEqual([]);
+  });
 });

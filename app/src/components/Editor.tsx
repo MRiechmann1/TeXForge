@@ -2503,6 +2503,7 @@ export default function Editor() {
                   other: true,
                   strings: true,
                 },
+                fixedOverflowWidgets: true,
                 minimap: { enabled: false },
                 fontFamily:
                   '"JetBrains Mono", "SFMono-Regular", Consolas, "Liberation Mono", Menlo, monospace',
