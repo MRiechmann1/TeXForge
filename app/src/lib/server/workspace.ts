@@ -382,7 +382,7 @@ export async function revealWorkspaceDirectory(projectPath?: string) {
 
   const command =
     process.platform === "win32"
-      ? "explorer.exe"
+      ? path.join(process.env.SystemRoot || "C:\\Windows", "explorer.exe")
       : process.platform === "darwin"
         ? "open"
         : "xdg-open";
@@ -390,7 +390,7 @@ export async function revealWorkspaceDirectory(projectPath?: string) {
   const child = spawn(command, [resolvedPath], {
     detached: true,
     stdio: "ignore",
-    windowsHide: true,
+    windowsHide: false,
   });
   child.unref();
 

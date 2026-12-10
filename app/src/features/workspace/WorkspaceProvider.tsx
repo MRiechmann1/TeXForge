@@ -3220,13 +3220,37 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
   }
 
   async function revealFolderInFileManager(projectPath = "") {
+    const normalizedPath = normalizeClientPath(projectPath);
+
     try {
+      const desktopBridge =
+        typeof window !== "undefined"
+          ? (
+              window as Window & {
+                texforgeDesktop?: {
+                  openFolder?: (
+                    subPath: string
+                  ) => Promise<{ error?: string; ok: boolean }>;
+                };
+              }
+            ).texforgeDesktop
+          : undefined;
+
+      if (desktopBridge?.openFolder) {
+        const result = await desktopBridge.openFolder(normalizedPath);
+        if (!result.ok) {
+          setLog(result.error || "Unable to open folder in file manager.");
+          return false;
+        }
+        return true;
+      }
+
       const response = await fetch("/api/workspace", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
           action: "reveal-folder",
-          path: normalizeClientPath(projectPath),
+          path: normalizedPath,
         }),
       });
       await readJsonOrThrow<{ ok: boolean }>(response);

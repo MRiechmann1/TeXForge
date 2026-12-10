@@ -8,6 +8,7 @@ contextBridge.exposeInMainWorld("texforgeDesktop", {
   installFullTex: () => ipcRenderer.invoke("texforge:install-full-tex"),
   cancelTexInstall: () => ipcRenderer.invoke("texforge:cancel-tex-install"),
   openExternalUrl: (url) => ipcRenderer.invoke("texforge:open-external", url),
+  openFolder: (projectPath) => ipcRenderer.invoke("texforge:open-folder", projectPath),
   continueToWorkbench: () => ipcRenderer.invoke("texforge:continue-workbench"),
   onInstallLog: (listener) => {
     const handler = (_event, payload) => listener(payload);

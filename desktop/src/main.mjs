@@ -508,6 +508,7 @@ async function openMainWorkbench(forceRestart = false) {
     webPreferences: {
       contextIsolation: true,
       nodeIntegration: false,
+      preload: path.join(currentDir, "preload.cjs"),
     },
   });
 
@@ -578,6 +579,34 @@ function registerIpcHandlers() {
       return shell.openExternal(url);
     }
     return undefined;
+  });
+
+  ipcMain.handle("texforge:open-folder", async (_event, projectPath = "") => {
+    const config = readDesktopConfig();
+    mkdirSync(config.workspaceDir, { recursive: true });
+
+    const normalizedSubPath =
+      typeof projectPath === "string"
+        ? projectPath.trim().replaceAll("\\", "/").replace(/^\/+/, "")
+        : "";
+    const resolvedRoot = path.resolve(config.workspaceDir);
+    const targetDir = path.resolve(resolvedRoot, normalizedSubPath);
+    const relative = path.relative(resolvedRoot, targetDir);
+
+    if (relative.startsWith("..") || path.isAbsolute(relative)) {
+      return { error: "Folder path escapes the workspace root.", ok: false };
+    }
+
+    if (!existsSync(targetDir)) {
+      return { error: "Folder does not exist.", ok: false };
+    }
+
+    const openError = await shell.openPath(targetDir);
+    if (openError) {
+      return { error: openError, ok: false };
+    }
+
+    return { ok: true, path: targetDir };
   });
 
   ipcMain.handle("texforge:continue-workbench", async () => {

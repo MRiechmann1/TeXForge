@@ -183,4 +183,6 @@ jobs:
               ```
 
             > **LaTeX on Desktop**: TeXForge automatically detects existing TeX Live, MiKTeX, or MacTeX installations. If none is found, the built-in setup assistant can download and install the full TeX distribution (Full TeX Live on Windows/Linux, Full MacTeX on macOS).
+            >
+            > **First launch (SmartScreen / Gatekeeper)**: Open-source desktop binaries are currently unsigned. On Windows, click *More info -> Run anyway*; on macOS, allow TeXForge under *System Settings -> Privacy & Security -> Open Anyway*.
           files: release-assets/*
