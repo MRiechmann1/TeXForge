@@ -14,7 +14,7 @@
     "dist:win": "node scripts/generate-icons.mjs && node scripts/prepare-bundle.mjs && electron-builder --win",
     "dist:mac": "node scripts/generate-icons.mjs && node scripts/prepare-bundle.mjs && electron-builder --mac",
     "dist:linux": "node scripts/generate-icons.mjs && node scripts/prepare-bundle.mjs && electron-builder --linux",
-    "test": "node --test src/tex-env.test.mjs"
+    "test": "node --test src/tex-env.test.mjs src/zoom.test.mjs"
   },
   "devDependencies": {
     "electron": "^35.2.0",

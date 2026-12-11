@@ -208,6 +208,44 @@ type ExportHandlingKey = Exclude<
 const SELECT_CLASS =
   "rounded-lg border border-[var(--tf-border)] bg-[rgba(9,12,18,0.88)] px-2.5 py-1.5 text-xs text-[var(--tf-text)] outline-none transition hover:border-[var(--tf-border-strong)] focus:border-[var(--tf-border-strong)] disabled:cursor-default disabled:opacity-45";
 
+const DESKTOP_ZOOM_PRESETS = [
+  0.7, 0.8, 0.9, 1.0, 1.1, 1.2, 1.3, 1.4, 1.5, 1.6,
+];
+
+type DesktopZoomBridge = {
+  getZoomFactor: () => Promise<number>;
+  onZoomChanged?: (
+    listener: (payload: { factor: number }) => void
+  ) => () => void;
+  resetZoom: () => Promise<number>;
+  setZoomFactor: (factor: number) => Promise<number>;
+  stepZoom: (delta: number) => Promise<number>;
+};
+
+function getDesktopZoomBridge(): DesktopZoomBridge | null {
+  if (typeof window === "undefined") {
+    return null;
+  }
+
+  const candidate = (
+    window as Window & {
+      texforgeDesktop?: Partial<DesktopZoomBridge>;
+    }
+  ).texforgeDesktop;
+
+  if (
+    !candidate ||
+    typeof candidate.getZoomFactor !== "function" ||
+    typeof candidate.setZoomFactor !== "function" ||
+    typeof candidate.stepZoom !== "function" ||
+    typeof candidate.resetZoom !== "function"
+  ) {
+    return null;
+  }
+
+  return candidate as DesktopZoomBridge;
+}
+
 export default function SettingsPanel() {
   const {
     autoCompileEnabled,
@@ -293,6 +331,39 @@ export default function SettingsPanel() {
   const [isSavingPdfOutput, setIsSavingPdfOutput] = useState(false);
   const [settingsRefreshTarget, setSettingsRefreshTarget] =
     useState<SettingsRefreshTarget | null>(null);
+  const [desktopZoomFactor, setDesktopZoomFactor] = useState<number | null>(
+    null
+  );
+
+  useEffect(() => {
+    const bridge = getDesktopZoomBridge();
+    if (!bridge) {
+      return;
+    }
+
+    let cancelled = false;
+
+    void bridge.getZoomFactor().then((factor) => {
+      if (!cancelled && typeof factor === "number" && Number.isFinite(factor)) {
+        setDesktopZoomFactor(factor);
+      }
+    });
+
+    const unsubscribe = bridge.onZoomChanged?.((payload) => {
+      if (
+        !cancelled &&
+        typeof payload?.factor === "number" &&
+        Number.isFinite(payload.factor)
+      ) {
+        setDesktopZoomFactor(payload.factor);
+      }
+    });
+
+    return () => {
+      cancelled = true;
+      unsubscribe?.();
+    };
+  }, [settingsOpen]);
 
   useEffect(() => {
     if (!settingsOpen) {
@@ -961,9 +1032,80 @@ export default function SettingsPanel() {
     }
 
     if (activeSection.id === "editor") {
+      const desktopZoomBridge = getDesktopZoomBridge();
+      const desktopZoomOptions =
+        desktopZoomFactor !== null
+          ? Array.from(
+              new Set([
+                ...DESKTOP_ZOOM_PRESETS.map((preset) => preset.toFixed(2)),
+                desktopZoomFactor.toFixed(2),
+              ])
+            ).sort((a, b) => Number(a) - Number(b))
+          : [];
+
       return (
         <>
           <SettingsGroup title="Editor & Explorer">
+            {desktopZoomBridge && desktopZoomFactor !== null ? (
+              <SettingsRow
+                action={
+                  <div className="flex items-center gap-1.5">
+                    <SettingsButton
+                      disabled={desktopZoomFactor <= 0.7}
+                      onClick={() => {
+                        void desktopZoomBridge
+                          .stepZoom(-0.1)
+                          .then((factor) => setDesktopZoomFactor(factor));
+                      }}
+                    >
+                      −
+                    </SettingsButton>
+                    <select
+                      aria-label="Interface zoom"
+                      value={desktopZoomFactor.toFixed(2)}
+                      onChange={(event) => {
+                        const nextFactor = Number(event.target.value);
+                        if (!Number.isFinite(nextFactor)) {
+                          return;
+                        }
+                        void desktopZoomBridge
+                          .setZoomFactor(nextFactor)
+                          .then((factor) => setDesktopZoomFactor(factor));
+                      }}
+                      className={SELECT_CLASS}
+                    >
+                      {desktopZoomOptions.map((optionValue) => (
+                        <option key={optionValue} value={optionValue}>
+                          {Math.round(Number(optionValue) * 100)}%
+                        </option>
+                      ))}
+                    </select>
+                    <SettingsButton
+                      disabled={desktopZoomFactor >= 1.6}
+                      onClick={() => {
+                        void desktopZoomBridge
+                          .stepZoom(0.1)
+                          .then((factor) => setDesktopZoomFactor(factor));
+                      }}
+                    >
+                      +
+                    </SettingsButton>
+                    <SettingsButton
+                      disabled={Math.abs(desktopZoomFactor - 1) < 0.005}
+                      onClick={() => {
+                        void desktopZoomBridge
+                          .resetZoom()
+                          .then((factor) => setDesktopZoomFactor(factor));
+                      }}
+                    >
+                      Reset
+                    </SettingsButton>
+                  </div>
+                }
+                description="Scale the entire interface and text (Ctrl/Cmd + Scroll, Ctrl/Cmd + / -, Ctrl/Cmd + 0)."
+                label="Interface zoom"
+              />
+            ) : null}
             <SettingsRow
               action={
                 <ToggleButton

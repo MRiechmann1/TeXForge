@@ -29,6 +29,12 @@ import {
   detectEnvironment,
   getManagedTexLiveRoot,
 } from "./tex-env.mjs";
+import {
+  DEFAULT_ZOOM_FACTOR,
+  normalizeZoomFactor,
+  stepZoomFactor,
+  ZOOM_STEP,
+} from "./zoom.mjs";
 
 const currentDir = path.dirname(fileURLToPath(import.meta.url));
 const desktopRoot = path.resolve(currentDir, "..");
@@ -49,6 +55,7 @@ function readDesktopConfig() {
   const defaults = {
     customTexBinDir: null,
     workspaceDir: path.join(os.homedir(), "TeXForge", "workspace"),
+    zoomFactor: DEFAULT_ZOOM_FACTOR,
   };
 
   try {
@@ -63,6 +70,7 @@ function readDesktopConfig() {
         typeof parsed.workspaceDir === "string" && parsed.workspaceDir.trim()
           ? parsed.workspaceDir.trim()
           : defaults.workspaceDir,
+      zoomFactor: normalizeZoomFactor(parsed.zoomFactor),
     };
   } catch {
     return defaults;
@@ -72,6 +80,72 @@ function readDesktopConfig() {
 function writeDesktopConfig(nextConfig) {
   mkdirSync(path.dirname(getConfigPath()), { recursive: true });
   writeFileSync(getConfigPath(), JSON.stringify(nextConfig, null, 2), "utf8");
+}
+
+function applyZoomFactor(nextFactor) {
+  const config = readDesktopConfig();
+  const factor = normalizeZoomFactor(nextFactor);
+
+  if (config.zoomFactor !== factor) {
+    config.zoomFactor = factor;
+    writeDesktopConfig(config);
+  }
+
+  for (const win of [mainWindow, setupWindow]) {
+    if (win && !win.isDestroyed()) {
+      win.webContents.setZoomFactor(factor);
+      win.webContents.send("texforge:zoom-changed", { factor });
+    }
+  }
+
+  return factor;
+}
+
+function attachZoomHandlers(win) {
+  const syncWindowZoom = () => {
+    if (win.isDestroyed()) {
+      return;
+    }
+    const factor = readDesktopConfig().zoomFactor;
+    win.webContents.setZoomFactor(factor);
+    void win.webContents.setVisualZoomLevelLimits(1, 1);
+  };
+
+  win.webContents.on("dom-ready", syncWindowZoom);
+  win.webContents.on("did-finish-load", syncWindowZoom);
+
+  win.webContents.on("before-input-event", (event, input) => {
+    if (input.type !== "keyDown" || input.alt) {
+      return;
+    }
+
+    const modifierPressed =
+      process.platform === "darwin" ? input.meta : input.control;
+    if (!modifierPressed) {
+      return;
+    }
+
+    const isZoomIn =
+      input.key === "+" ||
+      input.key === "=" ||
+      input.code === "NumpadAdd";
+    const isZoomOut =
+      input.key === "-" ||
+      input.key === "_" ||
+      input.code === "NumpadSubtract";
+    const isZoomReset = input.key === "0" || input.code === "Numpad0";
+
+    if (isZoomIn) {
+      event.preventDefault();
+      applyZoomFactor(stepZoomFactor(readDesktopConfig().zoomFactor, ZOOM_STEP));
+    } else if (isZoomOut) {
+      event.preventDefault();
+      applyZoomFactor(stepZoomFactor(readDesktopConfig().zoomFactor, -ZOOM_STEP));
+    } else if (isZoomReset) {
+      event.preventDefault();
+      applyZoomFactor(DEFAULT_ZOOM_FACTOR);
+    }
+  });
 }
 
 function getAppBundleDir() {
@@ -438,7 +512,38 @@ function buildAppMenu() {
         },
       ],
     },
-    { role: "viewMenu" },
+    {
+      label: "View",
+      submenu: [
+        { role: "reload" },
+        { role: "forceReload" },
+        { role: "toggleDevTools" },
+        { type: "separator" },
+        {
+          label: "Actual Size",
+          accelerator: "CmdOrCtrl+0",
+          click: () => applyZoomFactor(DEFAULT_ZOOM_FACTOR),
+        },
+        {
+          label: "Zoom In",
+          accelerator: "CmdOrCtrl+Plus",
+          click: () =>
+            applyZoomFactor(
+              stepZoomFactor(readDesktopConfig().zoomFactor, ZOOM_STEP)
+            ),
+        },
+        {
+          label: "Zoom Out",
+          accelerator: "CmdOrCtrl+-",
+          click: () =>
+            applyZoomFactor(
+              stepZoomFactor(readDesktopConfig().zoomFactor, -ZOOM_STEP)
+            ),
+        },
+        { type: "separator" },
+        { role: "togglefullscreen" },
+      ],
+    },
     {
       label: "Help",
       submenu: [
@@ -475,6 +580,7 @@ function openSetupWindow() {
     },
   });
 
+  attachZoomHandlers(setupWindow);
   setupWindow.loadFile(path.join(currentDir, "setup.html"));
   setupWindow.on("closed", () => {
     setupWindow = null;
@@ -492,7 +598,8 @@ async function openMainWorkbench(forceRestart = false) {
   }
 
   if (mainWindow && !mainWindow.isDestroyed()) {
-    await mainWindow.loadURL(serverUrl);
+    attachZoomHandlers(mainWindow);
+  await mainWindow.loadURL(serverUrl);
     mainWindow.focus();
     return;
   }
@@ -520,6 +627,7 @@ async function openMainWorkbench(forceRestart = false) {
     return { action: "deny" };
   });
 
+  attachZoomHandlers(mainWindow);
   await mainWindow.loadURL(serverUrl);
 
   mainWindow.on("closed", () => {
@@ -607,6 +715,22 @@ function registerIpcHandlers() {
     }
 
     return { ok: true, path: targetDir };
+  });
+
+  ipcMain.handle("texforge:get-zoom-factor", () => {
+    return readDesktopConfig().zoomFactor;
+  });
+
+  ipcMain.handle("texforge:set-zoom-factor", (_event, factor) => {
+    return applyZoomFactor(factor);
+  });
+
+  ipcMain.handle("texforge:step-zoom", (_event, delta) => {
+    return applyZoomFactor(stepZoomFactor(readDesktopConfig().zoomFactor, delta));
+  });
+
+  ipcMain.handle("texforge:reset-zoom", () => {
+    return applyZoomFactor(DEFAULT_ZOOM_FACTOR);
   });
 
   ipcMain.handle("texforge:continue-workbench", async () => {

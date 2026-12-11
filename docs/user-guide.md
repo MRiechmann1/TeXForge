@@ -25,6 +25,8 @@ Download the release package for your platform from **GitHub Releases**:
   - `File -> Open Workspace Folder in Explorer / Finder` opens the current workspace directly in your OS file manager.
   - `File -> Choose Workspace Folder...` switches TeXForge to work directly inside any folder on your machine (for example `Documents/Thesis`).
   - Inside the app UI, the **Projects** modal and **Explorer** toolbar also provide one-click buttons to open the workspace or project folder in Explorer / Finder.
+- **Interface scaling (Desktop Zoom)**:
+  - Scale the entire desktop interface and fonts uniformly (70%–160%, persisted across restarts) via `Ctrl/Cmd + Scroll`, `Ctrl/Cmd + +` / `-` / `0`, the `View` menu, or **Settings -> Editor & Export -> Interface zoom**.
 
 #### Automatic LaTeX Detection & Full Installer
 On startup, the desktop app automatically scans `PATH` and standard installation directories (`C:\texlive\*\bin\windows`, `%LOCALAPPDATA%\TeXForge\texlive`, MiKTeX, `/Library/TeX/texbin`, `/usr/local/texlive/*/bin/*`).
@@ -104,6 +106,7 @@ Click **Projects** in the Explorer header to open the workspace catalog:
 | `Ctrl/Cmd + S` | Save active file |
 | `Ctrl/Cmd + Enter` | Compile PDF |
 | `Ctrl/Cmd + P` / `Ctrl/Cmd + K` | Open Quick-Open (Files, full-text search & citations) |
+| `Ctrl/Cmd + Scroll` / `+` / `-` / `0` | Scale entire interface & text (Desktop app, 70%–160%) |
 | `Escape` | Close Quick-Open, Settings, or active dialog |
 
 ---
