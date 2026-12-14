@@ -21,16 +21,23 @@ import type {
   TexforgeZoteroConfig,
   ZoteroLibraryType,
 } from "@/lib/project/config";
-import { resolvePreferredActiveWorkspaceRoot } from "@/lib/server/workspace";
+import {
+  assertActiveWorkspaceProject,
+  hasActiveWorkspaceProject,
+  resolvePreferredActiveWorkspaceRoot,
+} from "@/lib/server/workspace";
 
 export async function GET(req: NextRequest) {
   try {
-    const { workspaceRoot } = await resolvePreferredActiveWorkspaceRoot(req.cookies);
+    const { projects, workspacePath, workspaceRoot } =
+      await resolvePreferredActiveWorkspaceRoot(req.cookies);
     const project = await loadProjectConfig(workspaceRoot);
-    const compileTargets = await discoverCompileTargets({
-      preferredTarget: project.config.mainFile,
-      workspaceRoot,
-    });
+    const compileTargets = hasActiveWorkspaceProject(workspacePath, projects)
+      ? await discoverCompileTargets({
+          preferredTarget: project.config.mainFile,
+          workspaceRoot,
+        })
+      : [];
 
     return NextResponse.json({
       ...project,
@@ -48,7 +55,9 @@ export async function POST(req: NextRequest) {
       "update-project-settings",
       "update-zotero-settings",
     ]);
-    const { workspaceRoot } = await resolvePreferredActiveWorkspaceRoot(req.cookies);
+    const { projects, workspacePath, workspaceRoot } =
+      await resolvePreferredActiveWorkspaceRoot(req.cookies);
+    assertActiveWorkspaceProject(workspacePath, projects);
 
     if (action === "update-zotero-settings") {
       const settings = readZoteroSettings(body);

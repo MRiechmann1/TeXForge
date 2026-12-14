@@ -253,6 +253,7 @@ export default function SettingsPanel() {
     citationPreviewLimit,
     compileTarget,
     git,
+    hasActiveProject,
     previewPdfFile,
     project,
     showBuildFiles,
@@ -399,8 +400,11 @@ export default function SettingsPanel() {
     return null;
   }
 
+  const effectiveSectionId: SettingsSection = hasActiveProject
+    ? settingsSection
+    : "editor";
   const activeSection =
-    SETTINGS_SECTIONS.find((section) => section.id === settingsSection) ??
+    SETTINGS_SECTIONS.find((section) => section.id === effectiveSectionId) ??
     SETTINGS_SECTIONS[0];
 
   async function promptForProjectName() {
@@ -1129,43 +1133,52 @@ export default function SettingsPanel() {
           </SettingsGroup>
 
           <SettingsGroup title="Readable Export">
-            <SettingsRow
-              action={
-                <ToggleButton
-                  enabled={project.config.export.includeReviewComments}
-                  onChange={(includeReviewComments) =>
-                    void updateProjectSettings({
-                      export: {
-                        ...project.config.export,
-                        includeReviewComments,
-                      },
-                    })
+            {hasActiveProject ? (
+              <>
+                <SettingsRow
+                  action={
+                    <ToggleButton
+                      enabled={project.config.export.includeReviewComments}
+                      onChange={(includeReviewComments) =>
+                        void updateProjectSettings({
+                          export: {
+                            ...project.config.export,
+                            includeReviewComments,
+                          },
+                        })
+                      }
+                    />
                   }
+                  description="Include annotated review threads in Markdown/DOCX exports."
+                  label="Review comments"
                 />
-              }
-              description="Include annotated review threads in Markdown/DOCX exports."
-              label="Review comments"
-            />
-            <SettingsRow
-              action={renderExportHandlingSelect("figures")}
-              label="Figures"
-            />
-            <SettingsRow
-              action={renderExportHandlingSelect("tables")}
-              label="Tables"
-            />
-            <SettingsRow
-              action={renderExportHandlingSelect("equations")}
-              label="Equations"
-            />
-            <SettingsRow
-              action={renderExportHandlingSelect("comments")}
-              label="Comments"
-            />
-            <SettingsRow
-              action={renderExportHandlingSelect("codeBlocks")}
-              label="Code blocks"
-            />
+                <SettingsRow
+                  action={renderExportHandlingSelect("figures")}
+                  label="Figures"
+                />
+                <SettingsRow
+                  action={renderExportHandlingSelect("tables")}
+                  label="Tables"
+                />
+                <SettingsRow
+                  action={renderExportHandlingSelect("equations")}
+                  label="Equations"
+                />
+                <SettingsRow
+                  action={renderExportHandlingSelect("comments")}
+                  label="Comments"
+                />
+                <SettingsRow
+                  action={renderExportHandlingSelect("codeBlocks")}
+                  label="Code blocks"
+                />
+              </>
+            ) : (
+              <SettingsRow
+                description="Open or create a project to configure project-specific Markdown and text export rules."
+                label="No active project"
+              />
+            )}
           </SettingsGroup>
         </>
       );
@@ -1364,7 +1377,7 @@ export default function SettingsPanel() {
               Settings
             </h2>
             <span className="truncate rounded-full border border-[var(--tf-border)] bg-[var(--tf-surface)] px-2.5 py-0.5 text-[10px] uppercase tracking-[0.16em] text-[var(--tf-text-muted)]">
-              {project.config.projectName}
+              {hasActiveProject ? project.config.projectName : "No active project"}
             </span>
           </div>
 
@@ -1386,14 +1399,21 @@ export default function SettingsPanel() {
           >
             {SETTINGS_SECTIONS.map((section) => {
               const active = section.id === activeSection.id;
+              const disabled = !hasActiveProject && section.id !== "editor";
               const Icon = section.icon;
 
               return (
                 <button
                   key={section.id}
                   type="button"
+                  disabled={disabled}
+                  title={
+                    disabled
+                      ? "Open or create a project to configure project settings"
+                      : undefined
+                  }
                   onClick={() => setSettingsSection(section.id)}
-                  className={`flex shrink-0 items-start gap-2.5 rounded-[12px] border px-3 py-2.5 text-left transition md:w-full ${
+                  className={`flex shrink-0 items-start gap-2.5 rounded-[12px] border px-3 py-2.5 text-left transition disabled:cursor-default disabled:opacity-40 md:w-full ${
                     active
                       ? "border-[rgba(231,145,58,0.3)] bg-[rgba(231,145,58,0.1)] text-[var(--tf-text)]"
                       : "border-transparent bg-transparent text-[var(--tf-text-soft)] hover:border-[var(--tf-border)] hover:bg-white/[0.03] hover:text-[var(--tf-text)]"

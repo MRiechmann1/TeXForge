@@ -878,6 +878,7 @@ export default function Editor() {
     diagnostics,
     dirtyOpenFiles,
     files,
+    hasActiveProject,
     isDirty,
     isLoading,
     isSaving,
@@ -896,6 +897,7 @@ export default function Editor() {
       closeOpenFiles,
       highlightReviewThread,
       openFile,
+      openProjectSwitcher,
       revealSourceInPreview,
       saveActiveFile,
       setContent,
@@ -2523,6 +2525,51 @@ export default function Editor() {
               }}
             />
           )
+        ) : !hasActiveProject ? (
+          <div className="flex h-full items-center justify-center px-6 text-center">
+            <div className="max-w-md rounded-2xl border border-[var(--tf-border)] bg-[rgba(9,12,18,0.42)] px-6 py-7">
+              <div className="text-[11px] uppercase tracking-[0.22em] text-[var(--tf-accent)]">
+                No active project
+              </div>
+              <h2 className="mt-2 font-serif text-xl text-[var(--tf-text)]">
+                Open or create a LaTeX project
+              </h2>
+              <p className="mt-2 text-xs leading-5 text-[var(--tf-text-soft)]">
+                Files, Git version control, citations, and builds belong to a project
+                folder. Choose a project from the Explorer or start a new one below.
+              </p>
+              <div className="mt-5 flex flex-wrap items-center justify-center gap-2">
+                <button
+                  type="button"
+                  onClick={() => openProjectSwitcher("create")}
+                  className="rounded-lg bg-[var(--tf-accent)] px-3.5 py-1.5 text-xs font-semibold text-[var(--tf-accent-ink)] transition hover:brightness-105"
+                >
+                  Create project
+                </button>
+                <button
+                  type="button"
+                  onClick={() => openProjectSwitcher("import")}
+                  className="rounded-lg border border-[var(--tf-border)] bg-white/[0.03] px-3 py-1.5 text-xs font-medium text-[var(--tf-text)] transition hover:border-[var(--tf-border-strong)] hover:bg-white/[0.06]"
+                >
+                  Import project
+                </button>
+                <button
+                  type="button"
+                  onClick={() => openProjectSwitcher("clone")}
+                  className="rounded-lg border border-[var(--tf-border)] bg-white/[0.03] px-3 py-1.5 text-xs font-medium text-[var(--tf-text)] transition hover:border-[var(--tf-border-strong)] hover:bg-white/[0.06]"
+                >
+                  Clone repository
+                </button>
+                <button
+                  type="button"
+                  onClick={() => openProjectSwitcher()}
+                  className="rounded-lg border border-[var(--tf-border)] bg-white/[0.03] px-3 py-1.5 text-xs font-medium text-[var(--tf-text-soft)] transition hover:border-[var(--tf-border-strong)] hover:text-[var(--tf-text)]"
+                >
+                  Browse projects
+                </button>
+              </div>
+            </div>
+          </div>
         ) : (
           <div className="flex h-full items-center justify-center px-6 text-center">
             <div className="max-w-sm">

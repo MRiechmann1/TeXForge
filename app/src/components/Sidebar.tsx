@@ -1447,6 +1447,7 @@ export default function Sidebar() {
     git,
     gitDiff,
     gitWorkflowNotice,
+    hasActiveProject,
     mountedProjectsRoot,
     previewPdfFile,
     project,
@@ -1454,6 +1455,7 @@ export default function Sidebar() {
     showBuildFiles,
     sourceFiles,
     workspacePath,
+    workspaces,
     zotero,
     ui: { gitPendingAction, highlightedReviewThreadId },
     actions: {
@@ -1491,6 +1493,7 @@ export default function Sidebar() {
       refreshGitRepository,
       refreshGitDiff,
       refreshReviewThreads,
+      refreshWorkspaces,
       renameEntry,
       restoreGitFileFromHistory,
       restoreGitProjectFromHistory,
@@ -1498,6 +1501,7 @@ export default function Sidebar() {
       setShowBuildFiles,
       showGitDiff,
       stageGitPaths,
+      switchWorkspace,
       unstageGitPaths,
       updateReviewReply,
       updateReviewThread,
@@ -2389,7 +2393,13 @@ export default function Sidebar() {
   }
 
   async function refreshFilesFromSidebar() {
-    await runSidebarRefresh("files", refreshFiles);
+    await runSidebarRefresh("files", async () => {
+      if (!hasActiveProject) {
+        await refreshWorkspaces();
+        return;
+      }
+      await refreshFiles();
+    });
   }
 
   async function refreshBibliographyFromSidebar() {
@@ -3330,17 +3340,21 @@ export default function Sidebar() {
               Explorer
             </div>
             <div className="mt-0.5 truncate text-[13px] font-medium text-[var(--tf-text)]">
-              {project.config.projectName || workspacePath || mountedProjectsRoot.name}
+              {hasActiveProject
+                ? project.config.projectName || workspacePath || mountedProjectsRoot.name
+                : "No project open"}
             </div>
             <div className="truncate text-[10px] text-[var(--tf-text-muted)]">
-              {workspacePath || mountedProjectsRoot.name}
+              {hasActiveProject
+                ? workspacePath || mountedProjectsRoot.name
+                : mountedProjectsRoot.name}
             </div>
           </div>
 
           <div className="flex shrink-0 gap-1">
             <button
               type="button"
-              onClick={openProjectSwitcher}
+              onClick={() => openProjectSwitcher()}
               className="flex h-7 items-center justify-center rounded-lg border border-[var(--tf-border)] bg-white/[0.03] px-2 text-[10px] font-medium uppercase tracking-[0.14em] text-[var(--tf-text)] transition hover:border-[var(--tf-border-strong)] hover:bg-white/[0.06]"
               title="Open project switcher"
             >
@@ -3409,10 +3423,16 @@ export default function Sidebar() {
         <section
           className={activeTab === "files" ? "flex min-h-0 flex-col" : "hidden"}
           onDragEnter={(event) => {
+            if (!hasActiveProject) {
+              return;
+            }
             event.preventDefault();
             setIsDraggingImport(true);
           }}
           onDragOver={(event) => {
+            if (!hasActiveProject) {
+              return;
+            }
             event.preventDefault();
             setIsDraggingImport(true);
           }}
@@ -3421,11 +3441,18 @@ export default function Sidebar() {
               setIsDraggingImport(false);
             }
           }}
-          onDrop={(event) => void importDroppedFiles(event)}
+          onDrop={(event) => {
+            if (!hasActiveProject) {
+              event.preventDefault();
+              setIsDraggingImport(false);
+              return;
+            }
+            void importDroppedFiles(event);
+          }}
         >
           <div className="mb-1.5 flex items-center justify-between gap-2 text-[10px] uppercase tracking-[0.18em] text-[var(--tf-text-muted)]">
-            <span>Workspace tree</span>
-            {hiddenBuildFileCount > 0 || showBuildFiles ? (
+            <span>{hasActiveProject ? "Workspace tree" : "Workspace projects"}</span>
+            {hasActiveProject && (hiddenBuildFileCount > 0 || showBuildFiles) ? (
               <button
                 type="button"
                 onClick={toggleShowBuildFiles}
@@ -3458,26 +3485,32 @@ export default function Sidebar() {
             <div className="flex items-center justify-end gap-1.5">
               <button
                 type="button"
+                disabled={!hasActiveProject}
                 onClick={() => promptForFile()}
-                className="flex h-7 w-7 items-center justify-center rounded-lg border border-[var(--tf-border)] bg-white/[0.03] text-[var(--tf-text)] transition hover:border-[var(--tf-border-strong)] hover:bg-white/[0.06]"
-                title="New file"
+                className="flex h-7 w-7 items-center justify-center rounded-lg border border-[var(--tf-border)] bg-white/[0.03] text-[var(--tf-text)] transition hover:border-[var(--tf-border-strong)] hover:bg-white/[0.06] disabled:cursor-default disabled:opacity-40"
+                title={hasActiveProject ? "New file" : "Open or create a project first"}
               >
                 <Plus className="h-3.5 w-3.5" />
               </button>
               <button
                 type="button"
+                disabled={!hasActiveProject}
                 onClick={() => promptForDirectory()}
-                className="flex h-7 w-7 items-center justify-center rounded-lg border border-[var(--tf-border)] bg-white/[0.03] text-[var(--tf-text)] transition hover:border-[var(--tf-border-strong)] hover:bg-white/[0.06]"
-                title="New folder"
+                className="flex h-7 w-7 items-center justify-center rounded-lg border border-[var(--tf-border)] bg-white/[0.03] text-[var(--tf-text)] transition hover:border-[var(--tf-border-strong)] hover:bg-white/[0.06] disabled:cursor-default disabled:opacity-40"
+                title={hasActiveProject ? "New folder" : "Open or create a project first"}
               >
                 <FolderPlus className="h-3.5 w-3.5" />
               </button>
               {mountedProjectsRoot.canRevealInFileManager ? (
                 <button
                   type="button"
-                  onClick={() => void revealFolderInFileManager(workspacePath)}
+                  onClick={() => void revealFolderInFileManager(hasActiveProject ? workspacePath : "")}
                   className="flex h-7 w-7 items-center justify-center rounded-lg border border-[var(--tf-border)] bg-white/[0.03] text-[var(--tf-text)] transition hover:border-[var(--tf-border-strong)] hover:bg-white/[0.06]"
-                  title="Open project folder in Explorer / Finder"
+                  title={
+                    hasActiveProject
+                      ? "Open project folder in Explorer / Finder"
+                      : "Open workspace folder in Explorer / Finder"
+                  }
                 >
                   <ExternalLink className="h-3.5 w-3.5" />
                 </button>
@@ -3485,14 +3518,19 @@ export default function Sidebar() {
               <div className="relative" ref={importMenuRef}>
                 <button
                   type="button"
+                  disabled={!hasActiveProject}
                   onClick={() => setIsImportMenuOpen((currentValue) => !currentValue)}
-                  className="flex h-7 w-7 items-center justify-center rounded-lg border border-[rgba(132,184,255,0.22)] bg-[rgba(132,184,255,0.08)] text-[#b7d6ff] transition hover:bg-[rgba(132,184,255,0.14)]"
-                  title="Import files or folder"
+                  className="flex h-7 w-7 items-center justify-center rounded-lg border border-[rgba(132,184,255,0.22)] bg-[rgba(132,184,255,0.08)] text-[#b7d6ff] transition hover:bg-[rgba(132,184,255,0.14)] disabled:cursor-default disabled:opacity-40"
+                  title={
+                    hasActiveProject
+                      ? "Import files or folder"
+                      : "Open or create a project first"
+                  }
                 >
                   <Upload className="h-3.5 w-3.5" />
                 </button>
 
-                {isImportMenuOpen ? (
+                {hasActiveProject && isImportMenuOpen ? (
                   <div className="absolute right-0 top-9 z-20 w-40 rounded-[14px] border border-[var(--tf-border)] bg-[rgba(17,21,28,0.98)] p-1.5 shadow-[0_20px_45px_rgba(0,0,0,0.35)] backdrop-blur">
                     <button
                       type="button"
@@ -3536,7 +3574,69 @@ export default function Sidebar() {
             }`}
           >
           <div className="space-y-1">
-            {tree.children.length > 0 ? (
+            {!hasActiveProject ? (
+              <div className="space-y-2">
+                <div className="rounded-xl border border-[rgba(231,145,58,0.2)] bg-[rgba(231,145,58,0.06)] px-2.5 py-2 text-[11px] leading-4 text-[var(--tf-text-soft)]">
+                  <div className="font-medium text-[var(--tf-text)]">No active project</div>
+                  <div className="mt-0.5 text-[var(--tf-text-muted)]">
+                    {workspaces.length > 0
+                      ? "Click a project below to open it, or create/import a new one."
+                      : "Create, import, or clone a project before adding files."}
+                  </div>
+                </div>
+
+                {workspaces.length > 0 ? (
+                  <div className="space-y-1">
+                    {workspaces.map((entry) => (
+                      <button
+                        key={entry.path || "__root__"}
+                        type="button"
+                        onClick={() => void switchWorkspace(entry.path)}
+                        className="group flex w-full items-start gap-2 rounded-lg border border-[var(--tf-border)] bg-white/[0.025] px-2.5 py-2 text-left transition hover:border-[var(--tf-border-strong)] hover:bg-white/[0.06]"
+                      >
+                        <Folder className="mt-0.5 h-3.5 w-3.5 shrink-0 text-[var(--tf-accent)]" />
+                        <div className="min-w-0 flex-1">
+                          <div className="flex items-center justify-between gap-1.5">
+                            <span className="truncate text-xs font-medium text-[var(--tf-text)]">
+                              {entry.projectName}
+                            </span>
+                            <span
+                              className={`shrink-0 rounded px-1.5 py-0.5 text-[9px] uppercase tracking-[0.1em] ${
+                                entry.entryFileState === "ready"
+                                  ? "border border-[rgba(104,184,132,0.24)] bg-[rgba(104,184,132,0.1)] text-[#b9e6c6]"
+                                  : "border border-[rgba(231,145,58,0.28)] bg-[rgba(231,145,58,0.12)] text-[#f3bf80]"
+                              }`}
+                            >
+                              {entry.entryFileState === "ready" ? "Ready" : "Setup"}
+                            </span>
+                          </div>
+                          <div className="mt-0.5 truncate text-[10px] text-[var(--tf-text-muted)]">
+                            {entry.path || mountedProjectsRoot.name}
+                          </div>
+                        </div>
+                      </button>
+                    ))}
+                  </div>
+                ) : (
+                  <div className="flex flex-wrap gap-1.5 pt-1">
+                    <button
+                      type="button"
+                      onClick={() => openProjectSwitcher("create")}
+                      className="rounded-lg bg-[var(--tf-accent)] px-2.5 py-1.5 text-[11px] font-semibold text-[var(--tf-accent-ink)] transition hover:brightness-105"
+                    >
+                      Create project
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => openProjectSwitcher("import")}
+                      className="rounded-lg border border-[var(--tf-border)] bg-white/[0.03] px-2.5 py-1.5 text-[11px] font-medium text-[var(--tf-text)] transition hover:border-[var(--tf-border-strong)] hover:bg-white/[0.06]"
+                    >
+                      Import
+                    </button>
+                  </div>
+                )}
+              </div>
+            ) : tree.children.length > 0 ? (
               tree.children.map((node) => (
                 <TreeRow
                   key={node.id}
@@ -3564,7 +3664,31 @@ export default function Sidebar() {
           </div>
         </section>
 
-        <section className={activeTab === "citations" ? "shrink-0" : "hidden"}>
+        {!hasActiveProject && activeTab !== "files" ? (
+          <div className="rounded-xl border border-dashed border-[var(--tf-border)] bg-white/[0.02] p-3 text-xs text-[var(--tf-text-soft)]">
+            <div className="font-medium text-[var(--tf-text)]">No active project</div>
+            <p className="mt-1 text-[11px] leading-5 text-[var(--tf-text-muted)]">
+              Open, create, or import a project to use{" "}
+              {activeTab === "citations"
+                ? "citations & Zotero"
+                : activeTab === "git"
+                  ? "Git version control"
+                  : "review threads"}
+              .
+            </p>
+            <button
+              type="button"
+              onClick={() => openProjectSwitcher()}
+              className="mt-2.5 rounded-lg border border-[var(--tf-border)] bg-white/[0.04] px-2.5 py-1 text-[11px] font-medium text-[var(--tf-text)] transition hover:border-[var(--tf-border-strong)] hover:bg-white/[0.08]"
+            >
+              Open Projects
+            </button>
+          </div>
+        ) : null}
+
+        <section
+          className={hasActiveProject && activeTab === "citations" ? "shrink-0" : "hidden"}
+        >
           <div className="mb-1.5 text-[10px] uppercase tracking-[0.18em] text-[var(--tf-text-muted)]">
             <span>Bibliography</span>
           </div>
@@ -3772,7 +3896,7 @@ export default function Sidebar() {
           </div>
         </section>
 
-        <section className={activeTab === "git" ? "shrink-0" : "hidden"}>
+        <section className={hasActiveProject && activeTab === "git" ? "shrink-0" : "hidden"}>
           <div className="mb-1.5 text-[10px] uppercase tracking-[0.18em] text-[var(--tf-text-muted)]">
             <span>Git</span>
           </div>
@@ -4258,7 +4382,7 @@ export default function Sidebar() {
                   </button>
                   <button
                     type="button"
-                    onClick={openProjectSwitcher}
+                    onClick={() => openProjectSwitcher()}
                     className="rounded-[12px] border border-[rgba(132,184,255,0.22)] bg-[rgba(132,184,255,0.08)] px-2 py-1.5 text-[10px] font-medium uppercase tracking-[0.12em] text-[#b7d6ff] transition hover:bg-[rgba(132,184,255,0.14)]"
                   >
                     Clone repository
@@ -4270,7 +4394,7 @@ export default function Sidebar() {
           </div>
         </section>
 
-        <section className={activeTab === "review" ? "shrink-0" : "hidden"}>
+        <section className={hasActiveProject && activeTab === "review" ? "shrink-0" : "hidden"}>
           <div className="mb-1.5 text-[10px] uppercase tracking-[0.18em] text-[var(--tf-text-muted)]">
             <span>Review</span>
           </div>

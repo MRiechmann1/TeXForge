@@ -33,6 +33,7 @@ import {
   unstageGitPaths,
 } from "@/lib/server/git";
 import {
+  assertActiveWorkspaceProject,
   resolvePreferredActiveWorkspaceRoot,
   WORKSPACE_ROOT,
 } from "@/lib/server/workspace";
@@ -213,9 +214,17 @@ export async function GET(req: NextRequest) {
 
 export async function POST(req: NextRequest) {
   try {
-    const { workspaceRoot } = await resolvePreferredActiveWorkspaceRoot(req.cookies);
+    const { projects, workspacePath, workspaceRoot } =
+      await resolvePreferredActiveWorkspaceRoot(req.cookies);
     const body = await parseJsonBody(req);
     const action = readLiteral(body, "action", GIT_ACTIONS);
+    const isGlobalIdentityUpdate =
+      action === "set-identity" && body.scope === "global";
+
+    if (!isGlobalIdentityUpdate) {
+      assertActiveWorkspaceProject(workspacePath, projects);
+    }
+
     const mountedWorkspaceRoot = WORKSPACE_ROOT;
     let git: GitRepositoryState;
     let message: string | undefined;

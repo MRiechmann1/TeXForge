@@ -453,4 +453,65 @@ describe("file route integration", () => {
     expect(svgResponse.headers.get("Content-Security-Policy")).toBe("sandbox");
     expect(svgResponse.headers.get("X-Content-Type-Options")).toBe("nosniff");
   });
+
+  test("returns empty listings and blocks writes when no active project is open", async () => {
+    const workspaceRoot = await createWorkspace({});
+    setWorkspaceRoot(workspaceRoot);
+
+    const fileRoute = await importRouteModule<FileRouteModule>(
+      new URL("./route.ts", import.meta.url)
+    );
+    const projectRoute = await importRouteModule<typeof import("../project/route")>(
+      new URL("../project/route.ts", import.meta.url)
+    );
+    const gitRoute = await importRouteModule<typeof import("../git/route")>(
+      new URL("../git/route.ts", import.meta.url)
+    );
+
+    const listResponse = await fileRoute.GET(getRequest("/api/file?mode=list"));
+    const listBody = (await listResponse.json()) as { entries: unknown[]; ok: boolean };
+    expect(listResponse.status).toBe(200);
+    expect(listBody.entries).toEqual([]);
+
+    const createFileResponse = await fileRoute.POST(
+      jsonRequest("POST", "/api/file", {
+        action: "create-file",
+        content: "stray file",
+        path: "stray.tex",
+      })
+    );
+    const createFileBody = (await createFileResponse.json()) as { code: string };
+    expect(createFileResponse.status).toBe(409);
+    expect(createFileBody.code).toBe("NO_ACTIVE_PROJECT");
+
+    const createDirResponse = await fileRoute.POST(
+      jsonRequest("POST", "/api/file", {
+        action: "create-directory",
+        path: "stray-folder",
+      })
+    );
+    expect(createDirResponse.status).toBe(409);
+
+    const projectGetResponse = await projectRoute.GET(getRequest("/api/project"));
+    const projectGetBody = (await projectGetResponse.json()) as {
+      compileTargets: string[];
+      exists: boolean;
+    };
+    expect(projectGetResponse.status).toBe(200);
+    expect(projectGetBody.exists).toBe(false);
+    expect(projectGetBody.compileTargets).toEqual([]);
+
+    const projectPostResponse = await projectRoute.POST(
+      jsonRequest("POST", "/api/project", {
+        action: "update-project-settings",
+        projectName: "Accidental Root Project",
+      })
+    );
+    expect(projectPostResponse.status).toBe(409);
+
+    const gitInitResponse = await gitRoute.POST(
+      jsonRequest("POST", "/api/git", { action: "init" })
+    );
+    expect(gitInitResponse.status).toBe(409);
+  });
 });

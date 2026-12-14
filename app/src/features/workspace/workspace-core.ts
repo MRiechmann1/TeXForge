@@ -44,6 +44,7 @@ export type DocumentLifecycleSource =
   | "retry-compile"
   | "save";
 export type CommandPaletteMode = "all" | "citations" | "files";
+export type ProjectSwitcherActionMode = "clone" | "create" | "import" | null;
 export type SettingsSection =
   | "project"
   | "editor"
@@ -171,6 +172,7 @@ export type WorkspaceContextValue = {
     error: string | null;
     isLoading: boolean;
   };
+  hasActiveProject: boolean;
   isDirty: boolean;
   isLoading: boolean;
   isSaving: boolean;
@@ -196,6 +198,7 @@ export type WorkspaceContextValue = {
   ui: {
     commandPaletteOpen: boolean;
     commandPaletteMode: CommandPaletteMode;
+    projectSwitcherMode: ProjectSwitcherActionMode;
     projectSwitcherOpen: boolean;
     settingsOpen: boolean;
     settingsSection: SettingsSection;
@@ -297,7 +300,7 @@ export type WorkspaceContextValue = {
     mergeGitReference: (reference: string) => Promise<boolean>;
     insertCitationKey: (citationKey: string) => boolean;
     openCommandPalette: (mode?: CommandPaletteMode) => void;
-    openProjectSwitcher: () => void;
+    openProjectSwitcher: (mode?: ProjectSwitcherActionMode) => void;
     openSettings: (section?: SettingsSection) => void;
     openFile: (filePath: string) => Promise<void>;
     openFileAtPosition: (

@@ -9,11 +9,16 @@ import {
   cancelWorkspaceCompilation,
   compileWorkspaceProject,
 } from "@/lib/server/compile";
-import { resolvePreferredActiveWorkspaceRoot } from "@/lib/server/workspace";
+import {
+  assertActiveWorkspaceProject,
+  resolvePreferredActiveWorkspaceRoot,
+} from "@/lib/server/workspace";
 
 export async function POST(req: NextRequest) {
   try {
-    const { workspaceRoot } = await resolvePreferredActiveWorkspaceRoot(req.cookies);
+    const { projects, workspacePath, workspaceRoot } =
+      await resolvePreferredActiveWorkspaceRoot(req.cookies);
+    assertActiveWorkspaceProject(workspacePath, projects);
     const body = await parseOptionalJsonBody(req);
     const target = readOptionalString(body, "target");
     const clean = body.clean === true;

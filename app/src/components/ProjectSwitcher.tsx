@@ -211,7 +211,7 @@ export default function ProjectSwitcher() {
     recentWorkspaces,
     workspacePath,
     workspaces,
-    ui: { projectSwitcherOpen },
+    ui: { projectSwitcherMode, projectSwitcherOpen },
     actions: {
       archiveWorkspaceProject,
       checkoutGitReference,
@@ -374,6 +374,18 @@ export default function ProjectSwitcher() {
     project.config.projectName,
     workspacePath,
   ]);
+
+  useEffect(() => {
+    if (!projectSwitcherOpen) {
+      return;
+    }
+
+    queueMicrotask(() => {
+      setActionMode(projectSwitcherMode);
+      setPathPickerTarget(null);
+      setBrowseError(null);
+    });
+  }, [projectSwitcherMode, projectSwitcherOpen]);
 
   useEffect(() => {
     if (!pathPickerTarget) {

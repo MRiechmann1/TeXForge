@@ -13,11 +13,13 @@ import {
 } from "@/lib/server/api";
 import { loadProjectConfig, saveProjectConfig } from "@/lib/server/project-config";
 import {
+  assertActiveWorkspaceProject,
   assertEditableWorkspacePath,
   assertRenameTarget,
   assertSafeRealPathWithinRoot,
   assertWorkspaceEntry,
   DEFAULT_MAIN_TEX,
+  hasActiveWorkspaceProject,
   listWorkspaceEntries,
   resolvePreferredActiveWorkspaceRoot,
   resolveWorkspacePath,
@@ -159,10 +161,15 @@ async function remapBibliographyReferences(
 
 export async function GET(req: NextRequest) {
   try {
-    const { workspaceRoot } = await resolvePreferredActiveWorkspaceRoot(req.cookies);
+    const { projects, workspacePath, workspaceRoot } =
+      await resolvePreferredActiveWorkspaceRoot(req.cookies);
     const mode = req.nextUrl.searchParams.get("mode");
 
     if (mode === "list") {
+      if (!hasActiveWorkspaceProject(workspacePath, projects)) {
+        return NextResponse.json({ entries: [], ok: true });
+      }
+
       const entries = await listWorkspaceEntries(workspaceRoot);
       return NextResponse.json({ entries, ok: true });
     }
@@ -181,6 +188,14 @@ export async function GET(req: NextRequest) {
             status: 400,
           });
         }
+      }
+
+      if (!hasActiveWorkspaceProject(workspacePath, projects)) {
+        return NextResponse.json<SearchResponse>({
+          matches: [],
+          ok: true,
+          query,
+        });
       }
 
       const matches = await searchWorkspaceContent(query, {
@@ -265,7 +280,9 @@ function inferMimeTypeFromPath(filePath: string) {
 
 export async function POST(req: NextRequest) {
   try {
-    const { workspaceRoot } = await resolvePreferredActiveWorkspaceRoot(req.cookies);
+    const { projects, workspacePath, workspaceRoot } =
+      await resolvePreferredActiveWorkspaceRoot(req.cookies);
+    assertActiveWorkspaceProject(workspacePath, projects);
     const contentType = req.headers.get("content-type") ?? "";
 
     if (contentType.includes("multipart/form-data")) {
@@ -420,7 +437,9 @@ export async function POST(req: NextRequest) {
 
 export async function PATCH(req: NextRequest) {
   try {
-    const { workspaceRoot } = await resolvePreferredActiveWorkspaceRoot(req.cookies);
+    const { projects, workspacePath, workspaceRoot } =
+      await resolvePreferredActiveWorkspaceRoot(req.cookies);
+    assertActiveWorkspaceProject(workspacePath, projects);
     const body = await parseJsonBody(req);
     const currentPath = assertEditableWorkspacePath(requireString(body, "path"));
     const nextPath = assertEditableWorkspacePath(requireString(body, "nextPath"));
@@ -470,7 +489,9 @@ export async function PATCH(req: NextRequest) {
 
 export async function DELETE(req: NextRequest) {
   try {
-    const { workspaceRoot } = await resolvePreferredActiveWorkspaceRoot(req.cookies);
+    const { projects, workspacePath, workspaceRoot } =
+      await resolvePreferredActiveWorkspaceRoot(req.cookies);
+    assertActiveWorkspaceProject(workspacePath, projects);
     const body = await parseJsonBody(req);
     const requestedPath = assertEditableWorkspacePath(requireString(body, "path"));
     const existingEntry = await assertWorkspaceEntry(requestedPath, undefined, {

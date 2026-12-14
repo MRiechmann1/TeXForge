@@ -8,6 +8,7 @@ export default function Topbar() {
     compileTarget,
     compileState,
     documentLifecycle,
+    hasActiveProject,
     project,
     workspacePath,
     actions: {
@@ -17,7 +18,6 @@ export default function Topbar() {
       rebuildProject,
     },
   } = useWorkspace();
-  const hasActiveProject = workspacePath.length > 0 || project.exists;
   const headerSummary = hasActiveProject
     ? `${project.config.projectName} / ${workspacePath || "workspace root"}${
         compileTarget ? ` / ${compileTarget}` : ""
@@ -51,7 +51,10 @@ export default function Topbar() {
             onClick={() =>
               void (compileState === "running" ? cancelCompile() : compileProject())
             }
-            disabled={compileState !== "running" && compileTarget.length === 0}
+            disabled={
+              compileState !== "running" &&
+              (!hasActiveProject || compileTarget.length === 0)
+            }
             className={`rounded-lg px-3.5 py-1 text-xs font-semibold transition ${
               compileState === "running"
                 ? "border border-[rgba(235,96,91,0.24)] bg-[rgba(235,96,91,0.14)] text-[#ffd2ce] hover:bg-[rgba(235,96,91,0.2)]"
@@ -65,7 +68,11 @@ export default function Topbar() {
             type="button"
             title="Delete LaTeX intermediate files (aux, bbl, glossaries, index) and recompile from scratch"
             onClick={() => void rebuildProject()}
-            disabled={compileState === "running" || compileTarget.length === 0}
+            disabled={
+              !hasActiveProject ||
+              compileState === "running" ||
+              compileTarget.length === 0
+            }
             className="rounded-lg border border-[var(--tf-border)] bg-white/[0.03] px-3 py-1 text-xs font-medium text-[var(--tf-text)] transition hover:border-[var(--tf-border-strong)] hover:bg-white/[0.06] disabled:cursor-default disabled:opacity-45"
           >
             Clean &amp; Rebuild

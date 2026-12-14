@@ -103,6 +103,7 @@ import {
   type GitWorkflowNotice,
   type GitRepositoryResponse,
   type MutationResponse,
+  type ProjectSwitcherActionMode,
   type PreviewJumpTarget,
   type ProjectConfigState,
   type ReviewComment,
@@ -1130,6 +1131,8 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
   const [commandPaletteMode, setCommandPaletteMode] =
     useState<CommandPaletteMode>("all");
   const [projectSwitcherOpen, setProjectSwitcherOpen] = useState(false);
+  const [projectSwitcherMode, setProjectSwitcherMode] =
+    useState<ProjectSwitcherActionMode>(null);
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [settingsSection, setSettingsSection] =
     useState<SettingsSection>("project");
@@ -4697,6 +4700,11 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
     isDocumentVisible,
   ]);
 
+  const hasActiveProject =
+    workspacePath.length > 0 ||
+    project.exists ||
+    workspaces.some((entry) => entry.path === "");
+
   const value: WorkspaceContextValue = {
     activeFile,
     autoCompileEnabled,
@@ -4715,6 +4723,7 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
     git,
     gitWorkflowNotice,
     gitDiff,
+    hasActiveProject,
     isDirty,
     isLoading,
     isSaving,
@@ -4740,6 +4749,7 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
     ui: {
       commandPaletteOpen,
       commandPaletteMode,
+      projectSwitcherMode,
       projectSwitcherOpen,
       settingsOpen,
       settingsSection,
@@ -4779,7 +4789,10 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
         setCommandPaletteOpen(false);
         setCommandPaletteMode("all");
       },
-      closeProjectSwitcher: () => setProjectSwitcherOpen(false),
+      closeProjectSwitcher: () => {
+        setProjectSwitcherOpen(false);
+        setProjectSwitcherMode(null);
+      },
       closeSettings: () => setSettingsOpen(false),
       compileProject,
       rebuildProject,
@@ -4806,9 +4819,14 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
         setCommandPaletteMode(mode);
         setCommandPaletteOpen(true);
       },
-      openProjectSwitcher: () => setProjectSwitcherOpen(true),
-      openSettings: (section = "project") => {
-        setSettingsSection(section);
+      openProjectSwitcher: (mode = null) => {
+        setProjectSwitcherMode(mode);
+        setProjectSwitcherOpen(true);
+      },
+      openSettings: (section) => {
+        const nextSection =
+          !hasActiveProject ? "editor" : (section ?? "project");
+        setSettingsSection(nextSection);
         setSettingsOpen(true);
       },
       openFile,
@@ -4855,8 +4873,10 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
         setCommandPaletteMode("all");
         setCommandPaletteOpen((currentValue) => !currentValue);
       },
-      toggleProjectSwitcher: () =>
-        setProjectSwitcherOpen((currentValue) => !currentValue),
+      toggleProjectSwitcher: () => {
+        setProjectSwitcherMode(null);
+        setProjectSwitcherOpen((currentValue) => !currentValue);
+      },
       unstageGitPaths,
       updateReviewThread,
       updateReviewThreadStatus,

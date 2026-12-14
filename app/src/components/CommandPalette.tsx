@@ -7,7 +7,7 @@ import {
   useState,
   type KeyboardEvent,
 } from "react";
-import { BookOpen, FileText, Search, X } from "lucide-react";
+import { BookOpen, FileText, Folder, Search, X } from "lucide-react";
 
 import {
   useWorkspace,
@@ -19,7 +19,7 @@ type QuickOpenItem = {
   action: () => void;
   badge: string;
   id: string;
-  kind: "citation" | "file" | "match";
+  kind: "citation" | "file" | "match" | "project";
   label: string;
   meta: string;
   score: number;
@@ -69,15 +69,19 @@ function QuickOpenModal({ mode }: { mode: CommandPaletteMode }) {
   const {
     activeFile,
     bibliography,
+    hasActiveProject,
     openFiles,
     sourceFiles,
+    workspaces,
     actions: {
       closeCommandPalette,
       insertCitationKey,
       openCommandPalette,
       openFile,
       openFileAtPosition,
+      openProjectSwitcher,
       searchWorkspace,
+      switchWorkspace,
     },
   } = useWorkspace();
   const [query, setQuery] = useState("");
@@ -86,7 +90,8 @@ function QuickOpenModal({ mode }: { mode: CommandPaletteMode }) {
   const [isSearching, setIsSearching] = useState(false);
 
   const normalizedQuery = normalizeQuery(query);
-  const shouldSearchContent = mode !== "citations" && normalizedQuery.length >= 2;
+  const shouldSearchContent =
+    hasActiveProject && mode !== "citations" && normalizedQuery.length >= 2;
 
   const runSearch = useEffectEvent(async (nextQuery: string) => {
     return searchWorkspace(nextQuery);
@@ -130,6 +135,44 @@ function QuickOpenModal({ mode }: { mode: CommandPaletteMode }) {
 
   const items = useMemo<QuickOpenItem[]>(() => {
     const nextItems: QuickOpenItem[] = [];
+
+    if (!hasActiveProject) {
+      for (const workspace of workspaces) {
+        const nameScore = scoreMatch(workspace.projectName, normalizedQuery);
+        const pathScore = scoreMatch(workspace.path, normalizedQuery);
+        const baseScore = Math.max(nameScore * 1.2, pathScore);
+
+        if (normalizedQuery && baseScore <= 0) {
+          continue;
+        }
+
+        nextItems.push({
+          action: () => void switchWorkspace(workspace.path),
+          badge: workspace.entryFileState === "ready" ? "Project" : "Setup",
+          id: `project:${workspace.path}`,
+          kind: "project",
+          label: workspace.projectName,
+          meta: workspace.path || "workspace root",
+          score: baseScore + 10,
+        });
+      }
+
+      if (!normalizedQuery || scoreMatch("Open Projects create import clone", normalizedQuery) > 0) {
+        nextItems.push({
+          action: () => openProjectSwitcher(),
+          badge: "Action",
+          id: "action:open-projects",
+          kind: "project",
+          label: "Open Projects manager",
+          meta: "Create, import, or clone a LaTeX project",
+          score: 5,
+        });
+      }
+
+      return nextItems
+        .sort((left, right) => right.score - left.score || left.label.localeCompare(right.label))
+        .slice(0, 30);
+    }
 
     if (mode !== "citations") {
       const openSet = new Set(openFiles);
@@ -212,13 +255,17 @@ function QuickOpenModal({ mode }: { mode: CommandPaletteMode }) {
     activeFile,
     bibliography.entries,
     contentMatches,
+    hasActiveProject,
     insertCitationKey,
     mode,
     normalizedQuery,
     openFile,
     openFileAtPosition,
     openFiles,
+    openProjectSwitcher,
     sourceFiles,
+    switchWorkspace,
+    workspaces,
   ]);
 
   const resolvedActiveIndex =
@@ -282,11 +329,13 @@ function QuickOpenModal({ mode }: { mode: CommandPaletteMode }) {
             }}
             onKeyDown={handleKeyDown}
             placeholder={
-              mode === "citations"
-                ? "Search citations to insert…"
-                : mode === "files"
-                  ? "Jump to file or text in project…"
-                  : "Quick open: files, text search, or citations…"
+              !hasActiveProject
+                ? "Open a project from this workspace…"
+                : mode === "citations"
+                  ? "Search citations to insert…"
+                  : mode === "files"
+                    ? "Jump to file or text in project…"
+                    : "Quick open: files, text search, or citations…"
             }
             className="min-w-0 flex-1 bg-transparent text-sm text-[var(--tf-text)] outline-none placeholder:text-[var(--tf-text-muted)]"
           />
@@ -348,7 +397,9 @@ function QuickOpenModal({ mode }: { mode: CommandPaletteMode }) {
                   }`}
                 >
                   <div className="flex min-w-0 items-center gap-2.5">
-                    {item.kind === "citation" ? (
+                    {item.kind === "project" ? (
+                      <Folder className="h-3.5 w-3.5 shrink-0 text-[var(--tf-accent)]" />
+                    ) : item.kind === "citation" ? (
                       <BookOpen className="h-3.5 w-3.5 shrink-0 text-[var(--tf-accent)]" />
                     ) : item.kind === "match" ? (
                       <Search className="h-3.5 w-3.5 shrink-0 text-[var(--tf-text-muted)]" />

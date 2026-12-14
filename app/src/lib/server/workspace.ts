@@ -345,6 +345,32 @@ export async function resolvePreferredActiveWorkspaceRoot(cookies?: CookieReader
   };
 }
 
+export function hasActiveWorkspaceProject(
+  workspacePath: string,
+  projects: WorkspaceProject[]
+) {
+  if (workspacePath.length > 0) {
+    return true;
+  }
+
+  return projects.some((project) => project.path === "");
+}
+
+export function assertActiveWorkspaceProject(
+  workspacePath: string,
+  projects: WorkspaceProject[]
+) {
+  if (!hasActiveWorkspaceProject(workspacePath, projects)) {
+    throw new RouteError(
+      "No active project is open. Create, import, or open a project first.",
+      {
+        code: "NO_ACTIVE_PROJECT",
+        status: 409,
+      }
+    );
+  }
+}
+
 export function isRunningInContainer() {
   if (process.env.TEXFORGE_IN_DOCKER === "1") {
     return true;
