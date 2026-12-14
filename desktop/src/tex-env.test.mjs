@@ -7,9 +7,11 @@ import path from "path";
 import {
   buildEnrichedEnv,
   buildTexLiveFullProfile,
+  detectEnvironmentAsync,
   findExecutableInDirs,
   getFullTexInstallDescriptor,
   getManagedTexLiveRoot,
+  quickDetectEnvironment,
 } from "./tex-env.mjs";
 
 test("buildEnrichedEnv prepends extra directories and deduplicates PATH", () => {
@@ -69,4 +71,52 @@ test("getFullTexInstallDescriptor targets full TeX Live on Windows and MacTeX on
   assert.match(mac.distributionName, /Full MacTeX/i);
   assert.match(mac.downloadUrl, /MacTeX\.pkg$/);
   assert.equal(getManagedTexLiveRoot("darwin", {}, "/Users/u"), "/Library/TeX/texbin");
+});
+
+test("quickDetectEnvironment detects latexmk + pdflatex without spawning processes", () => {
+  const tmpDir = mkdtempSync(path.join(os.tmpdir(), "texforge-quick-env-"));
+  try {
+    const texBin = path.join(tmpDir, "texbin");
+    mkdirSync(texBin);
+    writeFileSync(path.join(texBin, "latexmk.exe"), "");
+    writeFileSync(path.join(texBin, "pdflatex.exe"), "");
+
+    const ready = quickDetectEnvironment({
+      customTexBinDir: texBin,
+      env: { Path: "" },
+      homeDir: tmpDir,
+      platform: "win32",
+    });
+    assert.equal(ready.texReady, true);
+    assert.equal(ready.detectedTexBin, texBin);
+
+    const missing = quickDetectEnvironment({
+      env: { Path: "" },
+      homeDir: tmpDir,
+      platform: "darwin",
+    });
+    assert.equal(missing.texReady, false);
+  } finally {
+    rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
+
+test("detectEnvironmentAsync reports missing tools cleanly when PATH is empty", async () => {
+  const tmpDir = mkdtempSync(path.join(os.tmpdir(), "texforge-async-env-"));
+  try {
+    const report = await detectEnvironmentAsync({
+      env: { PATH: "" },
+      homeDir: tmpDir,
+      platform: "linux",
+    });
+    assert.equal(report.texReady, false);
+    assert.equal(report.fullReady, false);
+    assert.equal(report.tools.length, 8);
+    assert.equal(
+      report.tools.find((tool) => tool.name === "latexmk")?.ok,
+      false
+    );
+  } finally {
+    rmSync(tmpDir, { recursive: true, force: true });
+  }
 });

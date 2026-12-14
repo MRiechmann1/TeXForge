@@ -1,4 +1,4 @@
-import { execFileSync } from "child_process";
+import { execFile, execFileSync } from "child_process";
 import { existsSync, readdirSync } from "fs";
 import os from "os";
 import path from "path";
@@ -194,6 +194,22 @@ export function findExecutableInDirs(
   return null;
 }
 
+const TOOL_CHECKS = [
+  { name: "latexmk", args: ["-v"], strictExitZero: true, required: true },
+  { name: "pdflatex", args: ["--version"], strictExitZero: true, required: true },
+  { name: "biber", args: ["--version"], strictExitZero: true, required: true },
+  {
+    name: "makeglossaries",
+    args: ["--version"],
+    strictExitZero: false,
+    required: false,
+  },
+  { name: "xelatex", args: ["--version"], strictExitZero: true, required: false },
+  { name: "lualatex", args: ["--version"], strictExitZero: true, required: false },
+  { name: "synctex", args: ["help"], strictExitZero: false, required: false },
+  { name: "git", args: ["--version"], strictExitZero: true, required: false },
+];
+
 function checkCommand(command, args, env, strictExitZero = false) {
   try {
     execFileSync(command, args, {
@@ -210,6 +226,31 @@ function checkCommand(command, args, env, strictExitZero = false) {
 
     return typeof error?.status === "number";
   }
+}
+
+function checkCommandAsync(command, args, env, strictExitZero = false) {
+  return new Promise((resolve) => {
+    execFile(
+      command,
+      args,
+      {
+        env,
+        timeout: 12000,
+        windowsHide: true,
+      },
+      (error) => {
+        if (!error) {
+          resolve(true);
+          return;
+        }
+        if (strictExitZero) {
+          resolve(false);
+          return;
+        }
+        resolve(typeof error.code === "number");
+      }
+    );
+  });
 }
 
 export function buildTexLiveFullProfile(installRoot, homeDir = os.homedir()) {
@@ -283,7 +324,7 @@ export function getFullTexInstallDescriptor(
   };
 }
 
-export function detectEnvironment({
+function buildBaseEnvironment({
   platform = process.platform,
   env = process.env,
   homeDir = os.homedir(),
@@ -310,49 +351,21 @@ export function detectEnvironment({
     platform
   );
 
-  const tools = [
-    {
-      name: "latexmk",
-      ok: checkCommand("latexmk", ["-v"], enrichedEnv, true),
-      required: true,
-    },
-    {
-      name: "pdflatex",
-      ok: checkCommand("pdflatex", ["--version"], enrichedEnv, true),
-      required: true,
-    },
-    {
-      name: "biber",
-      ok: checkCommand("biber", ["--version"], enrichedEnv, true),
-      required: true,
-    },
-    {
-      name: "makeglossaries",
-      ok: checkCommand("makeglossaries", ["--version"], enrichedEnv, false),
-      required: false,
-    },
-    {
-      name: "xelatex",
-      ok: checkCommand("xelatex", ["--version"], enrichedEnv, true),
-      required: false,
-    },
-    {
-      name: "lualatex",
-      ok: checkCommand("lualatex", ["--version"], enrichedEnv, true),
-      required: false,
-    },
-    {
-      name: "synctex",
-      ok: checkCommand("synctex", ["help"], enrichedEnv, false),
-      required: false,
-    },
-    {
-      name: "git",
-      ok: checkCommand("git", ["--version"], enrichedEnv, true),
-      required: false,
-    },
-  ];
+  return {
+    allSearchDirs,
+    customTexBinDir,
+    detectedTexBin: latexmkLocation?.binDir ?? pdflatexLocation?.binDir ?? null,
+    discoveredDirs,
+    enrichedEnv,
+    enrichedPath: pathValue,
+    installInfo: getFullTexInstallDescriptor(platform, env, homeDir),
+    latexmkLocation,
+    pdflatexLocation,
+    platform,
+  };
+}
 
+function finalizeEnvironmentReport(base, tools) {
   const byName = Object.fromEntries(tools.map((tool) => [tool.name, tool.ok]));
   const texReady = Boolean(byName.latexmk && byName.pdflatex);
   const fullReady = Boolean(
@@ -364,15 +377,88 @@ export function detectEnvironment({
   );
 
   return {
-    customTexBinDir,
-    detectedTexBin: latexmkLocation?.binDir ?? pdflatexLocation?.binDir ?? null,
-    discoveredDirs,
-    enrichedEnv,
-    enrichedPath: pathValue,
+    customTexBinDir: base.customTexBinDir,
+    detectedTexBin: base.detectedTexBin,
+    discoveredDirs: base.discoveredDirs,
+    enrichedEnv: base.enrichedEnv,
+    enrichedPath: base.enrichedPath,
     fullReady,
-    installInfo: getFullTexInstallDescriptor(platform, env, homeDir),
-    platform,
+    installInfo: base.installInfo,
+    platform: base.platform,
     texReady,
     tools,
   };
+}
+
+/**
+ * Fast filesystem-only startup check (~2-5 ms) that avoids spawning TeX/Perl
+ * binaries during desktop launch.
+ */
+export function quickDetectEnvironment(options = {}) {
+  const base = buildBaseEnvironment(options);
+  const texReady = Boolean(base.latexmkLocation && base.pdflatexLocation);
+
+  return {
+    customTexBinDir: base.customTexBinDir,
+    detectedTexBin: base.detectedTexBin,
+    discoveredDirs: base.discoveredDirs,
+    enrichedEnv: base.enrichedEnv,
+    enrichedPath: base.enrichedPath,
+    installInfo: base.installInfo,
+    platform: base.platform,
+    texReady,
+  };
+}
+
+export function detectEnvironment(options = {}) {
+  const base = buildBaseEnvironment(options);
+  const tools = TOOL_CHECKS.map((tool) => {
+    const location = findExecutableInDirs(
+      tool.name,
+      base.allSearchDirs,
+      base.platform
+    );
+    return {
+      name: tool.name,
+      ok: location
+        ? checkCommand(
+            location.executablePath,
+            tool.args,
+            base.enrichedEnv,
+            tool.strictExitZero
+          )
+        : false,
+      required: tool.required,
+    };
+  });
+
+  return finalizeEnvironmentReport(base, tools);
+}
+
+export async function detectEnvironmentAsync(options = {}) {
+  const base = buildBaseEnvironment(options);
+  const tools = await Promise.all(
+    TOOL_CHECKS.map(async (tool) => {
+      const location = findExecutableInDirs(
+        tool.name,
+        base.allSearchDirs,
+        base.platform
+      );
+      const ok = location
+        ? await checkCommandAsync(
+            location.executablePath,
+            tool.args,
+            base.enrichedEnv,
+            tool.strictExitZero
+          )
+        : false;
+      return {
+        name: tool.name,
+        ok,
+        required: tool.required,
+      };
+    })
+  );
+
+  return finalizeEnvironmentReport(base, tools);
 }

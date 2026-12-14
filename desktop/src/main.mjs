@@ -26,8 +26,9 @@ import {
   CTAN_MACTEX_PKG_URL,
   CTAN_TEXLIVE_UNIX_URL,
   CTAN_TEXLIVE_WINDOWS_URL,
-  detectEnvironment,
+  detectEnvironmentAsync,
   getManagedTexLiveRoot,
+  quickDetectEnvironment,
 } from "./tex-env.mjs";
 import {
   DEFAULT_ZOOM_FACTOR,
@@ -46,6 +47,7 @@ let serverUrl = null;
 let activeInstallChild = null;
 let activeInstallAbort = null;
 let isInstallingTex = false;
+const zoomHandledWindows = new WeakSet();
 
 function getConfigPath() {
   return path.join(app.getPath("userData"), "desktop-config.json");
@@ -102,6 +104,11 @@ function applyZoomFactor(nextFactor) {
 }
 
 function attachZoomHandlers(win) {
+  if (zoomHandledWindows.has(win)) {
+    return;
+  }
+  zoomHandledWindows.add(win);
+
   const syncWindowZoom = () => {
     if (win.isDestroyed()) {
       return;
@@ -180,24 +187,56 @@ function findAvailablePort(startPort, host = "127.0.0.1") {
   });
 }
 
-async function waitForServer(url, timeoutMs = 25000) {
-  const deadline = Date.now() + timeoutMs;
+async function waitForServer(url, child, timeoutMs = 25000) {
+  let settled = false;
+  let stdoutReadyResolve = null;
 
-  while (Date.now() < deadline) {
-    try {
-      const response = await fetch(`${url}/icon.svg`, {
-        signal: AbortSignal.timeout(3000),
-      });
-      if (response.ok) {
-        return true;
-      }
-    } catch {
-      // Server still booting
+  const stdoutReadyPromise = new Promise((resolve) => {
+    stdoutReadyResolve = resolve;
+  });
+
+  const onStdout = (chunk) => {
+    if (chunk.toString().includes("Ready")) {
+      stdoutReadyResolve?.(true);
     }
-    await new Promise((resolve) => setTimeout(resolve, 200));
-  }
+  };
 
-  return false;
+  const onExit = () => {
+    stdoutReadyResolve?.(false);
+  };
+
+  child.stdout?.on("data", onStdout);
+  child.once("exit", onExit);
+
+  const pollPromise = (async () => {
+    const deadline = Date.now() + timeoutMs;
+    while (!settled && Date.now() < deadline) {
+      if (child.exitCode !== null) {
+        return false;
+      }
+      try {
+        const response = await fetch(`${url}/icon.svg`, {
+          signal: AbortSignal.timeout(1500),
+        });
+        if (response.ok) {
+          return true;
+        }
+      } catch {
+        // Server still booting
+      }
+      await new Promise((resolve) => setTimeout(resolve, 60));
+    }
+    return false;
+  })();
+
+  try {
+    const result = await Promise.race([stdoutReadyPromise, pollPromise]);
+    return result;
+  } finally {
+    settled = true;
+    child.stdout?.off("data", onStdout);
+    child.off("exit", onExit);
+  }
 }
 
 function stopEmbeddedServer() {
@@ -259,7 +298,7 @@ async function startEmbeddedServer(config, envReport) {
   serverProcess = child;
   serverUrl = url;
 
-  const ready = await waitForServer(url);
+  const ready = await waitForServer(url, child);
   if (!ready) {
     throw new Error(
       `TeXForge server failed to respond on ${url}${recentStderr ? `\n\n${recentStderr}` : ""}`
@@ -269,9 +308,9 @@ async function startEmbeddedServer(config, envReport) {
   return url;
 }
 
-function getSetupPayload() {
+async function getSetupPayload() {
   const config = readDesktopConfig();
-  const env = detectEnvironment({
+  const env = await detectEnvironmentAsync({
     customTexBinDir: config.customTexBinDir,
   });
   return {
@@ -453,7 +492,7 @@ async function runFullTexInstall() {
     isInstallingTex = false;
     activeInstallAbort = null;
     activeInstallChild = null;
-    sendSetupState(false, getSetupPayload());
+    sendSetupState(false, await getSetupPayload());
   }
 }
 
@@ -587,21 +626,9 @@ function openSetupWindow() {
   });
 }
 
-async function openMainWorkbench(forceRestart = false) {
-  const config = readDesktopConfig();
-  const envReport = detectEnvironment({
-    customTexBinDir: config.customTexBinDir,
-  });
-
-  if (forceRestart || !serverUrl) {
-    await startEmbeddedServer(config, envReport);
-  }
-
+function ensureMainWindow() {
   if (mainWindow && !mainWindow.isDestroyed()) {
-    attachZoomHandlers(mainWindow);
-  await mainWindow.loadURL(serverUrl);
-    mainWindow.focus();
-    return;
+    return mainWindow;
   }
 
   mainWindow = new BrowserWindow({
@@ -628,11 +655,36 @@ async function openMainWorkbench(forceRestart = false) {
   });
 
   attachZoomHandlers(mainWindow);
-  await mainWindow.loadURL(serverUrl);
 
   mainWindow.on("closed", () => {
     mainWindow = null;
   });
+
+  return mainWindow;
+}
+
+async function openMainWorkbench(forceRestart = false, predetectedEnv = null) {
+  const config = readDesktopConfig();
+  const envReport =
+    predetectedEnv ??
+    quickDetectEnvironment({
+      customTexBinDir: config.customTexBinDir,
+    });
+
+  const needsServerStart = forceRestart || !serverUrl;
+  const win = ensureMainWindow();
+
+  if (needsServerStart) {
+    void win.loadFile(path.join(currentDir, "loading.html"));
+    await startEmbeddedServer(config, envReport);
+  }
+
+  if (win.isDestroyed()) {
+    return;
+  }
+
+  await win.loadURL(serverUrl);
+  win.focus();
 }
 
 function registerIpcHandlers() {
@@ -746,15 +798,21 @@ app.whenReady().then(async () => {
   buildAppMenu();
   registerIpcHandlers();
 
-  const initialState = getSetupPayload();
-  if (!initialState.env.texReady) {
+  const config = readDesktopConfig();
+  const quickEnv = quickDetectEnvironment({
+    customTexBinDir: config.customTexBinDir,
+  });
+  if (!quickEnv.texReady) {
     openSetupWindow();
     return;
   }
 
   try {
-    await openMainWorkbench(true);
+    await openMainWorkbench(true, quickEnv);
   } catch (error) {
+    if (mainWindow && !mainWindow.isDestroyed()) {
+      mainWindow.close();
+    }
     dialog.showErrorBox(
       "TeXForge Startup Error",
       error instanceof Error ? error.message : String(error)
